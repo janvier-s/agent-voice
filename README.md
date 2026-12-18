@@ -55,7 +55,7 @@ If installation failed, check **Settings > Plugins > AgentVoice > OpenCode reply
 
 ### Claude Code, Codex, and Antigravity
 
-The plugin bundles its Python voice scripts. Point your agent Stop hook at `voice/speak_response.py`:
+The plugin keeps its Python voice scripts and state in the **voice folder**: Orca's per-plugin data folder (`<Orca data>/plugins-data/janvier-s.agent-voice/voice`, which survives plugin updates) unless **Voice scripts folder** is set. The worker copies the scripts (`speak_response.py`, `store.py`, `transcripts.py`, `player.py`, `voice.py`) there and keeps them current. Point your agent Stop hook at `speak_response.py` in that folder:
 
 ```json
 {
@@ -74,7 +74,7 @@ OpenCode does not use this Stop hook; it uses the bundled event plugin above.
 - **Sidebar:** Open AgentVoice from the right-sidebar activity bar. The **Read again** card lists recent replies and prompts with a **Read** button, plus **Read last reply**, **Read last prompt**, and **Read selected text**.
 - **Status bar:** Click `Voice: Andrew` / `Voice: OFF` to toggle readback, or `Stop TTS` to cancel current and queued playback.
 - **Shortcuts:** `Mod+Alt+V` toggles readback; `Mod+Alt+X` cancels current and queued playback; `Mod+Alt+S` reads the clipboard selection; `Mod+Alt+R` reads the last reply; `Mod+Alt+U` reads the last prompt.
-- **Command line:** `python3 voice/voice.py [on|off|toggle|stop|status|test|voice <name>|rate <delta>|volume <0-100>|mute-bg <on|off>]`.
+- **Command line:** `python3 "<voice folder>/voice.py" [on|off|toggle|stop|status|test|voice <name>|rate <rate>|volume <0-100>|mute-bg <on|off>]`. Changes made here show up in the panel, settings and status bar within a moment: `.voice-state` is the single source of truth and the worker mirrors it into Orca settings.
 
 ### Replaying specific messages and selected text
 
@@ -94,7 +94,9 @@ The sidebar panel saves changes immediately. The same options are available unde
 
 Available choices: **0.75×, 0.85×, 0.95× (Default), 1.05×, 1.15×, 1.25×, 1.32×, 1.5×, 1.64×, 1.75×, 2.0×, 2.53×**.
 
-Replies are split into short speech chunks: the first chunk starts playing as soon as it is synthesized while the rest prefetch in the background, so long messages do not wait for the whole reply to finish synthesizing. Changing speed while a reply is already playing updates that same clip live: playback resumes from the current position at the new tempo (and volume changes apply the same way). New chunks use the selected Edge TTS rate directly.
+Each reply is streamed straight from Edge TTS into ffplay as audio arrives, so speech starts with the first audio instead of after the whole reply is synthesized, with no pauses between pieces. This matters because Edge TTS speed varies a lot: from well under a second for a long reply to slower than playback when the service is busy or throttling. Voice and speed are read when a queued reply starts. Changing speed while a reply is playing updates it live: playback resumes from the current position at the new tempo (volume changes apply the same way).
+
+Failures (Edge TTS errors, missing ffplay, crashes) are appended to `.voice-last-error.log` in the voice folder; the hooks themselves always stay silent.
 
 Automatic replies wait for the current clip instead of interrupting it. Each accepted reply captures its playback generation atomically. **Stop speaking** advances that generation, kills the current player, and prevents older queued workers from starting—even if they had not begun executing yet.
 

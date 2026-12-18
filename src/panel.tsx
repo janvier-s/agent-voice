@@ -26,6 +26,7 @@ import {
   voiceLang,
   voicesForLanguage
 } from './voices'
+import type { HistoryEntry } from './protocol'
 
 type Config = {
   enabled: boolean
@@ -60,13 +61,6 @@ const panelState = atom<PanelState>({
   error: null
 })
 
-type HistoryEntry = {
-  id: string
-  role: 'user' | 'assistant'
-  text: string
-  source?: string
-  timestamp?: number
-}
 
 type HistoryState = { entries: HistoryEntry[]; loading: boolean }
 

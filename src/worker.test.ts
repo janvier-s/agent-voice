@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -51,21 +52,15 @@ test('defaults the voice folder to the scripts bundled with the plugin', () => {
 test('worker state patches share the Python lock and preserve the latest reply hash', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agent-voice-state-lock-'))
   try {
-    const initial = main.readVoiceState(dir)
-    await main.writeVoiceState(dir, { ...initial, last_hash: 'keep-me' })
-    copyFileSync(join(main.BUNDLED_VOICE_DIR, 'speak_response.py'), join(dir, 'speak_response.py'))
-    await main.writeVoiceState(dir, {
-      ...initial,
-      enabled: false,
-      opencode_integration: false,
-      last_hash: 'stale-hash'
-    })
+    main.syncVoiceScripts(dir)
+    writeFileSync(main.statePath(dir), JSON.stringify({ ...main.DEFAULT_STATE, last_hash: 'keep-me' }), 'utf8')
+    await main.writeVoiceState(dir, { enabled: false, opencode_integration: false, last_hash: 'stale-hash' } as never)
     const saved = main.readVoiceState(dir)
     assert.equal(saved.enabled, false)
     assert.equal(saved.opencode_integration, false)
     assert.equal(saved.last_hash, 'keep-me')
-    assert.equal(main.toggleVoiceState(dir, 'enabled').enabled, true)
-    const toggledBack = main.toggleVoiceState(dir, 'enabled')
+    assert.equal((await main.toggleVoiceState(dir, 'enabled')).enabled, true)
+    const toggledBack = await main.toggleVoiceState(dir, 'enabled')
     assert.equal(toggledBack.enabled, false)
     assert.equal(toggledBack.last_hash, 'keep-me')
   } finally {
@@ -170,7 +165,7 @@ test('syncs bundled voice scripts into a custom voice folder without touching st
   try {
     writeFileSync(join(dir, '.voice-state'), '{"enabled":true}', 'utf8')
     main.syncVoiceScripts(dir)
-    for (const name of ['speak_response.py', 'voice.py', 'voice_sample.py']) {
+    for (const name of ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'voice.py', 'voice_sample.py']) {
       assert.equal(
         readFileSync(join(dir, name), 'utf8'),
         readFileSync(join(main.BUNDLED_VOICE_DIR, name), 'utf8')
@@ -209,4 +204,56 @@ test('installs and updates the OpenCode plugin without rewriting it when disable
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+function stateDir(prefix: string, state?: Record<string, unknown>): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  if (state) writeFileSync(join(dir, '.voice-state'), JSON.stringify(state), 'utf8')
+  return dir
+}
+
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
+
+test('on startup an existing .voice-state wins over stale Orca settings', async () => {
+  const dir = stateDir('agent-voice-startup-', { ...main.DEFAULT_STATE, voice: 'fr-FR-DeniseNeural', volume: 40 })
+  try {
+    const host = mockHost({ settings: { voice: 'en-US-AndrewNeural', volume: 100, opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    assert.equal(host.data().settings.voice, 'fr-FR-DeniseNeural')
+    assert.equal(host.data().settings.volume, 40)
+    assert.equal(main.readVoiceState(dir).voice, 'fr-FR-DeniseNeural')
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('voice.py CLI changes reach Orca settings and the status bar', async () => {
+  const dir = stateDir('agent-voice-cli-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  try {
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    const bars = host.callsOf('statusBar.update').length
+    const cli = spawnSync('python3', [join(dir, 'voice.py'), 'voice', 'de-DE-KatjaNeural'], { encoding: 'utf8' })
+    assert.equal(cli.status, 0)
+    for (let i = 0; i < 40 && host.data().settings.voice !== 'de-DE-KatjaNeural'; i++) await sleep(50)
+    assert.equal(host.data().settings.voice, 'de-DE-KatjaNeural')
+    assert.ok(host.callsOf('statusBar.update').length > bars)
+
+    await worker.command('agent-voice.toggle')
+    assert.equal(host.data().settings.enabled, false)
+    assert.equal(main.readVoiceState(dir).voice, 'de-DE-KatjaNeural')
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('keeps state outside the versioned install folder', () => {
+  const orca = join(tmpdir(), 'orca-home')
+  assert.equal(
+    main.defaultVoiceDir(join(orca, 'plugins', 'janvier-s.agent-voice', 'abc123')),
+    join(orca, 'plugins-data', 'janvier-s.agent-voice', 'voice')
+  )
+  assert.equal(main.defaultVoiceDir(join(tmpdir(), 'checkout', 'agent-voice')), main.BUNDLED_VOICE_DIR)
 })

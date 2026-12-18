@@ -1,0 +1,255 @@
+// File and Python I/O shared by the worker. `.voice-state` in the voice folder is the single
+// source of truth; every write goes through speak_response.py so it shares the hook's lock.
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { HistoryEntry } from './protocol'
+
+export type VoiceState = {
+  enabled: boolean
+  voice: string
+  rate: string
+  volume: number
+  mute_background: boolean
+  opencode_integration: boolean
+  focused_workspace_only: boolean
+  last_hash: string
+}
+
+/** The user-facing part of the state, mirrored in Orca settings. */
+export type SyncedState = Omit<VoiceState, 'last_hash'>
+export type ToggleKey = 'enabled' | 'opencode_integration' | 'mute_background'
+
+/** State key → Orca setting key. */
+export const SETTING_KEYS: { [K in keyof SyncedState]: string } = {
+  enabled: 'enabled',
+  voice: 'voice',
+  rate: 'rate',
+  volume: 'volume',
+  mute_background: 'muteBackground',
+  opencode_integration: 'opencodeIntegration',
+  focused_workspace_only: 'focusedWorkspaceOnly'
+}
+export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
+
+// Orca imports the worker from the installed plugin folder, so this resolves for any install.
+const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
+const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
+const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'voice.py', 'voice_sample.py']
+
+export const ALLOWED_RATES = new Set([
+  '-25%', '-15%', '-5%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
+])
+export const DEFAULT_STATE: VoiceState = {
+  enabled: true,
+  voice: 'en-US-AndrewMultilingualNeural',
+  rate: '-5%',
+  volume: 100,
+  mute_background: true,
+  opencode_integration: true,
+  focused_workspace_only: true,
+  last_hash: ''
+}
+
+/**
+ * Where state and the scripts live when the voiceDir setting is empty. Orca installs each
+ * plugin version into a new `<orca>/plugins/<key>/<hash>/` folder, so state kept there would be
+ * lost on every update; use Orca's stable `<orca>/plugins-data/<key>/voice` instead. A checkout
+ * loaded for development keeps using its own voice folder.
+ */
+export function defaultVoiceDir(pluginRoot = PLUGIN_ROOT): string {
+  const keyDir = dirname(resolve(pluginRoot))
+  const pluginsDir = dirname(keyDir)
+  if (basename(pluginsDir) !== 'plugins') return BUNDLED_VOICE_DIR
+  return join(dirname(pluginsDir), 'plugins-data', basename(keyDir), 'voice')
+}
+
+export const statePath = (voiceDir: string) => join(voiceDir, '.voice-state')
+export const historyPath = (voiceDir: string) => join(voiceDir, '.voice-history.json')
+export const focusedWorkspacePath = (voiceDir: string) => join(voiceDir, '.voice-focused-workspace')
+
+/** Returns the valid value for `key`, or undefined when `value` is missing or invalid. */
+export function validValue<K extends keyof SyncedState>(key: K, value: unknown): SyncedState[K] | undefined {
+  switch (key) {
+    case 'voice':
+      return (typeof value === 'string' && value.trim() ? value.trim() : undefined) as SyncedState[K] | undefined
+    case 'rate':
+      return (typeof value === 'string' && ALLOWED_RATES.has(value) ? value : undefined) as SyncedState[K] | undefined
+    case 'volume': {
+      const n = typeof value === 'number' ? value : Number.NaN
+      return (Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : undefined) as
+        | SyncedState[K]
+        | undefined
+    }
+    default:
+      return (typeof value === 'boolean' ? value : undefined) as SyncedState[K] | undefined
+  }
+}
+
+export function readVoiceState(voiceDir: string): VoiceState {
+  let raw: Record<string, unknown> = {}
+  try {
+    const parsed = JSON.parse(readFileSync(statePath(voiceDir), 'utf8')) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) raw = parsed as Record<string, unknown>
+  } catch {
+    // Missing or corrupt state falls back to defaults.
+  }
+  const state: VoiceState = {
+    ...DEFAULT_STATE,
+    last_hash: typeof raw.last_hash === 'string' ? raw.last_hash : ''
+  }
+  for (const key of SYNCED_KEYS) {
+    const value = validValue(key, raw[key])
+    if (value !== undefined) (state as Record<string, unknown>)[key] = value
+  }
+  return state
+}
+
+export function pickSynced(state: VoiceState): SyncedState {
+  const { last_hash: _ignored, ...synced } = state
+  return synced
+}
+
+// --- Python bridge --------------------------------------------------------------------------
+
+export function pythonFor(voiceDir: string): string {
+  const venv =
+    process.platform === 'win32'
+      ? join(voiceDir, '.venv', 'Scripts', 'python.exe')
+      : join(voiceDir, '.venv', 'bin', 'python')
+  if (existsSync(venv)) return venv
+  return process.platform === 'win32' ? 'python' : 'python3'
+}
+
+export type PythonResult = { code: number | null; stdout: string }
+
+/** Runs speak_response.py without blocking the worker. Rejects only when Python cannot start. */
+export function runSpeakScript(
+  voiceDir: string,
+  args: string[],
+  options: { input?: string; timeoutMs?: number } = {}
+): Promise<PythonResult> {
+  const script = join(voiceDir, 'speak_response.py')
+  if (!existsSync(script)) return Promise.reject(new Error(`speak_response.py not found at ${script}`))
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(pythonFor(voiceDir), [script, ...args], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true
+    })
+    let stdout = ''
+    const timer = setTimeout(() => child.kill(), options.timeoutMs ?? 8000)
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => (stdout += chunk))
+    child.stdin.on('error', () => {})
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      reject(err)
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolvePromise({ code, stdout: stdout.trim() })
+    })
+    child.stdin.end(options.input ?? '')
+  })
+}
+
+async function runChecked(voiceDir: string, args: string[], input?: string): Promise<string> {
+  const result = await runSpeakScript(voiceDir, args, { input, timeoutMs: 5000 })
+  if (result.code !== 0) throw new Error(`speak_response.py ${args[0]} exited with code ${result.code ?? 'unknown'}`)
+  return result.stdout
+}
+
+/** Merges `patch` into `.voice-state` under the shared lock. `last_hash` is never overwritten. */
+export async function writeVoiceState(voiceDir: string, patch: Partial<SyncedState>): Promise<void> {
+  await runChecked(voiceDir, ['--write-state'], JSON.stringify(patch))
+}
+
+export async function toggleVoiceState(voiceDir: string, key: ToggleKey): Promise<VoiceState> {
+  await runChecked(voiceDir, ['--toggle-state'], JSON.stringify({ key }))
+  return readVoiceState(voiceDir)
+}
+
+/** Stops playback and cancels queued replies. Resolves true when a clip was playing. */
+export async function stopPlayback(voiceDir: string): Promise<boolean> {
+  return (await runChecked(voiceDir, ['--stop'])) === 'stopped'
+}
+
+// --- Files the worker keeps in sync ---------------------------------------------------------
+
+export function writeFileIfChanged(path: string, contents: string): void {
+  try {
+    if (readFileSync(path, 'utf8') === contents) return
+  } catch {
+    // Missing or unreadable files are replaced below.
+  }
+  mkdirSync(dirname(path), { recursive: true })
+  const tmp = `${path}.${process.pid}.tmp`
+  try {
+    writeFileSync(tmp, contents, 'utf8')
+    renameSync(tmp, path)
+  } catch {
+    writeFileSync(path, contents, 'utf8')
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // The temporary file may not have been created.
+    }
+  }
+}
+
+export function syncVoiceScripts(voiceDir: string, bundledDir = BUNDLED_VOICE_DIR): void {
+  if (resolve(voiceDir) === resolve(bundledDir)) return
+  for (const name of VOICE_SCRIPTS) {
+    const source = join(bundledDir, name)
+    if (existsSync(source)) writeFileIfChanged(join(voiceDir, name), readFileSync(source, 'utf8'))
+  }
+}
+
+export function openCodePluginsDir(env: Record<string, string | undefined> = process.env): string {
+  const configured = env.AGENT_VOICE_OPENCODE_CONFIG_DIR?.trim() || env.OPENCODE_CONFIG_DIR?.trim()
+  if (configured) return join(configured, 'plugins')
+  const configHome = env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config')
+  return join(configHome, 'opencode', 'plugins')
+}
+
+export function syncOpenCodeIntegration(
+  voiceDir: string,
+  enabled = true,
+  pluginsDir = openCodePluginsDir()
+): { installed: boolean; enabled: boolean; pluginPath: string; configPath: string } {
+  const pluginPath = join(pluginsDir, 'agent-voice.js')
+  const configPath = join(pluginsDir, 'agent-voice.config.json')
+  // Disabling is stored in .voice-state; never touch global files on this path.
+  if (enabled) {
+    writeFileIfChanged(pluginPath, readFileSync(BUNDLED_OPENCODE_PLUGIN, 'utf8'))
+    writeFileIfChanged(configPath, `${JSON.stringify({ enabled, voiceDir }, null, 2)}\n`)
+  }
+  return { installed: existsSync(pluginPath), enabled, pluginPath, configPath }
+}
+
+export function readHistory(voiceDir: string): HistoryEntry[] {
+  let list: unknown[] = []
+  try {
+    const raw = JSON.parse(readFileSync(historyPath(voiceDir), 'utf8')) as unknown
+    if (Array.isArray(raw)) list = raw
+    else if (raw && typeof raw === 'object' && Array.isArray((raw as { entries?: unknown }).entries)) {
+      list = (raw as { entries: unknown[] }).entries
+    }
+  } catch {
+    return []
+  }
+  return list.filter((entry): entry is HistoryEntry => {
+    const e = entry as Partial<HistoryEntry> | null
+    return (
+      !!e &&
+      typeof e === 'object' &&
+      typeof e.id === 'string' &&
+      (e.role === 'user' || e.role === 'assistant') &&
+      typeof e.text === 'string' &&
+      e.text.trim().length > 0
+    )
+  })
+}

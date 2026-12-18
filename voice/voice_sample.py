@@ -16,9 +16,9 @@ import edge_tts
 
 import pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import speak_response as sr
+import player
 
-FFPLAY = sr.find_ffplay()
+FFPLAY = player.find_ffplay()
 
 SHORTLIST = [
     "en-US-AndrewNeural",   # M, warm conversational
