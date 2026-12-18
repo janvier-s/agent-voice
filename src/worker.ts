@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
 import './protocol'
@@ -181,6 +181,14 @@ function pythonFor(voiceDir: string): string {
   return process.platform === 'win32' ? 'python' : 'python3'
 }
 
+export function syncVoiceScripts(voiceDir: string, bundledDir = BUNDLED_VOICE_DIR): void {
+  if (resolve(voiceDir) === resolve(bundledDir)) return
+  for (const name of ['speak_response.py', 'voice.py', 'voice_sample.py']) {
+    const source = join(bundledDir, name)
+    if (existsSync(source)) writeFileIfChanged(join(voiceDir, name), readFileSync(source, 'utf8'))
+  }
+}
+
 export function openCodePluginsDir(env: Record<string, string | undefined> = process.env): string {
   const configured = env.AGENT_VOICE_OPENCODE_CONFIG_DIR?.trim() || env.OPENCODE_CONFIG_DIR?.trim()
   if (configured) return join(configured, 'plugins')
@@ -327,6 +335,11 @@ async function refreshStatusBar(orca: OrcaWorkerApi, state: VoiceState): Promise
 
 async function syncFromSettings(orca: OrcaWorkerApi): Promise<VoiceState> {
   const voiceDir = await getVoiceDir(orca)
+  try {
+    syncVoiceScripts(voiceDir)
+  } catch (err) {
+    orca.log(`Voice scripts sync error: ${String(err)}`)
+  }
   const disk = readVoiceState(voiceDir)
   const all = await orca.settings.get()
   const next: VoiceState = {

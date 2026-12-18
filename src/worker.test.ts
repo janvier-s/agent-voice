@@ -137,6 +137,24 @@ test('reads captured history entries and ignores malformed files', () => {
   }
 })
 
+test('syncs bundled voice scripts into a custom voice folder without touching state', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-voice-scripts-'))
+  try {
+    writeFileSync(join(dir, '.voice-state'), '{"enabled":true}', 'utf8')
+    main.syncVoiceScripts(dir)
+    for (const name of ['speak_response.py', 'voice.py', 'voice_sample.py']) {
+      assert.equal(
+        readFileSync(join(dir, name), 'utf8'),
+        readFileSync(join(main.BUNDLED_VOICE_DIR, name), 'utf8')
+      )
+    }
+    assert.equal(readFileSync(join(dir, '.voice-state'), 'utf8'), '{"enabled":true}')
+    main.syncVoiceScripts(main.BUNDLED_VOICE_DIR)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('installs and updates the OpenCode plugin without rewriting it when disabled', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agent-voice-opencode-install-'))
   try {
