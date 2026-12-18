@@ -31,27 +31,45 @@ class FakeStdin:
 
 
 class FakeProcess:
-    def __init__(self, pid, events):
+    def __init__(self, pid, events, poll_after=2, finish_event=None):
         self.pid = pid
         self.events = events
+        self.poll_after = poll_after
+        self.finish_event = finish_event
+        self.polls = 0
+        self.killed = False
+        self.finished = False
         self.stdin = FakeStdin(pid, events)
+
+    def poll(self):
+        if self.killed or self.finished:
+            return 0
+        if self.finish_event is not None:
+            return 0 if self.finish_event.is_set() else None
+        self.polls += 1
+        return 0 if self.polls >= self.poll_after else None
 
     def wait(self):
         self.events.append(("wait", self.pid))
+        self.finished = True
         return 0
 
     def kill(self):
         self.events.append(("kill", self.pid))
+        self.killed = True
+        self.finished = True
 
 
-def process_factory(events):
+def process_factory(events, poll_after=2, on_start=None, finish_event=None):
     next_pid = [1000]
 
     def factory(*_args, **_kwargs):
         next_pid[0] += 1
         pid = next_pid[0]
         events.append(("start", pid))
-        return FakeProcess(pid, events)
+        if on_start is not None:
+            on_start(pid)
+        return FakeProcess(pid, events, poll_after=poll_after, finish_event=finish_event)
 
     return factory
 
@@ -344,7 +362,6 @@ class SpeakResponseTests(unittest.TestCase):
             root = pathlib.Path(dir)
             events = []
             started = threading.Event()
-            release = threading.Event()
             queued_waiting = threading.Event()
 
             class Communicate:
@@ -352,10 +369,7 @@ class SpeakResponseTests(unittest.TestCase):
                     pass
 
                 async def stream(self):
-                    started.set()
-                    while not release.is_set():
-                        await asyncio.sleep(0.01)
-                    yield {"type": "audio", "data": b"late"}
+                    yield {"type": "audio", "data": b"audio"}
 
             first = root / "first.txt"
             second = root / "second.txt"
@@ -386,7 +400,7 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(sr, "PIDFILE", root / ".voice-play.pid"), \
                     mock.patch.object(sr, "find_ffplay", return_value="fake-ffplay"), \
                     mock.patch.object(sr, "playback_lock", tracking_lock), \
-                    mock.patch.object(sr.subprocess, "Popen", side_effect=process_factory(events)), \
+                    mock.patch.object(sr.subprocess, "Popen", side_effect=process_factory(events, poll_after=1000, on_start=lambda _pid: started.set())), \
                     mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
                 sr.save_state(dict(sr.DEFAULT_STATE))
                 current = threading.Thread(target=run, args=(first,), name="current-worker", daemon=True)
@@ -397,7 +411,6 @@ class SpeakResponseTests(unittest.TestCase):
                 self.assertTrue(queued_waiting.wait(timeout=2))
                 with mock.patch.object(sr.os, "kill", side_effect=lambda pid, _sig: events.append(("kill", pid))):
                     sr.stop_previous()
-                release.set()
                 current.join(timeout=5)
                 queued.join(timeout=5)
                 generation = sr.read_stop_generation()
@@ -463,22 +476,29 @@ class SpeakResponseTests(unittest.TestCase):
             self.assertEqual(events, [])
             self.assertEqual(communicated, [])
 
-    def test_enabling_mute_stops_background_audio_mid_stream(self):
+    def test_enabling_mute_stops_background_audio_during_playback(self):
         with tempfile.TemporaryDirectory() as dir:
             root = pathlib.Path(dir)
             events = []
+            started = threading.Event()
+            errors = []
 
             class Communicate:
                 def __init__(self, _prose, _voice, rate=None):
                     pass
 
                 async def stream(self):
-                    yield {"type": "audio", "data": b"first"}
-                    sr.update_state({"mute_background": True})
-                    yield {"type": "audio", "data": b"second"}
+                    yield {"type": "audio", "data": b"audio"}
 
             path = root / "background.txt"
             path.write_text("Background reply", encoding="utf-8")
+
+            def run():
+                try:
+                    sr.worker_mode(str(path), source="opencode", background=True)
+                except Exception as exc:
+                    errors.append(exc)
+
             with mock.patch.object(sr, "HERE", root), \
                     mock.patch.object(sr, "STATE", root / ".voice-state"), \
                     mock.patch.object(sr, "STATE_LOCK", root / ".voice-state.lock"), \
@@ -486,14 +506,19 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(sr, "STOP_GENERATION", root / ".voice-stop-generation"), \
                     mock.patch.object(sr, "PIDFILE", root / ".voice-play.pid"), \
                     mock.patch.object(sr, "find_ffplay", return_value="fake-ffplay"), \
-                    mock.patch.object(sr.subprocess, "Popen", side_effect=process_factory(events)), \
+                    mock.patch.object(sr.subprocess, "Popen", side_effect=process_factory(events, poll_after=1000, on_start=lambda _pid: started.set())), \
                     mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
                 sr.save_state(dict(sr.DEFAULT_STATE, mute_background=False))
-                sr.worker_mode(str(path), source="opencode", background=True)
+                thread = threading.Thread(target=run, daemon=True)
+                thread.start()
+                self.assertTrue(started.wait(timeout=2))
+                sr.update_state({"mute_background": True})
+                thread.join(timeout=5)
 
-            writes = [event[2] for event in events if event[0] == "write"]
-            self.assertEqual(writes, [b"first"])
+            self.assertEqual(errors, [])
+            self.assertFalse(thread.is_alive())
             self.assertTrue(any(event[0] == "kill" for event in events))
+            self.assertFalse((root / ".voice-play.pid").exists())
 
     def test_stop_before_delayed_worker_uses_enqueue_ticket(self):
         with tempfile.TemporaryDirectory() as dir:
@@ -615,6 +640,87 @@ class SpeakResponseTests(unittest.TestCase):
             self.assertEqual(sr.load_state()["rate"], "-10%")
             self.assertIn("+35%", sr.ALLOWED_RATES)
             self.assertNotIn("+32%", sr.ALLOWED_RATES)
+
+    def test_live_rate_change_restarts_same_audio_at_new_tempo(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            events = []
+            commands = []
+            first_started = threading.Event()
+            finish_allowed = threading.Event()
+            communicated = []
+            errors = []
+            next_pid = [2000]
+
+            class Communicate:
+                def __init__(self, prose, _voice, rate=None):
+                    communicated.append((prose, rate))
+
+                async def stream(self):
+                    yield {"type": "audio", "data": b"audio"}
+
+            class LiveProcess(FakeProcess):
+                pass
+
+            def factory(command, *_args, **_kwargs):
+                commands.append(list(command))
+                next_pid[0] += 1
+                pid = next_pid[0]
+                events.append(("start", pid))
+                if len(commands) == 1:
+                    first_started.set()
+                return LiveProcess(pid, events, finish_event=finish_allowed)
+
+            path = root / "live.txt"
+            path.write_text("Live speed change reply", encoding="utf-8")
+
+            def run():
+                try:
+                    sr.worker_mode(str(path), source="opencode")
+                except Exception as exc:
+                    errors.append(exc)
+
+            with mock.patch.object(sr, "HERE", root), \
+                    mock.patch.object(sr, "STATE", root / ".voice-state"), \
+                    mock.patch.object(sr, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(sr, "PLAY_LOCK", root / ".voice-play.lock"), \
+                    mock.patch.object(sr, "STOP_GENERATION", root / ".voice-stop-generation"), \
+                    mock.patch.object(sr, "PIDFILE", root / ".voice-play.pid"), \
+                    mock.patch.object(sr, "find_ffplay", return_value="fake-ffplay"), \
+                    mock.patch.object(sr.subprocess, "Popen", side_effect=factory), \
+                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                sr.save_state(dict(sr.DEFAULT_STATE, rate="-10%"))
+                thread = threading.Thread(target=run, daemon=True)
+                thread.start()
+                self.assertTrue(first_started.wait(timeout=2))
+                sr.update_state({"rate": "+35%"})
+                deadline = time.time() + 2
+                while len(commands) < 2 and time.time() < deadline:
+                    time.sleep(0.02)
+                finish_allowed.set()
+                thread.join(timeout=5)
+
+            self.assertEqual(errors, [])
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(len(communicated), 1)
+            self.assertEqual(len(commands), 2)
+            self.assertNotIn("atempo", " ".join(commands[0]))
+            second_filter = commands[1][commands[1].index("-af") + 1]
+            self.assertIn("atempo=1.50000", second_filter)
+            self.assertIn("-ss", commands[1])
+            self.assertEqual(commands[0][-1], commands[1][-1])
+            self.assertTrue(any(event[0] == "kill" for event in events))
+
+    def test_rate_multiplier_and_atempo_chain(self):
+        self.assertAlmostEqual(sr.rate_multiplier("-10%"), 0.9)
+        self.assertAlmostEqual(sr.rate_multiplier("+35%"), 1.35)
+        self.assertAlmostEqual(sr.rate_multiplier("+104%"), 2.04)
+        self.assertEqual(sr.atempo_filters(1.0), [])
+        self.assertEqual(sr.atempo_filters(1.5), ["atempo=1.50000"])
+        chain = sr.atempo_filters(0.294)
+        self.assertEqual(chain, ["atempo=0.5", "atempo=0.58800"])
+        self.assertIn("atempo=1.50000", sr.audio_filter(80, 1.5))
+        self.assertTrue(sr.audio_filter(100, 1.0).endswith("apad=pad_dur=0.8"))
 
     def test_markdown_is_reduced_to_speakable_prose(self):
         prose = sr.to_prose("# Result\n\nRead [the docs](https://example.com).\n```py\nhidden()\n```")

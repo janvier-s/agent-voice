@@ -871,6 +871,59 @@ def playback_allowed(source, background, state, data=None):
     return True
 
 
+def rate_multiplier(rate):
+    """Convert an Edge TTS rate such as -10% or +35% into a speed multiplier."""
+    try:
+        value = str(rate or "").strip()
+        if value.endswith("%"):
+            return max(0.1, 1.0 + float(value[:-1]) / 100.0)
+    except Exception:
+        pass
+    return 1.0
+
+
+def atempo_filters(tempo):
+    """Build an ffmpeg atempo filter chain for an arbitrary speed ratio."""
+    try:
+        remaining = float(tempo)
+    except Exception:
+        return []
+    if remaining <= 0 or abs(remaining - 1.0) < 0.005:
+        return []
+    filters = []
+    # ffmpeg's atempo accepts 0.5..100 per stage; compose stages for extremes.
+    while remaining < 0.5 - 1e-9:
+        filters.append("atempo=0.5")
+        remaining /= 0.5
+    if abs(remaining - 1.0) >= 0.005:
+        filters.append(f"atempo={remaining:.5f}")
+    return filters
+
+
+def audio_filter(volume, tempo):
+    parts = []
+    if volume != 100:
+        parts.append(f"volume={volume / 100:.2f}")
+    parts.extend(atempo_filters(tempo))
+    parts.append("apad=pad_dur=0.8")
+    return ",".join(parts)
+
+
+def state_volume(state):
+    try:
+        return max(0, min(100, int(round(float(state.get("volume", 100))))))
+    except Exception:
+        return 100
+
+
+def clear_pidfile(pid):
+    try:
+        if PIDFILE.exists() and PIDFILE.read_text(encoding="utf-8").strip() == str(pid):
+            PIDFILE.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 def worker_mode(textfile, voice=None, rate=None, source="hook", background=False, generation=None, cwd="", workspaceId=""):
     try:
         prose = pathlib.Path(textfile).read_text(encoding="utf-8")
@@ -889,8 +942,6 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
         return
 
     import asyncio
-    import queue
-    import threading
     import edge_tts
 
     if generation is None:
@@ -907,111 +958,156 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
                 return
             raw_voice = voice or state.get("voice") or DEFAULT_VOICE
             use_voice = VOICE_ALIASES.get(raw_voice, raw_voice)
-            use_rate = rate or state.get("rate") or DEFAULT_RATE
+            synth_rate = state.get("rate") or rate or DEFAULT_RATE
+        synth_multiplier = rate_multiplier(synth_rate)
+        audio_path = None
+        proc = None
+        try:
+            temp = tempfile.NamedTemporaryFile(prefix="agent-voice-", suffix=".mp3", delete=False)
+            audio_path = pathlib.Path(temp.name)
+            temp.close()
+
+            async def synthesize():
+                with open(audio_path, "wb") as handle:
+                    async for chunk in edge_tts.Communicate(prose, use_voice, rate=synth_rate).stream():
+                        if generation != read_stop_generation():
+                            return False
+                        if not playback_allowed(source, background, load_state(), focus_data):
+                            return False
+                        if chunk["type"] == "audio":
+                            handle.write(chunk["data"])
+                return True
+
             try:
-                use_volume = max(0, min(100, int(round(float(state.get("volume", 100))))))
-            except Exception:
-                use_volume = 100
-            audio_filter = "apad=pad_dur=0.8"
-            if use_volume != 100:
-                audio_filter = f"volume={use_volume / 100:.2f},{audio_filter}"
-            try:
-                proc = subprocess.Popen(
-                    [
+                prepared = asyncio.run(synthesize())
+            except Exception as exc:
+                if generation == read_stop_generation():
+                    try:
+                        (HERE / ".voice-last-error.log").write_text(
+                            f"{type(exc).__name__}: {exc}\n", encoding="utf-8"
+                        )
+                    except Exception:
+                        pass
+                return
+            if not prepared:
+                return
+            if generation == read_stop_generation():
+                try:
+                    (HERE / ".voice-last-error.log").unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+            offset = 0.0
+            while True:
+                # Start or restart ffplay from the current source offset. A
+                # live speed or volume change kills the player and resumes at
+                # the same source position with the new filter.
+                with state_lock():
+                    if generation != read_stop_generation():
+                        return
+                    state = load_state()
+                    if not playback_allowed(source, background, state, focus_data):
+                        return
+                    target_rate = state.get("rate") or synth_rate
+                    tempo = rate_multiplier(target_rate) / synth_multiplier
+                    volume = state_volume(state)
+                    command = [
                         ffplay,
                         "-nodisp",
                         "-autoexit",
                         "-loglevel",
                         "quiet",
                         "-af",
-                        audio_filter,
-                        "-i",
-                        "pipe:0",
-                    ],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            except Exception:
-                return
-            try:
-                PIDFILE.write_text(str(proc.pid), encoding="utf-8")
-            except Exception:
-                proc.kill()
-                proc.wait()
-                return
-
-        q = queue.Queue()
-        playback_failed = threading.Event()
-
-        def feed():
-            while True:
-                data = q.get()
-                if data is None:
-                    break
-                try:
-                    proc.stdin.write(data)
-                    proc.stdin.flush()
-                except Exception:
-                    playback_failed.set()
-                    break
-
-        writer = threading.Thread(target=feed, daemon=True)
-        writer.start()
-
-        async def pump():
-            async for chunk in edge_tts.Communicate(prose, use_voice, rate=use_rate).stream():
-                if generation != read_stop_generation():
+                        audio_filter(volume, tempo),
+                    ]
+                    if offset > 0.01:
+                        command.extend(["-ss", f"{offset:.2f}"])
+                    command.extend(["-i", str(audio_path)])
                     try:
-                        proc.kill()
+                        proc = subprocess.Popen(
+                            command,
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
                     except Exception:
-                        pass
-                    return
-                if playback_failed.is_set():
-                    return
-                if not playback_allowed(source, background, load_state(), focus_data):
+                        return
                     try:
-                        proc.kill()
+                        PIDFILE.write_text(str(proc.pid), encoding="utf-8")
                     except Exception:
-                        pass
-                    return
-                if chunk["type"] == "audio":
-                    q.put(chunk["data"])
+                        proc.kill()
+                        proc.wait()
+                        return
+                    current_tempo = tempo
+                    current_volume = volume
+                    started_at = time.monotonic()
 
-        try:
-            asyncio.run(pump())
-            if generation == read_stop_generation():
-                try:
-                    (HERE / ".voice-last-error.log").unlink(missing_ok=True)
-                except Exception:
-                    pass
-        except Exception as exc:
-            if generation == read_stop_generation():
-                try:
-                    (HERE / ".voice-last-error.log").write_text(
-                        f"{type(exc).__name__}: {exc}\n", encoding="utf-8"
-                    )
-                except Exception:
-                    pass
+                restart = False
+                finished = False
+                while True:
+                    if generation != read_stop_generation():
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            proc.wait()
+                        except Exception:
+                            pass
+                        return
+                    state = load_state()
+                    if not playback_allowed(source, background, state, focus_data):
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            proc.wait()
+                        except Exception:
+                            pass
+                        return
+                    target_rate = state.get("rate") or synth_rate
+                    next_tempo = rate_multiplier(target_rate) / synth_multiplier
+                    next_volume = state_volume(state)
+                    if abs(next_tempo - current_tempo) >= 0.005 or next_volume != current_volume:
+                        elapsed = max(0.0, time.monotonic() - started_at)
+                        offset += elapsed * current_tempo
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        try:
+                            proc.wait()
+                        except Exception:
+                            pass
+                        clear_pidfile(proc.pid)
+                        restart = True
+                        break
+                    if proc.poll() is not None:
+                        try:
+                            proc.wait()
+                        except Exception:
+                            pass
+                        clear_pidfile(proc.pid)
+                        finished = True
+                        break
+                    time.sleep(0.06)
+                if finished:
+                    break
+                if restart:
+                    proc = None
+                    continue
         finally:
-            q.put(None)
-            try:
-                writer.join()
-            except Exception:
-                pass
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
-            try:
-                proc.wait()
-            except Exception:
-                pass
-            try:
-                if PIDFILE.exists() and PIDFILE.read_text(encoding="utf-8").strip() == str(proc.pid):
-                    PIDFILE.unlink(missing_ok=True)
-            except Exception:
-                pass
+            if proc is not None:
+                try:
+                    clear_pidfile(proc.pid)
+                except Exception:
+                    pass
+            if audio_path is not None:
+                try:
+                    audio_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
 
 
 def main():
