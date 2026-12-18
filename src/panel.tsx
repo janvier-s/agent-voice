@@ -269,7 +269,7 @@ export default function Panel() {
             onChange={(checked) => void savePatch({ focusedWorkspaceOnly: checked }, checked ? 'Only the focused workspace will be read aloud.' : 'All workspaces will be read aloud.')}
           />
           <Text muted size="xs">
-            Turn off to read all workspaces. Orca does not expose exact chat-tab focus to plugins.
+            Turn off to read all workspaces.
           </Text>
           <Switch
             label="Mute background runs"

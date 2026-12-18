@@ -88,7 +88,7 @@ The sidebar panel saves changes immediately. The same options are available unde
 
 ### Focused workspace
 
-**Focused workspace only** is on by default. Orca’s `workspace:read` API supplies the focused workspace ID and path on startup and whenever the focused workspace changes; agents outside it are muted. Turn the switch off to read all workspaces and keep background activity audible. Orca does not expose exact agent/chat-tab focus to plugins, so this filter is workspace-granular rather than tab-granular. If no focused workspace can be determined while the switch is on, playback fails closed and remains muted.
+**Focused workspace only** is on by default. Orca’s `workspace:read` API supplies the focused workspace ID and path on startup and whenever the focused workspace changes; agents outside it are muted. Turn the switch off to read all workspaces and keep background activity audible. If no focused workspace can be determined while the switch is on, playback fails closed and remains muted.
 
 ### Speech speed
 
