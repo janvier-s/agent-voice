@@ -22,11 +22,11 @@ type VoiceState = {
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
 const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
-const ALLOWED_RATES = new Set(['-40%', '-30%', '-20%', '-14%', '-10%', '-5%', '+0%', '+6%', '+10%', '+35%', '+104%'])
+const ALLOWED_RATES = new Set(['-25%', '-15%', '-5%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'])
 const DEFAULT_STATE: VoiceState = {
   enabled: true,
   voice: 'en-US-AndrewMultilingualNeural',
-  rate: '-10%',
+  rate: '-5%',
   volume: 100,
   mute_background: true,
   opencode_integration: true,

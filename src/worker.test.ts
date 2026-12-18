@@ -11,7 +11,7 @@ test('toggles voice state, updates status bar, and syncs settings to .voice-stat
       settings: {
         enabled: true,
         voice: 'en-US-AndrewNeural',
-        rate: '-10%',
+        rate: '-5%',
         muteBackground: true,
         opencodeIntegration: false,
         focusedWorkspaceOnly: false,
@@ -28,7 +28,7 @@ test('toggles voice state, updates status bar, and syncs settings to .voice-stat
     assert.equal(main.readVoiceState(dir).enabled, false)
 
     const onMsg = await worker.command('agent-voice.toggle')
-    assert.equal(onMsg, 'AgentVoice ON (en-US-AndrewNeural @ -10%)')
+    assert.equal(onMsg, 'AgentVoice ON (en-US-AndrewNeural @ -5%)')
     assert.equal(main.readVoiceState(dir).enabled, true)
 
     const stopMsg = await worker.command('agent-voice.stop')
@@ -80,7 +80,7 @@ test('syncs the focused workspace ID and path through Orca workspace APIs', asyn
       settings: {
         enabled: true,
         voice: 'en-US-AndrewMultilingualNeural',
-        rate: '-10%',
+        rate: '-5%',
         muteBackground: true,
         opencodeIntegration: false,
         focusedWorkspaceOnly: true,
@@ -144,7 +144,7 @@ test('migrates a removed saved speed to the default and updates settings', async
       settings: {
         enabled: true,
         voice: 'en-US-AndrewMultilingualNeural',
-        rate: '+32%',
+        rate: '+104%',
         volume: 100,
         muteBackground: true,
         opencodeIntegration: false,
@@ -153,11 +153,11 @@ test('migrates a removed saved speed to the default and updates settings', async
       }
     })
     const worker = await mountWorker(main, { host })
-    assert.equal(main.readVoiceState(dir).rate, '-10%')
+    assert.equal(main.readVoiceState(dir).rate, '-5%')
     const rateWrites = host.calls.filter(
       (call) => call.method === 'settings.set' && (call.params as { key?: string })?.key === 'rate'
     )
-    assert.deepEqual(rateWrites.map((call) => (call.params as { value?: string }).value), ['-10%'])
+    assert.deepEqual(rateWrites.map((call) => (call.params as { value?: string }).value), ['-5%'])
     assert.equal(worker.refusals.length, 0)
     await worker.deactivate()
   } finally {

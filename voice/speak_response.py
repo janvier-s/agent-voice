@@ -44,7 +44,7 @@ PIDFILE = HERE / ".voice-play.pid"
 MAX_HISTORY_ENTRIES = 60
 
 DEFAULT_VOICE = "en-US-AndrewMultilingualNeural"
-DEFAULT_RATE = "-10%"
+DEFAULT_RATE = "-5%"
 
 # Microsoft stopped serving audio on legacy non-multilingual short names (close 1006);
 # transparently upgrade them to their identical MultilingualNeural equivalents.
@@ -56,17 +56,18 @@ VOICE_ALIASES = {
 }
 
 ALLOWED_RATES = (
-    "-40%",
-    "-30%",
-    "-20%",
-    "-14%",
-    "-10%",
+    "-25%",
+    "-15%",
     "-5%",
-    "+0%",
-    "+6%",
-    "+10%",
-    "+35%",
-    "+104%",
+    "+5%",
+    "+15%",
+    "+25%",
+    "+32%",
+    "+50%",
+    "+64%",
+    "+75%",
+    "+100%",
+    "+153%",
 )
 DEFAULT_STATE = {
     "enabled": True,
@@ -872,7 +873,7 @@ def playback_allowed(source, background, state, data=None):
 
 
 def rate_multiplier(rate):
-    """Convert an Edge TTS rate such as -10% or +35% into a speed multiplier."""
+    """Convert an Edge TTS rate such as -5% or +32% into a speed multiplier."""
     try:
         value = str(rate or "").strip()
         if value.endswith("%"):

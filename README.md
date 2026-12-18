@@ -92,7 +92,7 @@ The sidebar panel saves changes immediately. The same options are available unde
 
 ### Speech speed
 
-Available choices: **0.6×, 0.7×, 0.8×, 0.86×, 0.9× (Default), 0.95×, 1.0× (Normal), 1.06×, 1.1×, 1.35×, 2.04×**. The removed speeds are 0.75×, 0.85×, 1.15×, 1.25×, 1.32×, 1.5×, 1.64×, 1.75×, 2.0× and 2.53×.
+Available choices: **0.75×, 0.85×, 0.95× (Default), 1.05×, 1.15×, 1.25×, 1.32×, 1.5×, 1.64×, 1.75×, 2.0×, 2.53×**.
 
 Changing speed while a reply is already playing updates that same clip live: playback resumes from the current position at the new tempo (and volume changes apply the same way). New replies use the selected Edge TTS rate directly.
 

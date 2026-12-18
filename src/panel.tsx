@@ -40,7 +40,7 @@ type Config = {
 const DEFAULTS: Config = {
   enabled: true,
   voice: 'en-US-AndrewMultilingualNeural',
-  rate: '-10%',
+  rate: '-5%',
   volume: 100,
   muteBackground: true,
   opencodeIntegration: true,

@@ -635,11 +635,12 @@ class SpeakResponseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as dir, \
                 mock.patch.object(sr, "STATE", pathlib.Path(dir) / ".voice-state"):
             pathlib.Path(dir, ".voice-state").write_text(
-                json.dumps({"enabled": True, "rate": "+32%"}), encoding="utf-8"
+                json.dumps({"enabled": True, "rate": "-40%"}), encoding="utf-8"
             )
-            self.assertEqual(sr.load_state()["rate"], "-10%")
-            self.assertIn("+35%", sr.ALLOWED_RATES)
-            self.assertNotIn("+32%", sr.ALLOWED_RATES)
+            self.assertEqual(sr.load_state()["rate"], "-5%")
+            self.assertIn("+32%", sr.ALLOWED_RATES)
+            self.assertIn("+5%", sr.ALLOWED_RATES)
+            self.assertNotIn("-40%", sr.ALLOWED_RATES)
 
     def test_live_rate_change_restarts_same_audio_at_new_tempo(self):
         with tempfile.TemporaryDirectory() as dir:
@@ -689,11 +690,11 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(sr, "find_ffplay", return_value="fake-ffplay"), \
                     mock.patch.object(sr.subprocess, "Popen", side_effect=factory), \
                     mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
-                sr.save_state(dict(sr.DEFAULT_STATE, rate="-10%"))
+                sr.save_state(dict(sr.DEFAULT_STATE, rate="-25%"))
                 thread = threading.Thread(target=run, daemon=True)
                 thread.start()
                 self.assertTrue(first_started.wait(timeout=2))
-                sr.update_state({"rate": "+35%"})
+                sr.update_state({"rate": "+50%"})
                 deadline = time.time() + 2
                 while len(commands) < 2 and time.time() < deadline:
                     time.sleep(0.02)
@@ -706,15 +707,15 @@ class SpeakResponseTests(unittest.TestCase):
             self.assertEqual(len(commands), 2)
             self.assertNotIn("atempo", " ".join(commands[0]))
             second_filter = commands[1][commands[1].index("-af") + 1]
-            self.assertIn("atempo=1.50000", second_filter)
+            self.assertIn("atempo=2.00000", second_filter)
             self.assertIn("-ss", commands[1])
             self.assertEqual(commands[0][-1], commands[1][-1])
             self.assertTrue(any(event[0] == "kill" for event in events))
 
     def test_rate_multiplier_and_atempo_chain(self):
-        self.assertAlmostEqual(sr.rate_multiplier("-10%"), 0.9)
-        self.assertAlmostEqual(sr.rate_multiplier("+35%"), 1.35)
-        self.assertAlmostEqual(sr.rate_multiplier("+104%"), 2.04)
+        self.assertAlmostEqual(sr.rate_multiplier("-5%"), 0.95)
+        self.assertAlmostEqual(sr.rate_multiplier("+32%"), 1.32)
+        self.assertAlmostEqual(sr.rate_multiplier("+153%"), 2.53)
         self.assertEqual(sr.atempo_filters(1.0), [])
         self.assertEqual(sr.atempo_filters(1.5), ["atempo=1.50000"])
         chain = sr.atempo_filters(0.294)
