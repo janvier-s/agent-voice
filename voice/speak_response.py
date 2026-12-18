@@ -9,11 +9,11 @@ Modes:
                    cleans the last assistant reply, and spawns a detached worker
                    to synthesize + play it. Never blocks, never raises (always
                    exits 0). Emits {"decision":""} on stdout for Antigravity hooks.
-  --worker FILE    Worker mode. Reads prose from FILE, streams edge-tts -> ffplay,
-                   then cleans up. Runs detached from the hook.
+  --worker FILE    Worker mode. Reads prose from FILE, waits for the playback queue,
+                   streams edge-tts -> ffplay, then cleans up. Runs detached from the hook.
   --write-state    Apply a JSON settings patch from stdin under the shared state lock.
   --toggle-state   Toggle a boolean setting from stdin and print the updated state.
-  --stop           Immediately stops any currently playing readback.
+  --stop           Cancels current playback and all older queued workers.
 
 State lives in .voice-state next to this file (shared with voice.py and the
 AgentVoice plugin).
@@ -35,6 +35,8 @@ from contextlib import contextmanager
 HERE = pathlib.Path(__file__).resolve().parent
 STATE = HERE / ".voice-state"
 STATE_LOCK = HERE / ".voice-state.lock"
+PLAY_LOCK = HERE / ".voice-play.lock"
+STOP_GENERATION = HERE / ".voice-stop-generation"
 PIDFILE = HERE / ".voice-play.pid"
 
 DEFAULT_VOICE = "en-US-AndrewMultilingualNeural"
@@ -219,9 +221,100 @@ def last_codex_text(transcript_path):
     return ""
 
 
+def last_user_text(transcript_path):
+    """Extract the latest human/user prompt from Claude or Codex JSONL."""
+    try:
+        with open(transcript_path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except Exception:
+        return ""
+    for line in reversed(lines):
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        content = None
+        if obj.get("type") == "user":
+            content = obj.get("message", {}).get("content", [])
+        elif obj.get("type") == "response_item":
+            payload = obj.get("payload") or {}
+            if payload.get("type") == "message" and payload.get("role") == "user":
+                content = payload.get("content") or []
+        if isinstance(content, str) and content.strip():
+            return content.strip()
+        if isinstance(content, list):
+            parts = [
+                item.get("text", "")
+                for item in content
+                if isinstance(item, dict) and item.get("type") in ("text", "input_text", "output_text")
+            ]
+            joined = "\n".join(part for part in parts if part).strip()
+            if joined:
+                return joined
+    return ""
+
+
+def transcript_user_text(transcript_path):
+    """Collect user-authored text without matching markers in assistant replies."""
+    parts = []
+    try:
+        with open(transcript_path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except Exception:
+        return ""
+    for line in lines:
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        content = None
+        if obj.get("type") == "user":
+            content = obj.get("message", {}).get("content", [])
+        elif obj.get("type") == "response_item":
+            payload = obj.get("payload") or {}
+            if payload.get("type") == "message" and payload.get("role") == "user":
+                content = payload.get("content") or []
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            parts.extend(
+                item.get("text", "")
+                for item in content
+                if isinstance(item, dict) and item.get("type") in ("text", "input_text", "output_text")
+            )
+    return "\n".join(parts).lower()
+
+
+def transcript_has_background_marker(transcript_path):
+    """Find explicit dispatch/automation provenance in user transcript text."""
+    text = transcript_user_text(transcript_path)
+    return any(marker in text for marker in (
+        "you are a dispatched worker",
+        "your task id is: task_",
+        "[orca sent this automation run.",
+        "[orca sent this background update.",
+        "[automation",
+        "[orca: a scheduled",
+        "[orca: cron",
+        "[orca: worker",
+    ))
+
+
 def is_background_run(data):
     """Return True when this Stop event belongs to a background worker/automation."""
     if data.get("background") is True:
+        return True
+    hook_name = str(data.get("hook_event_name") or data.get("hookEventName") or "").lower()
+    if hook_name == "subagentstop" or data.get("agent_transcript_path"):
+        return True
+    for field in ("background_tasks", "session_crons"):
+        value = data.get(field)
+        if value:
+            return True
+    metadata = data.get("metadata") or {}
+    if metadata.get("source") == "automation" or metadata.get("automation"):
+        return True
+    if data.get("automation"):
         return True
     for var in (
         "ORCA_AUTOMATION_ID",
@@ -234,7 +327,7 @@ def is_background_run(data):
     cwd = str(data.get("cwd") or "").lower()
     if "claude-mem-observer-sessions" in cwd or ("claude-mem" in cwd and "observer-sessions" in cwd):
         return True
-    last_in = str(data.get("lastUserInput") or "").lstrip()
+    last_in = str(data.get("lastUserInput") or data.get("last_user_input") or "").lstrip()
     for prefix in (
         "[Automation",
         "[Orca: a scheduled",
@@ -244,10 +337,23 @@ def is_background_run(data):
     ):
         if last_in.startswith(prefix):
             return True
+    lowered = last_in.lower()
+    for marker in (
+        "[orca sent this automation run.",
+        "[orca sent this background update.",
+        "you are a dispatched worker",
+        "your task id is: task_",
+    ):
+        if marker in lowered:
+            return True
+    for key in ("transcript_path", "agent_transcript_path"):
+        path = data.get(key)
+        if path and transcript_has_background_marker(path):
+            return True
     return False
 
 
-def spawn_worker(prose, voice=None, rate=None):
+def spawn_worker(prose, voice=None, rate=None, source="hook", background=False):
     tf = tempfile.NamedTemporaryFile(
         "w", suffix=".txt", delete=False, encoding="utf-8"
     )
@@ -259,7 +365,9 @@ def spawn_worker(prose, voice=None, rate=None):
     if pyw.exists():
         exe = str(pyw)
 
-    cmd = [exe, str(pathlib.Path(__file__).resolve()), "--worker", tf.name]
+    cmd = [exe, str(pathlib.Path(__file__).resolve()), "--worker", tf.name, "--source", source]
+    if background:
+        cmd.extend(["--background", "1"])
     if voice:
         cmd.extend(["--voice", voice])
     if rate:
@@ -301,9 +409,9 @@ def response_hash(prose, message_id=""):
 
 
 @contextmanager
-def state_lock():
-    """Serialize reply deduplication across OpenCode processes on POSIX and Windows."""
-    with open(STATE_LOCK, "a+b") as lock:
+def file_lock(path, attempts=100):
+    """Serialize file access; attempts=None waits indefinitely on Windows."""
+    with open(path, "a+b") as lock:
         if os.name == "nt":
             import msvcrt
 
@@ -312,12 +420,14 @@ def state_lock():
                 lock.write(b"\0")
                 lock.flush()
             lock.seek(0)
-            for attempt in range(100):
+            attempt = 0
+            while attempts is None or attempt < attempts:
                 try:
                     msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
                     break
                 except OSError:
-                    if attempt == 99:
+                    attempt += 1
+                    if attempts is not None and attempt >= attempts:
                         raise
                     time.sleep(0.05)
             try:
@@ -333,6 +443,19 @@ def state_lock():
                 yield
             finally:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def state_lock():
+    with file_lock(STATE_LOCK):
+        yield
+
+
+@contextmanager
+def playback_lock():
+    # Clips can be much longer than the short state-lock retry window.
+    with file_lock(PLAY_LOCK, attempts=None):
+        yield
 
 
 def mutate_state(mutator):
@@ -417,9 +540,11 @@ def hook_mode():
         elif isinstance(data.get("last_assistant_message"), str) and data["last_assistant_message"].strip():
             raw_text = data["last_assistant_message"].strip()
         else:
-            tp = data.get("transcript_path")
+            tp = data.get("transcript_path") or data.get("agent_transcript_path")
             if tp and os.path.exists(tp):
                 raw_text = last_claude_text(tp) or last_codex_text(tp)
+                if not data.get("lastUserInput"):
+                    data["lastUserInput"] = last_user_text(tp)
 
         stripped = raw_text.strip()
         if not stripped or stripped == "NO_REPLY" or stripped.startswith("NO_REPLY\n"):
@@ -429,6 +554,7 @@ def hook_mode():
         if len(prose) < 2:
             return
 
+        background = is_background_run(data)
         state = claim_response(data, prose)
         if state is None:
             return
@@ -436,6 +562,8 @@ def hook_mode():
             prose,
             voice=state.get("voice") or DEFAULT_VOICE,
             rate=state.get("rate") or DEFAULT_RATE,
+            source=str(data.get("source") or "hook"),
+            background=background,
         )
     finally:
         if is_agy:
@@ -446,27 +574,61 @@ def hook_mode():
                 pass
 
 
-def stop_previous():
-    """Kill any still-playing clip so a new response doesn't overlap it."""
+def read_stop_generation():
     try:
-        pid = int(PIDFILE.read_text(encoding="utf-8").strip())
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/F", "/PID", str(pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        else:
-            os.kill(pid, signal.SIGKILL)
+        return int(STOP_GENERATION.read_text(encoding="utf-8").strip())
     except Exception:
-        pass
+        return 0
+
+
+def stop_previous():
+    """Cancel the current clip and every queued worker from older generations."""
+    with state_lock():
+        generation = read_stop_generation() + 1
+        try:
+            tmp = STOP_GENERATION.with_suffix(".tmp")
+            tmp.write_text(str(generation), encoding="utf-8")
+            os.replace(tmp, STOP_GENERATION)
+        except Exception:
+            pass
+        try:
+            pid = int(PIDFILE.read_text(encoding="utf-8").strip())
+        except Exception:
+            pid = 0
+    killed = False
+    if pid > 0:
+        try:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            else:
+                os.kill(pid, signal.SIGKILL)
+            killed = True
+        except Exception:
+            pass
     try:
         PIDFILE.unlink(missing_ok=True)
     except Exception:
         pass
+    return killed
 
 
-def worker_mode(textfile, voice=None, rate=None):
+def playback_allowed(source, background, state):
+    if source == "test":
+        return True
+    if not state.get("enabled", True):
+        return False
+    if source == "opencode" and not state.get("opencode_integration", True):
+        return False
+    if background and state.get("mute_background", True):
+        return False
+    return True
+
+
+def worker_mode(textfile, voice=None, rate=None, source="hook", background=False):
     try:
         prose = pathlib.Path(textfile).read_text(encoding="utf-8")
     except Exception:
@@ -483,101 +645,128 @@ def worker_mode(textfile, voice=None, rate=None):
     if not ffplay:
         return
 
-    state = load_state()
-    raw_voice = voice or state.get("voice") or DEFAULT_VOICE
-    use_voice = VOICE_ALIASES.get(raw_voice, raw_voice)
-    use_rate = rate or state.get("rate") or DEFAULT_RATE
-    try:
-        use_volume = max(0, min(100, int(round(float(state.get("volume", 100))))))
-    except Exception:
-        use_volume = 100
-    audio_filter = "apad=pad_dur=0.8"
-    if use_volume != 100:
-        audio_filter = f"volume={use_volume / 100:.2f},{audio_filter}"
-
     import asyncio
     import queue
     import threading
     import edge_tts
 
-    stop_previous()
-    try:
-        proc = subprocess.Popen(
-            [
-                ffplay,
-                "-nodisp",
-                "-autoexit",
-                "-loglevel",
-                "quiet",
-                "-af",
-                audio_filter,
-                "-i",
-                "pipe:0",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except Exception:
-        return
-    try:
-        PIDFILE.write_text(str(proc.pid), encoding="utf-8")
-    except Exception:
-        pass
-
-    q = queue.Queue()
-
-    def feed():
-        while True:
-            data = q.get()
-            if data is None:
-                break
+    generation = read_stop_generation()
+    with playback_lock():
+        # State and generation are checked again after waiting so disabled or
+        # cancelled replies never start playing from the queue.
+        with state_lock():
+            if generation != read_stop_generation():
+                return
+            state = load_state()
+            if not playback_allowed(source, background, state):
+                return
+            raw_voice = voice or state.get("voice") or DEFAULT_VOICE
+            use_voice = VOICE_ALIASES.get(raw_voice, raw_voice)
+            use_rate = rate or state.get("rate") or DEFAULT_RATE
             try:
-                proc.stdin.write(data)
-                proc.stdin.flush()
+                use_volume = max(0, min(100, int(round(float(state.get("volume", 100))))))
             except Exception:
-                break
+                use_volume = 100
+            audio_filter = "apad=pad_dur=0.8"
+            if use_volume != 100:
+                audio_filter = f"volume={use_volume / 100:.2f},{audio_filter}"
+            try:
+                proc = subprocess.Popen(
+                    [
+                        ffplay,
+                        "-nodisp",
+                        "-autoexit",
+                        "-loglevel",
+                        "quiet",
+                        "-af",
+                        audio_filter,
+                        "-i",
+                        "pipe:0",
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                return
+            try:
+                PIDFILE.write_text(str(proc.pid), encoding="utf-8")
+            except Exception:
+                proc.kill()
+                proc.wait()
+                return
 
-    writer = threading.Thread(target=feed, daemon=True)
-    writer.start()
+        q = queue.Queue()
+        playback_failed = threading.Event()
 
-    async def pump():
-        async for chunk in edge_tts.Communicate(prose, use_voice, rate=use_rate).stream():
-            if chunk["type"] == "audio":
-                q.put(chunk["data"])
+        def feed():
+            while True:
+                data = q.get()
+                if data is None:
+                    break
+                try:
+                    proc.stdin.write(data)
+                    proc.stdin.flush()
+                except Exception:
+                    playback_failed.set()
+                    break
 
-    try:
-        asyncio.run(pump())
+        writer = threading.Thread(target=feed, daemon=True)
+        writer.start()
+
+        async def pump():
+            async for chunk in edge_tts.Communicate(prose, use_voice, rate=use_rate).stream():
+                if generation != read_stop_generation():
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    return
+                if playback_failed.is_set():
+                    return
+                if not playback_allowed(source, background, load_state()):
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    return
+                if chunk["type"] == "audio":
+                    q.put(chunk["data"])
+
         try:
-            (HERE / ".voice-last-error.log").unlink(missing_ok=True)
-        except Exception:
-            pass
-    except Exception as exc:
-        try:
-            (HERE / ".voice-last-error.log").write_text(
-                f"{type(exc).__name__}: {exc}\n", encoding="utf-8"
-            )
-        except Exception:
-            pass
-    finally:
-        q.put(None)
-        try:
-            writer.join()
-        except Exception:
-            pass
-        try:
-            proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            proc.wait()
-        except Exception:
-            pass
-        try:
-            if PIDFILE.exists() and PIDFILE.read_text(encoding="utf-8").strip() == str(proc.pid):
-                PIDFILE.unlink(missing_ok=True)
-        except Exception:
-            pass
+            asyncio.run(pump())
+            if generation == read_stop_generation():
+                try:
+                    (HERE / ".voice-last-error.log").unlink(missing_ok=True)
+                except Exception:
+                    pass
+        except Exception as exc:
+            if generation == read_stop_generation():
+                try:
+                    (HERE / ".voice-last-error.log").write_text(
+                        f"{type(exc).__name__}: {exc}\n", encoding="utf-8"
+                    )
+                except Exception:
+                    pass
+        finally:
+            q.put(None)
+            try:
+                writer.join()
+            except Exception:
+                pass
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.wait()
+            except Exception:
+                pass
+            try:
+                if PIDFILE.exists() and PIDFILE.read_text(encoding="utf-8").strip() == str(proc.pid):
+                    PIDFILE.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def main():
@@ -600,6 +789,14 @@ def main():
         elif len(args) >= 2 and args[0] == "--worker":
             voice = None
             rate = None
+            source = "hook"
+            background = False
+            if "--background" in args:
+                background = True
+            if "--source" in args:
+                i = args.index("--source")
+                if i + 1 < len(args):
+                    source = args[i + 1]
             if "--voice" in args:
                 i = args.index("--voice")
                 if i + 1 < len(args):
@@ -608,7 +805,7 @@ def main():
                 i = args.index("--rate")
                 if i + 1 < len(args):
                     rate = args[i + 1]
-            worker_mode(args[1], voice=voice, rate=rate)
+            worker_mode(args[1], voice=voice, rate=rate, source=source, background=background)
         else:
             hook_mode()
     except Exception:

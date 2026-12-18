@@ -132,36 +132,46 @@ async function sessionInfo(ctx, sessionID, v2) {
   }
 }
 
-async function isRootSession(ctx, sessionID, v2, roots) {
+function isAutomationMetadata(metadata) {
+  return metadata?.source === "automation" || Boolean(metadata?.automation)
+}
+
+async function sessionRecord(ctx, sessionID, v2, roots) {
   if (roots.has(sessionID)) return roots.get(sessionID)
   const info = await sessionInfo(ctx, sessionID, v2)
-  if (!info) return false
-  return remember(roots, sessionID, !info.parentID)
+  if (!info) return { root: false, info: null }
+  return remember(roots, sessionID, { root: !info.parentID, info })
 }
 
 function rememberCreatedSession(data, roots) {
   const info = data?.info ?? data
   const sessionID = info?.sessionID ?? info?.id ?? data?.sessionID
-  if (sessionID) remember(roots, sessionID, !info?.parentID)
+  if (sessionID) remember(roots, sessionID, { root: !info?.parentID, info })
 }
 
-async function replyPayload(ctx, data, latest, prompts, roots, v2) {
+async function replyPayload(ctx, data, latest, prompts, roots, backgroundBySession, v2) {
   const sessionID = latest.sessionID
-  const root = await isRootSession(ctx, sessionID, v2, roots)
+  const record = await sessionRecord(ctx, sessionID, v2, roots)
+  const backgroundReasons = []
+  if (!record.root) backgroundReasons.push(record.info ? "child-session" : "unknown-session")
+  const turnReason = backgroundBySession.get(sessionID)
+  if (turnReason) backgroundReasons.push(turnReason)
+  if (isAutomationMetadata(record.info?.metadata)) backgroundReasons.push("automation")
   return {
     last_assistant_message: latest.text,
     messageID: latest.messageID,
     sessionID,
-    cwd: data?.cwd || ctx?.location?.directory || ctx?.directory || "",
+    cwd: record.info?.location?.directory || data?.cwd || ctx?.location?.directory || ctx?.directory || "",
     lastUserInput: prompts.get(sessionID) || "",
-    // Unknown ancestry is treated as background when mute-background is enabled.
-    background: root !== true,
+    background: backgroundReasons.length > 0,
+    backgroundReasons: [...new Set(backgroundReasons)],
     source: "opencode",
   }
 }
 
 function createOpenCode2Handler(ctx, speak) {
   const roots = new Map()
+  const backgroundBySession = new Map()
   const prompts = new Map()
   const latestBySession = new Map()
   const currentMessageBySession = new Map()
@@ -196,6 +206,11 @@ function createOpenCode2Handler(ctx, speak) {
   const handlePrompt = (event) => {
     const sessionID = event?.sessionID
     const text = event?.prompt?.text
+    if (isAutomationMetadata(event?.metadata)) {
+      remember(backgroundBySession, sessionID, "automation")
+    } else {
+      backgroundBySession.delete(sessionID)
+    }
     if (sessionID && typeof text === "string") remember(prompts, sessionID, text)
   }
 
@@ -207,20 +222,39 @@ function createOpenCode2Handler(ctx, speak) {
       rememberCreatedSession(data, roots)
       return
     }
+    if (type === "session.synthetic" || type === "session.inbox.enqueued") {
+      const item = data?.item
+      const payload = item?.payload
+      const metadata = data?.metadata ?? payload?.metadata ?? item?.metadata
+      const text = data?.text ?? payload?.text
+      if (isAutomationMetadata(metadata)) {
+        remember(backgroundBySession, sessionID, "automation")
+        if (typeof text === "string") remember(prompts, sessionID, text)
+      } else if (item?.type === "user") {
+        backgroundBySession.delete(sessionID)
+        if (typeof text === "string") remember(prompts, sessionID, text)
+      }
+      return
+    }
     if (type === "session.execution.started") {
       latestBySession.delete(sessionID)
       currentMessageBySession.delete(sessionID)
       return
     }
     if (type === "session.execution.failed" || type === "session.execution.interrupted") {
+      backgroundBySession.delete(sessionID)
       latestBySession.delete(sessionID)
       currentMessageBySession.delete(sessionID)
       return
     }
     if (type === "session.text.started") {
       const messageID = data.assistantMessageID
+      const ordinal = ordinalOf(data)
       remember(currentMessageBySession, sessionID, messageID)
-      setPart(sessionID, messageID, ordinalOf(data), "")
+      // Replayed starts must not erase a completed part snapshot.
+      if (!partsByMessage.get(messageID)?.has(ordinal)) {
+        setPart(sessionID, messageID, ordinal, "")
+      }
       return
     }
     if (type === "session.text.delta") {
@@ -241,9 +275,16 @@ function createOpenCode2Handler(ctx, speak) {
     const latest = latestBySession.get(sessionID)
     latestBySession.delete(sessionID)
     currentMessageBySession.delete(sessionID)
-    if (!latest?.text?.trim()) return
-    const payload = await replyPayload(ctx, data, latest, prompts, roots, true)
-    await speak(payload)
+    if (!latest?.text?.trim()) {
+      backgroundBySession.delete(sessionID)
+      return
+    }
+    try {
+      const payload = await replyPayload(ctx, data, latest, prompts, roots, backgroundBySession, true)
+      await speak(payload)
+    } finally {
+      backgroundBySession.delete(sessionID)
+    }
   }
 
   return { handleEvent, handlePrompt }
@@ -261,6 +302,7 @@ async function createOpenCode1Plugin(ctx, options = {}) {
   const speak = options.speak || createSpeaker(options)
   const idleSettleMs = Number.isFinite(options.idleSettleMs) ? Math.max(0, options.idleSettleMs) : 250
   const roots = new Map()
+  const backgroundBySession = new Map()
   const prompts = new Map()
   const roles = new Map()
   const latestBySession = new Map()
@@ -293,9 +335,16 @@ async function createOpenCode1Plugin(ctx, options = {}) {
     const latest = latestBySession.get(sessionID)
     latestBySession.delete(sessionID)
     currentMessageBySession.delete(sessionID)
-    if (!latest?.text?.trim()) return
-    const payload = await replyPayload(ctx, data, latest, prompts, roots, false)
-    await speak(payload)
+    if (!latest?.text?.trim()) {
+      backgroundBySession.delete(sessionID)
+      return
+    }
+    try {
+      const payload = await replyPayload(ctx, data, latest, prompts, roots, backgroundBySession, false)
+      await speak(payload)
+    } finally {
+      backgroundBySession.delete(sessionID)
+    }
   }
 
   const handleEvent = async ({ event }) => {
@@ -310,6 +359,7 @@ async function createOpenCode1Plugin(ctx, options = {}) {
       return
     }
     if (type === "session.error") {
+      backgroundBySession.delete(sessionID)
       remember(failedSessions, sessionID, true)
       cancelIdle(sessionID)
       latestBySession.delete(sessionID)
@@ -319,6 +369,12 @@ async function createOpenCode1Plugin(ctx, options = {}) {
     if (type === "message.updated") {
       const info = data.info ?? {}
       if (info.id && info.role) remember(roles, info.id, { role: info.role, sessionID })
+      const automation = isAutomationMetadata(info.metadata)
+      if (automation) {
+        remember(backgroundBySession, sessionID, "automation")
+        const text = messageText(info)
+        if (text) remember(prompts, sessionID, text)
+      }
       if (info.role === "assistant" && info.id) {
         remember(currentMessageBySession, sessionID, info.id)
         if (info.error) {
@@ -334,6 +390,7 @@ async function createOpenCode1Plugin(ctx, options = {}) {
         cancelIdle(sessionID)
         // A follow-up must not discard a successful reply that is still in its settle window.
         if (hadPendingReply) await speakLatest(sessionID, data)
+        if (!automation) backgroundBySession.delete(sessionID)
         failedSessions.delete(sessionID)
         latestBySession.delete(sessionID)
         currentMessageBySession.delete(sessionID)
@@ -348,9 +405,15 @@ async function createOpenCode1Plugin(ctx, options = {}) {
       const role = roles.get(part.messageID)
       if (!role) return
       const partSessionID = sessionID || role.sessionID
+      if (isAutomationMetadata(part.metadata) || isAutomationMetadata(part)) {
+        remember(backgroundBySession, partSessionID, "automation")
+        remember(prompts, partSessionID, part.text)
+        return
+      }
       if (failedSessions.has(partSessionID)) return
       const fullText = storePart(part.messageID, part)
       if (role.role === "user") {
+        backgroundBySession.delete(partSessionID)
         remember(prompts, partSessionID, fullText)
         return
       }
@@ -388,6 +451,7 @@ async function createOpenCode1Plugin(ctx, options = {}) {
       for (const timer of pendingIdle.values()) clearTimeout(timer)
       pendingIdle.clear()
       roots.clear()
+      backgroundBySession.clear()
       prompts.clear()
       roles.clear()
       latestBySession.clear()

@@ -7,7 +7,7 @@ An Orca plugin that reads your AI agents' final replies aloud with Microsoft Edg
 - **Sidebar panel** with a speaker icon: choose language and voice, adjust speed and volume, mute background runs, play a test line, or stop playback.
 - **60 neural voices across 21 languages**, including English (US, UK, Australia), French, Spanish, German, Italian, Portuguese, Dutch, Polish, Russian, Japanese, Chinese, Korean, Arabic, Hindi, Turkish and Swedish.
 - **Status bar toggle** and hotkeys (`Mod+Alt+V` toggles readback, `Mod+Alt+X` stops playback).
-- **Automatic reply readback for OpenCode 1/2, Claude Code, Codex and Antigravity**, with background-run muting.
+- **Automatic reply readback for OpenCode 1/2, Claude Code, Codex and Antigravity**, with background-run muting and a queue that plays each accepted reply in full.
 
 ## Requirements
 
@@ -43,7 +43,7 @@ These files live in OpenCode's global plugin directory:
 ${XDG_CONFIG_HOME:-~/.config}/opencode/plugins/
 ```
 
-OpenCode 2 watches this directory and reloads plugin changes automatically; `/reload` forces a reload. The plugin buffers streaming text and speaks only after the root turn succeeds, not after intermediate tool-call messages. Subagents and unknown-background sessions are passed through the existing **Mute background runs** setting. Identical replies in later turns are not suppressed, and cross-process delivery deduplication is atomic.
+OpenCode 2 watches this directory and reloads plugin changes automatically; `/reload` forces a reload. The plugin buffers streaming text and speaks only after the root turn succeeds. It reads the complete final assistant message, including multiple sentences and text parts, but not intermediate status messages such as “Subagent launched.” Subagents, unknown-background sessions, and explicit automation turns—even automations targeting a root session—are passed through the existing **Mute background runs** setting. Claude/Codex transcript history is also checked for dispatch and automation markers. Mute is rechecked when a queued clip starts and during playback. Identical replies in later turns are not suppressed, and cross-process delivery deduplication is atomic.
 
 The worker uses the same Python virtualenv and `.voice-state` as **Test voice**, so the sidebar's voice, speed, volume, enable, and background-mute controls apply to OpenCode too. Changing **Voice scripts folder** updates the OpenCode configuration automatically. Disable **OpenCode reply readback** to turn off only this integration.
 
@@ -70,13 +70,28 @@ OpenCode does not use this Stop hook; it uses the bundled event plugin above.
 ## Controls
 
 - **Sidebar:** Open AgentVoice from the right-sidebar activity bar.
-- **Status bar:** Click `Voice: Andrew` / `Voice: OFF` to toggle readback, or `Stop TTS` to silence playback.
-- **Shortcuts:** `Mod+Alt+V` toggles readback; `Mod+Alt+X` stops active playback.
+- **Status bar:** Click `Voice: Andrew` / `Voice: OFF` to toggle readback, or `Stop TTS` to cancel current and queued playback.
+- **Shortcuts:** `Mod+Alt+V` toggles readback; `Mod+Alt+X` cancels current and queued playback.
 - **Command line:** `python3 voice/voice.py [on|off|toggle|stop|status|test|voice <name>|rate <delta>|volume <0-100>|mute-bg <on|off>]`.
 
 ## Settings
 
 The sidebar panel saves changes immediately. The same options are available under **Settings > Plugins > AgentVoice**, including the separate **OpenCode reply readback** switch.
+
+### Speech speed
+
+Existing speed choices are preserved. The custom geometric scale uses the ratio `1.64 / 1.32 = 1.242424…` and adds:
+
+| Multiplier | Edge TTS rate |
+| --- | --- |
+| 0.86× | −14% |
+| 1.06× | +6% |
+| 1.32× | +32% |
+| 1.64× | +64% |
+| 2.04× | +104% |
+| 2.53× | +153% |
+
+Automatic replies wait for the current clip instead of interrupting it. **Stop speaking** increments a playback generation, kills the current player, and prevents older queued workers from starting.
 
 ## Development checks
 

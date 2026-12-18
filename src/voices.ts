@@ -94,16 +94,22 @@ export const RATES: readonly { value: string; label: string }[] = [
   { value: '-25%', label: '0.75x' },
   { value: '-20%', label: '0.8x' },
   { value: '-15%', label: '0.85x' },
+  { value: '-14%', label: '0.86x' },
   { value: '-10%', label: '0.9x (Default)' },
   { value: '-5%', label: '0.95x' },
   { value: '+0%', label: '1.0x (Normal)' },
+  { value: '+6%', label: '1.06x' },
   { value: '+10%', label: '1.1x' },
   { value: '+15%', label: '1.15x' },
   { value: '+25%', label: '1.25x' },
+  { value: '+32%', label: '1.32x' },
   { value: '+35%', label: '1.35x' },
   { value: '+50%', label: '1.5x' },
+  { value: '+64%', label: '1.64x' },
   { value: '+75%', label: '1.75x' },
   { value: '+100%', label: '2.0x' },
+  { value: '+104%', label: '2.04x' },
+  { value: '+153%', label: '2.53x' },
 ]
 
 export const RATE_VALUES = RATES.map((r) => r.value)

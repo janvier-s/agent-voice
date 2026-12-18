@@ -48,7 +48,10 @@ async function runV2(events, prompt = "Say hello") {
     session: {
       get: async () => { throw new Error("created-session cache should avoid lookup") },
       hook: async (_name, callback) => {
-        callback({ sessionID: "session-1", prompt: { text: prompt } })
+        const admission = typeof prompt === "string"
+          ? { sessionID: "session-1", prompt: { text: prompt } }
+          : { sessionID: "session-1", ...prompt }
+        callback(admission)
         return { dispose: async () => {} }
       },
     },
@@ -109,6 +112,7 @@ test("OpenCode 2 joins ordered parts and speaks once after successful turn end",
     textV2("session.text.delta", "session-1", "message-1", { ordinal: 1, delta: "world" }),
     textV2("session.text.ended", "session-1", "message-1", { ordinal: 0, text: "Hello " }),
     textV2("session.text.ended", "session-1", "message-1", { ordinal: 1, text: "world" }),
+    textV2("session.text.started", "session-1", "message-1", { ordinal: 0 }),
     { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
     { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
   ])
@@ -120,10 +124,69 @@ test("OpenCode 2 joins ordered parts and speaks once after successful turn end",
     cwd: "/work/project",
     lastUserInput: "Say hello",
     background: false,
+    backgroundReasons: [],
     source: "opencode",
   })
   assert.equal(invocations[0].python, "python-test")
   assert.deepEqual(invocations[0].args, [SCRIPT])
+})
+
+test("OpenCode 2 reads the complete final message, not intermediate status messages", async () => {
+  const { spoken } = await runV2([
+    createdV2(),
+    textV2("session.text.ended", "session-1", "message-status", { ordinal: 0, text: "Subagent launched." }),
+    textV2("session.text.started", "session-1", "message-final", { ordinal: 0 }),
+    textV2("session.text.delta", "session-1", "message-final", { ordinal: 0, delta: "First sentence. Second sentence." }),
+    textV2("session.text.ended", "session-1", "message-final", { ordinal: 0, text: "First sentence. Second sentence." }),
+    { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
+  ])
+  assert.equal(spoken.length, 1)
+  assert.equal(spoken[0].last_assistant_message, "First sentence. Second sentence.")
+  assert.equal(spoken[0].messageID, "message-final")
+})
+
+test("OpenCode 2 preserves automation metadata admitted through the prompt hook", async () => {
+  const { spoken } = await runV2([
+    createdV2(),
+    { type: "session.execution.started", data: { sessionID: "session-1" } },
+    textV2("session.text.ended", "session-1", "message-auto", { ordinal: 0, text: "Automated reply" }),
+    { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
+  ], {
+    prompt: { text: "Scheduled through prompt hook" },
+    metadata: { source: "automation", automation: { id: "auto-hook" } },
+  })
+  assert.equal(spoken.length, 1)
+  assert.equal(spoken[0].background, true)
+  assert.deepEqual(spoken[0].backgroundReasons, ["automation"])
+  assert.equal(spoken[0].lastUserInput, "Scheduled through prompt hook")
+})
+
+test("OpenCode 2 classifies root automations before and during execution without sticky markers", async () => {
+  const { spoken } = await runV2([
+    { type: "session.created", data: { sessionID: "session-1", location: { directory: "/work/automation" } } },
+    { type: "session.synthetic", data: { sessionID: "session-1", text: "Scheduled one", metadata: { source: "automation", automation: { id: "auto-1" } } } },
+    { type: "session.execution.started", data: { sessionID: "session-1" } },
+    textV2("session.text.ended", "session-1", "message-auto-1", { ordinal: 0, text: "Auto one" }),
+    { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", item: { type: "user", payload: { text: "Genuine one" } } } },
+    { type: "session.execution.started", data: { sessionID: "session-1" } },
+    { type: "session.synthetic", data: { sessionID: "session-1", text: "Scheduled two", metadata: { source: "automation", automation: { id: "auto-2" } } } },
+    textV2("session.text.ended", "session-1", "message-auto-2", { ordinal: 0, text: "Auto two" }),
+    { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", item: { type: "user", payload: { text: "Genuine two" } } } },
+    textV2("session.text.ended", "session-1", "message-root", { ordinal: 0, text: "Root reply" }),
+    { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
+  ])
+  assert.equal(spoken.length, 3)
+  assert.equal(spoken[0].background, true)
+  assert.deepEqual(spoken[0].backgroundReasons, ["automation"])
+  assert.equal(spoken[0].lastUserInput, "Scheduled one")
+  assert.equal(spoken[1].background, true)
+  assert.equal(spoken[1].lastUserInput, "Scheduled two")
+  assert.equal(spoken[2].background, false)
+  assert.deepEqual(spoken[2].backgroundReasons, [])
+  assert.equal(spoken[2].lastUserInput, "Genuine two")
+  assert.equal(spoken[2].cwd, "/work/automation")
 })
 
 test("OpenCode 2 marks subagents as background and drops failed turns", async () => {
@@ -162,6 +225,53 @@ test("OpenCode 1 joins text parts and reads the user prompt from parts", async (
   assert.equal(spoken[0].messageID, "message-1")
   assert.equal(spoken[0].background, false)
   assert.equal(spoken[0].lastUserInput, "Next prompt")
+  await plugin.dispose()
+})
+
+test("OpenCode 1 marks automation parts and resets on a genuine user turn", async () => {
+  const spoken = []
+  const plugin = await createOpenCode1Plugin(
+    { directory: "/work/plugin", client: {} },
+    { idleSettleMs: 0, speak: async (payload) => { spoken.push(payload); return true } }
+  )
+  await createdV1(plugin)
+  await emitV1(plugin, "message.updated", {
+    info: {
+      id: "automation-user",
+      sessionID: "session-1",
+      role: "user",
+      text: "Scheduled prompt",
+      metadata: { source: "automation", automation: { id: "auto-1" } },
+    },
+  })
+  await emitV1(plugin, "message.part.updated", {
+    sessionID: "session-1",
+    part: {
+      id: "automation-part",
+      type: "text",
+      messageID: "automation-user",
+      text: "Scheduled prompt",
+      synthetic: true,
+      metadata: { source: "automation", automation: { id: "auto-1" } },
+    },
+  })
+  await assistantV1(plugin, "message-auto-reply")
+  await partV1(plugin, "message-auto-reply", "part-auto-reply", "Automated reply")
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  assert.equal(spoken.length, 1)
+  assert.equal(spoken[0].background, true)
+  assert.deepEqual(spoken[0].backgroundReasons, ["automation"])
+  assert.equal(spoken[0].lastUserInput, "Scheduled prompt")
+
+  await emitV1(plugin, "message.updated", {
+    info: { id: "genuine-user", sessionID: "session-1", role: "user", text: "Genuine prompt" },
+  })
+  await assistantV1(plugin, "message-genuine-reply")
+  await partV1(plugin, "message-genuine-reply", "part-genuine-reply", "Genuine reply")
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  assert.equal(spoken.length, 2)
+  assert.equal(spoken[1].background, false)
+  assert.equal(spoken[1].lastUserInput, "Genuine prompt")
   await plugin.dispose()
 })
 

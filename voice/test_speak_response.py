@@ -1,13 +1,65 @@
+import asyncio
 import io
 import json
+import os
 import pathlib
+import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
+from contextlib import contextmanager
 from unittest import mock
 
 import speak_response as sr
+
+
+class FakeStdin:
+    def __init__(self, pid, events):
+        self.pid = pid
+        self.events = events
+
+    def write(self, data):
+        self.events.append(("write", self.pid, data))
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.events.append(("close", self.pid))
+
+
+class FakeProcess:
+    def __init__(self, pid, events):
+        self.pid = pid
+        self.events = events
+        self.stdin = FakeStdin(pid, events)
+
+    def wait(self):
+        self.events.append(("wait", self.pid))
+        return 0
+
+    def kill(self):
+        self.events.append(("kill", self.pid))
+
+
+def process_factory(events):
+    next_pid = [1000]
+
+    def factory(*_args, **_kwargs):
+        next_pid[0] += 1
+        pid = next_pid[0]
+        events.append(("start", pid))
+        return FakeProcess(pid, events)
+
+    return factory
+
+
+def edge_module(communicate):
+    module = types.ModuleType("edge_tts")
+    module.Communicate = communicate
+    return module
 
 
 class SpeakResponseTests(unittest.TestCase):
@@ -15,11 +67,97 @@ class SpeakResponseTests(unittest.TestCase):
         self.assertTrue(sr.is_background_run({"background": True}))
         self.assertFalse(sr.is_background_run({"background": False}))
 
+    def test_background_prefixes_and_environment_are_muted(self):
+        for prefix in ("[Automation", "[Orca: a scheduled", "[Orca: cron", "[Message]", "[Orca: worker"):
+            self.assertTrue(sr.is_background_run({"lastUserInput": prefix + " test"}))
+        with mock.patch.dict(os.environ, {"ORCA_AUTOMATION_ID": "automation-1"}):
+            self.assertTrue(sr.is_background_run({}))
+
+    def test_background_claim_does_not_advance_playback_hash(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(sr, "STATE", pathlib.Path(dir) / ".voice-state"), \
+                mock.patch.object(sr, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"):
+            sr.save_state(dict(sr.DEFAULT_STATE, last_hash="unchanged"))
+            claimed = sr.claim_response({
+                "source": "opencode",
+                "background": True,
+                "messageID": "background-message",
+            }, "Background sentence one. Background sentence two.")
+            self.assertIsNone(claimed)
+            self.assertEqual(sr.load_state()["last_hash"], "unchanged")
+
+    def test_hook_metadata_and_dispatch_markers_are_muted(self):
+        self.assertTrue(sr.is_background_run({"hook_event_name": "SubagentStop"}))
+        self.assertTrue(sr.is_background_run({"agent_transcript_path": "/tmp/child.jsonl"}))
+        self.assertTrue(sr.is_background_run({"background_tasks": ["task-1"]}))
+        self.assertTrue(sr.is_background_run({"session_crons": {"cron-1": {}}}))
+        self.assertTrue(sr.is_background_run({"metadata": {"source": "automation"}}))
+        self.assertTrue(sr.is_background_run({"automation": {"id": "auto-1"}}))
+        self.assertTrue(sr.is_background_run({"lastUserInput": "[Orca sent this automation run. No person sent a new message.]"}))
+        self.assertTrue(sr.is_background_run({"lastUserInput": "[Orca sent this background update. No person sent a new message.]"}))
+        self.assertTrue(sr.is_background_run({"lastUserInput": "You are a dispatched worker. Your task ID is: task_123"}))
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(sr.is_background_run({"background_tasks": [], "session_crons": [], "lastUserInput": "Ordinary user prompt"}))
+        with mock.patch.dict(os.environ, {"ORCA_AGENT_SESSION_ID": "session-1", "ORCA_STRUCTURED_SESSION": "structured-1"}, clear=True):
+            self.assertFalse(sr.is_background_run({"lastUserInput": "Ordinary user prompt"}))
+
+    def test_dispatched_transcript_prompt_is_extracted_and_muted(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            transcript = root / "dispatch.jsonl"
+            marker = "You are working inside Orca. You are a dispatched worker. Your task ID is: task_123"
+            rows = [
+                {"type": "user", "message": {"content": marker}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "Background reply"}]}},
+            ]
+            transcript.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+            self.assertEqual(sr.last_user_text(str(transcript)), marker)
+            payload = json.dumps({"transcript_path": str(transcript)})
+            with mock.patch.object(sr, "HERE", root), \
+                    mock.patch.object(sr, "STATE", root / ".voice-state"), \
+                    mock.patch.object(sr, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(sr, "spawn_worker") as spawn, \
+                    mock.patch.object(sr.sys, "stdin", new=io.StringIO(payload)):
+                sr.save_state(dict(sr.DEFAULT_STATE, last_hash="unchanged"))
+                sr.hook_mode()
+                self.assertEqual(sr.load_state()["last_hash"], "unchanged")
+            spawn.assert_not_called()
+
+    def test_transcript_marker_scan_handles_later_followups(self):
+        with tempfile.TemporaryDirectory() as dir:
+            transcript = pathlib.Path(dir) / "history.jsonl"
+            rows = [
+                {"type": "user", "message": {"content": "You are a dispatched worker. Your task ID is: task_123"}},
+                {"type": "assistant", "message": {"content": [{"type": "text", "text": "Earlier reply"}]}},
+                {"type": "user", "message": {"content": "Ordinary follow-up"}},
+            ]
+            transcript.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+            self.assertEqual(sr.last_user_text(str(transcript)), "Ordinary follow-up")
+            self.assertTrue(sr.is_background_run({"transcript_path": str(transcript)}))
+
+    def test_assistant_markup_does_not_trigger_background_mute(self):
+        with tempfile.TemporaryDirectory() as dir:
+            transcript = pathlib.Path(dir) / "assistant.jsonl"
+            row = {"type": "assistant", "message": {"content": [{"type": "text", "text": "Explain [Automation] markers"}]}}
+            transcript.write_text(json.dumps(row), encoding="utf-8")
+            with mock.patch.dict(os.environ, {}, clear=True):
+                self.assertFalse(sr.is_background_run({"transcript_path": str(transcript)}))
+
     def test_message_identity_deduplicates_only_the_same_delivery(self):
         first = sr.response_hash("Same reply", "message-1")
         self.assertEqual(first, sr.response_hash("Same reply", "message-1"))
         self.assertNotEqual(first, sr.response_hash("Same reply", "message-2"))
         self.assertNotEqual(first, sr.response_hash("Different reply", "message-1"))
+
+    def test_playback_lock_does_not_use_state_retry_limit(self):
+        @contextmanager
+        def fake_lock(*_args, **_kwargs):
+            yield
+
+        with mock.patch.object(sr, "file_lock", side_effect=fake_lock) as locked:
+            with sr.playback_lock():
+                pass
+        locked.assert_called_once_with(sr.PLAY_LOCK, attempts=None)
 
     def test_concurrent_duplicate_claim_has_one_winner(self):
         with tempfile.TemporaryDirectory() as dir:
@@ -129,6 +267,220 @@ class SpeakResponseTests(unittest.TestCase):
             toggled = sr.toggle_state("enabled")
             self.assertFalse(toggled["enabled"])
             self.assertFalse(sr.load_state()["enabled"])
+
+    def test_playback_queue_serializes_full_multi_sentence_replies(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            events = []
+            communicated = []
+
+            class Communicate:
+                def __init__(self, prose, _voice, rate=None):
+                    self.prose = prose
+                    communicated.append(prose)
+
+                async def stream(self):
+                    for chunk in (b"one", b"two"):
+                        await asyncio.sleep(0.02)
+                        yield {"type": "audio", "data": self.prose.encode() + b":" + chunk}
+
+            first = root / "first.txt"
+            second = root / "second.txt"
+            first_text = "First sentence alpha. Second sentence beta."
+            second_text = "Third sentence gamma. Fourth sentence delta."
+            first.write_text(first_text, encoding="utf-8")
+            second.write_text(second_text, encoding="utf-8")
+            errors = []
+
+            def run(path):
+                try:
+                    sr.worker_mode(str(path), source="opencode")
+                except Exception as exc:
+                    errors.append(exc)
+
+            with mock.patch.object(sr, "HERE", root), \
+                    mock.patch.object(sr, "STATE", root / ".voice-state"), \
+                    mock.patch.object(sr, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(sr, "PLAY_LOCK", root / ".voice-play.lock"), \
+                    mock.patch.object(sr, "STOP_GENERATION", root / ".voice-stop-generation"), \
+                    mock.patch.object(sr, "PIDFILE", root / ".voice-play.pid"), \
+                    mock.patch.object(sr, "find_ffplay", return_value="fake-ffplay"), \
+                    mock.patch.object(sr.subprocess, "Popen", side_effect=process_factory(events)), \
+                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                sr.save_state(dict(sr.DEFAULT_STATE))
+                threads = [
+                    threading.Thread(target=run, args=(first,), daemon=True),
+                    threading.Thread(target=run, args=(second,), daemon=True),
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=5)
+
+            self.assertEqual(errors, [])
+            self.assertTrue(all(not thread.is_alive() for thread in threads))
+            self.assertEqual(set(communicated), {first_text, second_text})
+            starts = [event for event in events if event[0] == "start"]
+            self.assertEqual(len(starts), 2)
+            first_pid, second_pid = starts[0][1], starts[1][1]
+            self.assertLess(events.index(("wait", first_pid)), events.index(("start", second_pid)))
+            self.assertFalse(any(event[0] == "kill" for event in events))
+
+    def test_stop_cancels_current_and_older_queued_workers(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            events = []
+            started = threading.Event()
+            release = threading.Event()
+            queued_waiting = threading.Event()
+
+            class Communicate:
+                def __init__(self, _prose, _voice, rate=None):
+                    pass
+
+                async def stream(self):
+                    started.set()
+                    while not release.is_set():
+                        await asyncio.sleep(0.01)
+                    yield {"type": "audio", "data": b"late"}
+
+            first = root / "first.txt"
+            second = root / "second.txt"
+            first.write_text("Current reply", encoding="utf-8")
+            second.write_text("Queued reply", encoding="utf-8")
+            errors = []
+
+            def run(path):
+                try:
+                    sr.worker_mode(str(path), source="opencode")
+                except Exception as exc:
+                    errors.append(exc)
+
+            original_playback_lock = sr.playback_lock
+
+            @contextmanager
+            def tracking_lock():
+                if threading.current_thread().name == "queued-worker":
+                    queued_waiting.set()
+                with original_playback_lock():
+                    yield
+
+            with mock.patch.object(sr, "HERE", root), \
+                    mock.patch.object(sr, "STATE", root / ".voice-state"), \
+                    mock.patch.object(sr, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(sr, "PLAY_LOCK", root / ".voice-play.lock"), \
+                    mock.patch.object(sr, "STOP_GENERATION", root / ".voice-stop-generation"), \
+                    mock.patch.object(sr, "PIDFILE", root / ".voice-play.pid"), \
+                    mock.patch.object(sr, "find_ffplay", return_value="fake-ffplay"), \
+                    mock.patch.object(sr, "playback_lock", tracking_lock), \
+                    mock.patch.object(sr.subprocess, "Popen", side_effect=process_factory(events)), \
+                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                sr.save_state(dict(sr.DEFAULT_STATE))
+                current = threading.Thread(target=run, args=(first,), name="current-worker", daemon=True)
+                queued = threading.Thread(target=run, args=(second,), name="queued-worker", daemon=True)
+                current.start()
+                self.assertTrue(started.wait(timeout=2))
+                queued.start()
+                self.assertTrue(queued_waiting.wait(timeout=2))
+                with mock.patch.object(sr.os, "kill", side_effect=lambda pid, _sig: events.append(("kill", pid))):
+                    sr.stop_previous()
+                release.set()
+                current.join(timeout=5)
+                queued.join(timeout=5)
+                generation = sr.read_stop_generation()
+
+            self.assertEqual(errors, [])
+            self.assertTrue(all(not thread.is_alive() for thread in (current, queued)))
+            self.assertEqual(len([event for event in events if event[0] == "start"]), 1)
+            self.assertEqual(generation, 1)
+            self.assertTrue(any(event[0] == "kill" for event in events))
+
+    def test_queued_background_worker_rechecks_mute_before_starting(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            events = []
+            waiting = threading.Event()
+            communicated = []
+            errors = []
+
+            class Communicate:
+                def __init__(self, prose, _voice, rate=None):
+                    communicated.append(prose)
+
+                async def stream(self):
+                    yield {"type": "audio", "data": b"audio"}
+
+            path = root / "background.txt"
+            path.write_text("Background reply", encoding="utf-8")
+
+            def run():
+                try:
+                    sr.worker_mode(str(path), source="opencode", background=True)
+                except Exception as exc:
+                    errors.append(exc)
+
+            original_playback_lock = sr.playback_lock
+
+            @contextmanager
+            def tracking_lock():
+                waiting.set()
+                with original_playback_lock():
+                    yield
+
+            with mock.patch.object(sr, "HERE", root), \
+                    mock.patch.object(sr, "STATE", root / ".voice-state"), \
+                    mock.patch.object(sr, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(sr, "PLAY_LOCK", root / ".voice-play.lock"), \
+                    mock.patch.object(sr, "STOP_GENERATION", root / ".voice-stop-generation"), \
+                    mock.patch.object(sr, "PIDFILE", root / ".voice-play.pid"), \
+                    mock.patch.object(sr, "find_ffplay", return_value="fake-ffplay"), \
+                    mock.patch.object(sr.subprocess, "Popen", side_effect=process_factory(events)), \
+                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                sr.save_state(dict(sr.DEFAULT_STATE, mute_background=False))
+                with mock.patch.object(sr, "playback_lock", tracking_lock):
+                    with original_playback_lock():
+                        thread = threading.Thread(target=run, daemon=True)
+                        thread.start()
+                        self.assertTrue(waiting.wait(timeout=2))
+                        sr.update_state({"mute_background": True})
+                    thread.join(timeout=5)
+
+            self.assertEqual(errors, [])
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(events, [])
+            self.assertEqual(communicated, [])
+
+    def test_enabling_mute_stops_background_audio_mid_stream(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            events = []
+
+            class Communicate:
+                def __init__(self, _prose, _voice, rate=None):
+                    pass
+
+                async def stream(self):
+                    yield {"type": "audio", "data": b"first"}
+                    sr.update_state({"mute_background": True})
+                    yield {"type": "audio", "data": b"second"}
+
+            path = root / "background.txt"
+            path.write_text("Background reply", encoding="utf-8")
+            with mock.patch.object(sr, "HERE", root), \
+                    mock.patch.object(sr, "STATE", root / ".voice-state"), \
+                    mock.patch.object(sr, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(sr, "PLAY_LOCK", root / ".voice-play.lock"), \
+                    mock.patch.object(sr, "STOP_GENERATION", root / ".voice-stop-generation"), \
+                    mock.patch.object(sr, "PIDFILE", root / ".voice-play.pid"), \
+                    mock.patch.object(sr, "find_ffplay", return_value="fake-ffplay"), \
+                    mock.patch.object(sr.subprocess, "Popen", side_effect=process_factory(events)), \
+                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                sr.save_state(dict(sr.DEFAULT_STATE, mute_background=False))
+                sr.worker_mode(str(path), source="opencode", background=True)
+
+            writes = [event[2] for event in events if event[0] == "write"]
+            self.assertEqual(writes, [b"first"])
+            self.assertTrue(any(event[0] == "kill" for event in events))
 
     def test_markdown_is_reduced_to_speakable_prose(self):
         prose = sr.to_prose("# Result\n\nRead [the docs](https://example.com).\n```py\nhidden()\n```")

@@ -116,6 +116,16 @@ export function toggleVoiceState(
 }
 
 export function stopPlayback(voiceDir: string): boolean {
+  const script = join(voiceDir, 'speak_response.py')
+  if (existsSync(script)) {
+    const hadPlayback = existsSync(pidPath(voiceDir))
+    const result = spawnSync(pythonFor(voiceDir), [script, '--stop'], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 5000
+    })
+    if (!result.error && result.status === 0) return hadPlayback
+  }
   const pf = pidPath(voiceDir)
   if (!existsSync(pf)) return false
   let killed = false

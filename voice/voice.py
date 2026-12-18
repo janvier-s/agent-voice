@@ -66,6 +66,7 @@ def main():
             "Andrew voice online. Orca readback is ready.",
             voice=state.get("voice"),
             rate=state.get("rate"),
+            source="test",
         )
         print(f"Playing test line with {state['voice']} @ {state['rate']} via {ffp}")
     elif cmd == "status":
