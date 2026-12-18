@@ -3,13 +3,12 @@ import { EventEmitter } from "node:events"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import test from "node:test"
-import {
-  createOpenCode1Plugin,
-  createOpenCode2Handler,
-  resolveVoiceConfig,
-  speakReply,
-} from "./agent-voice.js"
+import definition, * as entry from "./agent-voice.js"
+
+const createOpenCode1Plugin = definition.server
+const SCRIPT = fileURLToPath(new URL("../voice/speak_response.py", import.meta.url))
 
 const createdV2 = (sessionID = "session-1", parentID) => ({
   type: "session.created",
@@ -21,29 +20,101 @@ const textV2 = (type, sessionID, messageID, extra = {}) => ({
   data: { sessionID, assistantMessageID: messageID, ...extra },
 })
 
-test("OpenCode 2 speaks the complete reply once, only after successful turn end", async () => {
+function fakeSpawn(spoken, invocations, closeCode = 0) {
+  return (python, args, options) => {
+    invocations.push({ python, args, options })
+    const child = new EventEmitter()
+    child.stdin = new EventEmitter()
+    child.stdin.end = (chunk) => {
+      spoken.push(JSON.parse(chunk))
+      queueMicrotask(() => child.emit("close", closeCode))
+    }
+    return child
+  }
+}
+
+async function runV2(events, prompt = "Say hello") {
   const spoken = []
+  const invocations = []
+  let markDone
+  const done = new Promise((resolve) => { markDone = resolve })
   const ctx = {
     location: { directory: "/work/project" },
-    session: { get: async () => { throw new Error("created-session cache should avoid lookup") } },
+    options: {
+      env: { platform: process.platform, AGENT_VOICE_PYTHON: "python-test" },
+      installConfig: { enabled: true, script: SCRIPT },
+      spawnImpl: fakeSpawn(spoken, invocations),
+    },
+    session: {
+      get: async () => { throw new Error("created-session cache should avoid lookup") },
+      hook: async (_name, callback) => {
+        callback({ sessionID: "session-1", prompt: { text: prompt } })
+        return { dispose: async () => {} }
+      },
+    },
+    event: {
+      subscribe: ({ signal }) => (async function* () {
+        try {
+          for (const event of events) {
+            if (signal.aborted) return
+            yield event
+          }
+        } finally {
+          markDone()
+        }
+      })(),
+    },
   }
-  const { handleEvent, handlePrompt } = createOpenCode2Handler(ctx, async (payload) => {
-    spoken.push(payload)
-    return true
+  const cleanup = await definition.setup(ctx)
+  await done
+  await cleanup()
+  return { spoken, invocations }
+}
+
+async function emitV1(plugin, type, properties) {
+  await plugin.event({ event: { type, properties } })
+}
+
+async function createdV1(plugin, sessionID = "session-1") {
+  await emitV1(plugin, "session.created", { info: { id: sessionID, parentID: null } })
+}
+
+async function assistantV1(plugin, messageID, sessionID = "session-1", extra = {}) {
+  await emitV1(plugin, "message.updated", {
+    info: { id: messageID, sessionID, role: "assistant", ...extra },
   })
-  handlePrompt({ sessionID: "session-1", prompt: { text: "Say hello" } })
-  await handleEvent(createdV2())
-  await handleEvent({ type: "session.execution.started", data: { sessionID: "session-1" } })
-  await handleEvent(textV2("session.text.started", "session-1", "message-1"))
-  await handleEvent(textV2("session.text.delta", "session-1", "message-1", { delta: "Hello " }))
-  await handleEvent(textV2("session.text.delta", "session-1", "message-1", { delta: "world" }))
-  await handleEvent(textV2("session.text.ended", "session-1", "message-1", { text: "Hello world" }))
-  assert.equal(spoken.length, 0)
-  await handleEvent({ type: "session.execution.succeeded", data: { sessionID: "session-1" } })
-  await handleEvent({ type: "session.execution.succeeded", data: { sessionID: "session-1" } })
+}
+
+async function partV1(plugin, messageID, partID, text, roleSessionID = "session-1") {
+  await emitV1(plugin, "message.part.updated", {
+    sessionID: roleSessionID,
+    part: { id: partID, type: "text", messageID, text },
+  })
+}
+
+test("legacy entry exports only the hybrid default plugin", () => {
+  assert.deepEqual(Object.keys(entry), ["default"])
+  assert.equal(definition.id, "agent-voice")
+  assert.equal(typeof definition.setup, "function")
+  assert.equal(typeof definition.server, "function")
+})
+
+test("OpenCode 2 joins ordered parts and speaks once after successful turn end", async () => {
+  const { spoken, invocations } = await runV2([
+    createdV2(),
+    { type: "session.execution.started", data: { sessionID: "session-1" } },
+    textV2("session.text.started", "session-1", "message-1", { ordinal: 0 }),
+    textV2("session.text.delta", "session-1", "message-1", { ordinal: 0, delta: "Hello " }),
+    textV2("session.text.started", "session-1", "message-1", { ordinal: 1 }),
+    textV2("session.text.delta", "session-1", "message-1", { ordinal: 1, delta: "world" }),
+    textV2("session.text.ended", "session-1", "message-1", { ordinal: 0, text: "Hello " }),
+    textV2("session.text.ended", "session-1", "message-1", { ordinal: 1, text: "world" }),
+    { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
+    { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
+  ])
   assert.equal(spoken.length, 1)
   assert.deepEqual(spoken[0], {
-    last_assistant_message: "Hello world",
+    last_assistant_message: "Hello \nworld",
     messageID: "message-1",
     sessionID: "session-1",
     cwd: "/work/project",
@@ -51,141 +122,133 @@ test("OpenCode 2 speaks the complete reply once, only after successful turn end"
     background: false,
     source: "opencode",
   })
+  assert.equal(invocations[0].python, "python-test")
+  assert.deepEqual(invocations[0].args, [SCRIPT])
 })
 
 test("OpenCode 2 marks subagents as background and drops failed turns", async () => {
-  const spoken = []
-  const ctx = { session: { get: async () => { throw new Error("not needed") } } }
-  const { handleEvent } = createOpenCode2Handler(ctx, async (payload) => {
-    spoken.push(payload)
-    return true
-  })
-  await handleEvent(createdV2("child-1", "root-1"))
-  await handleEvent(textV2("session.text.ended", "child-1", "message-child", { text: "Child reply" }))
-  await handleEvent({ type: "session.execution.succeeded", data: { sessionID: "child-1" } })
+  const { spoken } = await runV2([
+    createdV2("child-1", "root-1"),
+    textV2("session.text.ended", "child-1", "message-child", { ordinal: 0, text: "Child reply" }),
+    { type: "session.execution.succeeded", data: { sessionID: "child-1" } },
+    createdV2("session-2"),
+    textV2("session.text.ended", "session-2", "message-2", { ordinal: 0, text: "Do not speak" }),
+    { type: "session.execution.failed", data: { sessionID: "session-2" } },
+    { type: "session.execution.succeeded", data: { sessionID: "session-2" } },
+  ])
   assert.equal(spoken.length, 1)
   assert.equal(spoken[0].background, true)
-
-  await handleEvent(createdV2("session-2"))
-  await handleEvent(textV2("session.text.ended", "session-2", "message-2", { text: "Do not speak" }))
-  await handleEvent({ type: "session.execution.failed", data: { sessionID: "session-2" } })
-  await handleEvent({ type: "session.execution.succeeded", data: { sessionID: "session-2" } })
-  assert.equal(spoken.length, 1)
 })
 
-test("OpenCode 1 uses accumulated assistant text and ignores user parts", async () => {
+test("OpenCode 1 joins text parts and reads the user prompt from parts", async () => {
   const spoken = []
   const plugin = await createOpenCode1Plugin(
     { directory: "/work/project", client: {} },
     { speak: async (payload) => { spoken.push(payload); return true } }
   )
-  await plugin.event({ event: {
-    type: "session.created",
-    properties: { info: { id: "session-1", parentID: null } },
-  } })
-  await plugin.event({ event: {
-    type: "message.updated",
-    properties: { info: { id: "message-1", sessionID: "session-1", role: "assistant" } },
-  } })
-  await plugin.event({ event: {
-    type: "message.part.updated",
-    properties: { sessionID: "session-1", part: { type: "text", messageID: "message-1", text: "Final reply" } },
-  } })
-  await plugin.event({ event: {
-    type: "message.updated",
-    properties: { info: { id: "message-user", sessionID: "session-1", role: "user", text: "Next prompt" } },
-  } })
-  await plugin.event({ event: {
-    type: "message.part.updated",
-    properties: { sessionID: "session-1", part: { type: "text", messageID: "message-user", text: "Next prompt" } },
-  } })
-  assert.equal(spoken.length, 0)
-
-  await plugin.event({ event: {
-    type: "message.updated",
-    properties: { info: { id: "message-2", sessionID: "session-1", role: "assistant" } },
-  } })
-  await plugin.event({ event: {
-    type: "message.part.updated",
-    properties: { sessionID: "session-1", part: { type: "text", messageID: "message-2", text: "Draft" } },
-  } })
-  await plugin.event({ event: {
-    type: "message.part.updated",
-    properties: { sessionID: "session-1", part: { type: "text", messageID: "message-2", text: "Complete final reply" } },
-  } })
-  await plugin.event({ event: { type: "session.idle", properties: { sessionID: "session-1" } } })
-  await plugin.event({ event: { type: "session.idle", properties: { sessionID: "session-1" } } })
+  await createdV1(plugin)
+  await emitV1(plugin, "message.updated", {
+    info: { id: "message-user", sessionID: "session-1", role: "user" },
+  })
+  await partV1(plugin, "message-user", "user-part", "Next prompt")
+  await assistantV1(plugin, "message-1")
+  await partV1(plugin, "message-1", "part-1", "Complete")
+  await partV1(plugin, "message-1", "part-2", "final reply")
+  await partV1(plugin, "message-1", "part-1", "Complete final")
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
   assert.equal(spoken.length, 1)
-  assert.equal(spoken[0].last_assistant_message, "Complete final reply")
-  assert.equal(spoken[0].messageID, "message-2")
+  assert.equal(spoken[0].last_assistant_message, "Complete final\nfinal reply")
+  assert.equal(spoken[0].messageID, "message-1")
   assert.equal(spoken[0].background, false)
   assert.equal(spoken[0].lastUserInput, "Next prompt")
   await plugin.dispose()
 })
 
-test("voice config honors explicit script and Python overrides", () => {
-  const config = resolveVoiceConfig(
-    {},
-    {
-      platform: "win32",
-      AGENT_VOICE_SCRIPT: "C:\\Voice\\speak_response.py",
-      AGENT_VOICE_PYTHON: "C:\\Voice\\.venv\\Scripts\\python.exe",
-    },
-    { enabled: true, voiceDir: "C:\\Voice" }
+test("OpenCode 1 drops failed partial replies and allows a later successful reply", async () => {
+  const spoken = []
+  const plugin = await createOpenCode1Plugin(
+    { directory: "/work/project", client: {} },
+    { speak: async (payload) => { spoken.push(payload); return true } }
   )
-  assert.equal(config.script, "C:\\Voice\\speak_response.py")
-  assert.equal(config.python, "C:\\Voice\\.venv\\Scripts\\python.exe")
-  assert.equal(config.enabled, true)
-  assert.equal(resolveVoiceConfig({}, {}, { enabled: false }).enabled, false)
+  await createdV1(plugin)
+  await assistantV1(plugin, "message-error")
+  await partV1(plugin, "message-error", "part-error", "Partial")
+  await emitV1(plugin, "session.error", { sessionID: "session-1" })
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  await assistantV1(plugin, "message-failed")
+  await partV1(plugin, "message-failed", "part-failed", "Failed partial")
+  await assistantV1(plugin, "message-failed", "session-1", { error: { message: "failed" } })
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  assert.equal(spoken.length, 0)
+
+  await assistantV1(plugin, "message-recovered")
+  await partV1(plugin, "message-recovered", "part-recovered", "Recovered reply")
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  assert.equal(spoken.length, 1)
+  assert.equal(spoken[0].last_assistant_message, "Recovered reply")
+  await plugin.dispose()
 })
 
-test("speakReply sends JSON over stdin without a shell", async () => {
+test("voice hook sends JSON without a shell and drain waits for process close", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-voice-opencode-test-"))
   try {
     const script = join(dir, "speak_response.py")
     writeFileSync(script, "# test double\n")
-    let invocation
-    let received = ""
-    const child = new EventEmitter()
-    child.stdin = new EventEmitter()
-    child.stdin.end = (chunk, callback) => {
-      received += chunk
-      callback()
-    }
-    const result = await speakReply(
-      { last_assistant_message: "Hello; $(not-a-shell)", messageID: "message-1" },
+    const invocations = []
+    const spoken = []
+    let child
+    const plugin = await createOpenCode1Plugin(
+      { directory: "/work/project", client: {} },
       {
         env: { platform: process.platform, AGENT_VOICE_PYTHON: "python-test" },
-        installConfig: { enabled: true, voiceDir: dir, script },
+        installConfig: { enabled: true, script },
         spawnImpl: (python, args, options) => {
-          invocation = { python, args, options }
+          invocations.push({ python, args, options })
+          child = new EventEmitter()
+          child.stdin = new EventEmitter()
+          child.stdin.end = (chunk) => spoken.push(JSON.parse(chunk))
           return child
         },
       }
     )
-    assert.equal(result, true)
-    assert.equal(invocation.python, "python-test")
-    assert.deepEqual(invocation.args, [script])
-    assert.equal(invocation.options.windowsHide, true)
-    assert.deepEqual(invocation.options.stdio, ["pipe", "ignore", "ignore"])
-    assert.deepEqual(JSON.parse(received), {
-      last_assistant_message: "Hello; $(not-a-shell)",
-      messageID: "message-1",
+    await createdV1(plugin)
+    await assistantV1(plugin, "message-1")
+    await partV1(plugin, "message-1", "part-1", "Hello; $(not-a-shell)")
+    let idleSettled = false
+    const idle = emitV1(plugin, "session.idle", { sessionID: "session-1" }).then(() => {
+      idleSettled = true
     })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(idleSettled, false)
+    child.emit("close", 0)
+    await idle
+    await plugin.dispose()
+
+    assert.equal(invocations[0].python, "python-test")
+    assert.deepEqual(invocations[0].args, [script])
+    assert.equal(invocations[0].options.windowsHide, true)
+    assert.deepEqual(invocations[0].options.stdio, ["pipe", "ignore", "ignore"])
+    assert.equal(spoken[0].last_assistant_message, "Hello; $(not-a-shell)")
+    assert.equal(spoken[0].messageID, "message-1")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test("speakReply does not spawn when the integration is disabled", async () => {
+test("disabled integration never spawns a voice hook", async () => {
   let spawned = false
-  const result = await speakReply(
-    { last_assistant_message: "Hello" },
+  const plugin = await createOpenCode1Plugin(
+    { directory: "/work/project", client: {} },
     {
       installConfig: { enabled: false, script: "/missing/speak_response.py" },
       spawnImpl: () => { spawned = true; throw new Error("must not spawn") },
     }
   )
-  assert.equal(result, false)
+  await createdV1(plugin)
+  await assistantV1(plugin, "message-1")
+  await partV1(plugin, "message-1", "part-1", "Hello")
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  await plugin.dispose()
   assert.equal(spawned, false)
 })

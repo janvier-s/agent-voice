@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -58,7 +58,7 @@ export function readVoiceState(voiceDir: string): VoiceState {
   }
 }
 
-export function writeVoiceState(voiceDir: string, state: VoiceState): void {
+function writeVoiceStateLocal(voiceDir: string, state: VoiceState): void {
   const target = statePath(voiceDir)
   const tmp = `${target}.tmp`
   const payload = JSON.stringify(state, null, 2)
@@ -67,6 +67,25 @@ export function writeVoiceState(voiceDir: string, state: VoiceState): void {
     renameSync(tmp, target)
   } catch {
     writeFileSync(target, payload, 'utf8')
+  }
+}
+
+export function writeVoiceState(voiceDir: string, state: VoiceState): void {
+  const script = join(voiceDir, 'speak_response.py')
+  if (!existsSync(script)) {
+    // Script-less temporary folders are used by hermetic worker tests.
+    writeVoiceStateLocal(voiceDir, state)
+    return
+  }
+  const result = spawnSync(pythonFor(voiceDir), [script, '--write-state'], {
+    input: JSON.stringify(state),
+    stdio: ['pipe', 'ignore', 'ignore'],
+    windowsHide: true,
+    timeout: 5000
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0) {
+    throw new Error(`Voice state writer exited with code ${result.status ?? 'unknown'}`)
   }
 }
 
@@ -125,8 +144,9 @@ function pythonFor(voiceDir: string): string {
 }
 
 export function openCodePluginsDir(env: Record<string, string | undefined> = process.env): string {
-  const configured = env.AGENT_VOICE_OPENCODE_CONFIG_DIR?.trim()
-  const configHome = configured || env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config')
+  const configured = env.AGENT_VOICE_OPENCODE_CONFIG_DIR?.trim() || env.OPENCODE_CONFIG_DIR?.trim()
+  if (configured) return join(configured, 'plugins')
+  const configHome = env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config')
   return join(configHome, 'opencode', 'plugins')
 }
 

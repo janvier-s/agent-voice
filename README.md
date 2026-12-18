@@ -47,7 +47,7 @@ OpenCode 2 watches this directory and reloads plugin changes automatically; `/re
 
 The worker uses the same Python virtualenv and `.voice-state` as **Test voice**, so the sidebar's voice, speed, volume, enable, and background-mute controls apply to OpenCode too. Changing **Voice scripts folder** updates the OpenCode configuration automatically. Disable **OpenCode reply readback** to turn off only this integration.
 
-For a custom install, `AGENT_VOICE_OPENCODE_CONFIG_DIR` overrides the OpenCode config root used by the Orca worker. The OpenCode plugin also accepts `AGENT_VOICE_SCRIPT`, `AGENT_VOICE_VOICE_DIR`, and `AGENT_VOICE_PYTHON` environment overrides. It never invokes a shell, so paths and reply text are passed without shell interpolation on macOS, Linux, and Windows.
+For a custom install, `AGENT_VOICE_OPENCODE_CONFIG_DIR` overrides the exact OpenCode config root used by the Orca worker; the standard `OPENCODE_CONFIG_DIR` is honored too. The OpenCode plugin also accepts `AGENT_VOICE_SCRIPT`, `AGENT_VOICE_VOICE_DIR`, and `AGENT_VOICE_PYTHON` environment overrides. It never invokes a shell, so paths and reply text are passed without shell interpolation on macOS, Linux, and Windows.
 
 If installation failed, check **Settings > Plugins > AgentVoice > OpenCode reply readback** is on, then run `orca plugin restart janvier-s.agent-voice` and inspect `orca plugin logs janvier-s.agent-voice`.
 

@@ -11,6 +11,7 @@ Modes:
                    exits 0). Emits {"decision":""} on stdout for Antigravity hooks.
   --worker FILE    Worker mode. Reads prose from FILE, streams edge-tts -> ffplay,
                    then cleans up. Runs detached from the hook.
+  --write-state    Apply a JSON settings patch from stdin under the shared state lock.
   --stop           Immediately stops any currently playing readback.
 
 State lives in .voice-state next to this file (shared with voice.py and the
@@ -333,6 +334,32 @@ def state_lock():
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
+def mutate_state(mutator):
+    """Apply a state change while holding the shared worker/hook lock."""
+    with state_lock():
+        state = load_state()
+        mutator(state)
+        save_state(state)
+        return state
+
+
+def update_state(updates):
+    return mutate_state(lambda state: state.update(updates))
+
+
+def toggle_state(key):
+    return mutate_state(lambda state: state.__setitem__(key, not state.get(key, True)))
+
+
+def write_state_mode():
+    """Apply an Orca worker settings patch without overwriting a newer reply hash."""
+    data = json.loads(sys.stdin.read())
+    if not isinstance(data, dict):
+        raise ValueError("State payload must be a JSON object")
+    data.pop("last_hash", None)
+    update_state(data)
+
+
 def claim_response(data, prose):
     """Atomically claim a reply for playback, or return None when it must be skipped."""
     with state_lock():
@@ -545,6 +572,12 @@ def worker_mode(textfile, voice=None, rate=None):
 def main():
     try:
         args = sys.argv[1:]
+        if args == ["--write-state"]:
+            try:
+                write_state_mode()
+            except Exception:
+                sys.exit(1)
+            sys.exit(0)
         if "--stop" in args:
             stop_previous()
         elif len(args) >= 2 and args[0] == "--worker":

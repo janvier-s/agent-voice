@@ -66,11 +66,35 @@ class SpeakResponseTests(unittest.TestCase):
             "messageID": "message-1",
         })
         state = dict(sr.DEFAULT_STATE, opencode_integration=False)
-        with mock.patch.object(sr, "load_state", return_value=state), \
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(sr, "STATE", pathlib.Path(dir) / ".voice-state"), \
+                mock.patch.object(sr, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"), \
+                mock.patch.object(sr, "load_state", return_value=state), \
                 mock.patch.object(sr, "spawn_worker") as spawn, \
                 mock.patch.object(sr.sys, "stdin", new=io.StringIO(payload)):
             sr.hook_mode()
         spawn.assert_not_called()
+
+    def test_worker_state_patch_preserves_latest_reply_hash(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(sr, "STATE", pathlib.Path(dir) / ".voice-state"), \
+                mock.patch.object(sr, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"):
+            sr.save_state(dict(sr.DEFAULT_STATE, last_hash="keep-me"))
+            payload = json.dumps({"enabled": False, "last_hash": "stale-hash"})
+            with mock.patch.object(sr.sys, "stdin", new=io.StringIO(payload)):
+                sr.write_state_mode()
+            saved = sr.load_state()
+            self.assertFalse(saved["enabled"])
+            self.assertEqual(saved["last_hash"], "keep-me")
+
+    def test_toggle_state_is_locked_and_persistent(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(sr, "STATE", pathlib.Path(dir) / ".voice-state"), \
+                mock.patch.object(sr, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"):
+            sr.save_state(dict(sr.DEFAULT_STATE, enabled=True))
+            toggled = sr.toggle_state("enabled")
+            self.assertFalse(toggled["enabled"])
+            self.assertFalse(sr.load_state()["enabled"])
 
     def test_markdown_is_reduced_to_speakable_prose(self):
         prose = sr.to_prose("# Result\n\nRead [the docs](https://example.com).\n```py\nhidden()\n```")

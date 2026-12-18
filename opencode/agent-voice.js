@@ -39,7 +39,7 @@ function venvPython(voiceDir, platform) {
     : join(voiceDir, ".venv", "bin", "python")
 }
 
-export function resolveVoiceConfig(options = {}, env = process.env, installConfig = readInstallConfig()) {
+function resolveVoiceConfig(options = {}, env = process.env, installConfig = readInstallConfig()) {
   const voiceDir = options.voiceDir || env.AGENT_VOICE_VOICE_DIR || installConfig.voiceDir || BUNDLED_VOICE_DIR
   const platform = env.platform || process.platform
   const venv = venvPython(voiceDir, platform)
@@ -51,7 +51,7 @@ export function resolveVoiceConfig(options = {}, env = process.env, installConfi
   }
 }
 
-export async function speakReply(payload, options = {}) {
+async function speakReply(payload, options = {}) {
   const {
     spawnImpl = spawn,
     env = process.env,
@@ -81,7 +81,11 @@ export async function speakReply(payload, options = {}) {
       }
       child.once("error", finish)
       child.stdin.once("error", finish)
-      child.stdin.end(JSON.stringify(payload), () => finish())
+      child.once("close", (code, signal) => {
+        if (code === 0) finish()
+        else finish(new Error(`Voice hook exited with code ${code ?? "unknown"}${signal ? ` (${signal})` : ""}`))
+      })
+      child.stdin.end(JSON.stringify(payload))
     })
     return true
   } catch (error) {
@@ -90,7 +94,7 @@ export async function speakReply(payload, options = {}) {
   }
 }
 
-export function createSpeaker(options = {}) {
+function createSpeaker(options = {}) {
   let queue = Promise.resolve()
   const speak = (payload) => {
     const result = queue.then(() => speakReply(payload, options)).catch(() => false)
@@ -156,16 +160,37 @@ async function replyPayload(ctx, data, latest, prompts, roots, v2) {
   }
 }
 
-export function createOpenCode2Handler(ctx, speak) {
+function createOpenCode2Handler(ctx, speak) {
   const roots = new Map()
   const prompts = new Map()
   const latestBySession = new Map()
-  const textByMessage = new Map()
+  const currentMessageBySession = new Map()
+  const partsByMessage = new Map()
 
-  const setLatest = (sessionID, messageID, text) => {
+  const ordinalOf = (data) => {
+    const ordinal = Number(data?.ordinal)
+    return Number.isFinite(ordinal) ? ordinal : 0
+  }
+
+  const partText = (messageID, ordinal) => partsByMessage.get(messageID)?.get(ordinal) ?? ""
+
+  const setPart = (sessionID, messageID, ordinal, text) => {
     if (!sessionID || !messageID || typeof text !== "string") return
-    remember(textByMessage, messageID, text)
-    remember(latestBySession, sessionID, { sessionID, messageID, text })
+    let parts = partsByMessage.get(messageID)
+    if (!parts) {
+      parts = new Map()
+      remember(partsByMessage, messageID, parts)
+    }
+    parts.set(ordinal, text)
+    if (!currentMessageBySession.has(sessionID)) {
+      remember(currentMessageBySession, sessionID, messageID)
+    }
+    if (currentMessageBySession.get(sessionID) !== messageID) return
+    const fullText = [...parts.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([, part]) => part)
+      .join("\n")
+    remember(latestBySession, sessionID, { sessionID, messageID, text: fullText })
   }
 
   const handlePrompt = (event) => {
@@ -184,32 +209,38 @@ export function createOpenCode2Handler(ctx, speak) {
     }
     if (type === "session.execution.started") {
       latestBySession.delete(sessionID)
+      currentMessageBySession.delete(sessionID)
       return
     }
     if (type === "session.execution.failed" || type === "session.execution.interrupted") {
       latestBySession.delete(sessionID)
+      currentMessageBySession.delete(sessionID)
       return
     }
     if (type === "session.text.started") {
-      setLatest(sessionID, data.assistantMessageID, "")
+      const messageID = data.assistantMessageID
+      remember(currentMessageBySession, sessionID, messageID)
+      setPart(sessionID, messageID, ordinalOf(data), "")
       return
     }
     if (type === "session.text.delta") {
       const messageID = data.assistantMessageID
+      const ordinal = ordinalOf(data)
       if (typeof data.delta !== "string") return
-      const previous = textByMessage.get(messageID) ?? latestBySession.get(sessionID)?.text ?? ""
-      setLatest(sessionID, messageID, previous + data.delta)
+      setPart(sessionID, messageID, ordinal, partText(messageID, ordinal) + data.delta)
       return
     }
     if (type === "session.text.ended") {
       const messageID = data.assistantMessageID
-      const text = typeof data.text === "string" ? data.text : textByMessage.get(messageID) || ""
-      setLatest(sessionID, messageID, text)
+      const ordinal = ordinalOf(data)
+      const text = typeof data.text === "string" ? data.text : partText(messageID, ordinal)
+      setPart(sessionID, messageID, ordinal, text)
       return
     }
     if (type !== "session.execution.succeeded") return
     const latest = latestBySession.get(sessionID)
     latestBySession.delete(sessionID)
+    currentMessageBySession.delete(sessionID)
     if (!latest?.text?.trim()) return
     const payload = await replyPayload(ctx, data, latest, prompts, roots, true)
     await speak(payload)
@@ -226,28 +257,57 @@ function messageText(info) {
   return content.map((part) => typeof part === "string" ? part : part?.text || "").filter(Boolean).join("\n")
 }
 
-export async function createOpenCode1Plugin(ctx, options = {}) {
+async function createOpenCode1Plugin(ctx, options = {}) {
   const speak = options.speak || createSpeaker(options)
   const roots = new Map()
   const prompts = new Map()
   const roles = new Map()
   const latestBySession = new Map()
+  const currentMessageBySession = new Map()
+  const partsByMessage = new Map()
+  const failedMessages = new Map()
   let disposed = false
+
+  const storePart = (messageID, part) => {
+    let parts = partsByMessage.get(messageID)
+    if (!parts) {
+      parts = new Map()
+      remember(partsByMessage, messageID, parts)
+    }
+    // Map insertion order preserves part order while streaming updates replace text in place.
+    parts.set(part.id ?? part.partID ?? 0, part.text)
+    return [...parts.values()].join("\n")
+  }
 
   const handleEvent = async ({ event }) => {
     if (disposed || !event?.type) return
     const data = inputData(event)
     const type = event.type
+    const sessionID = sessionIDOf(data)
     if (type === "session.created") {
       rememberCreatedSession(data, roots)
       return
     }
+    if (type === "session.error") {
+      latestBySession.delete(sessionID)
+      currentMessageBySession.delete(sessionID)
+      return
+    }
     if (type === "message.updated") {
       const info = data.info ?? {}
-      const sessionID = sessionIDOf(data)
       if (info.id && info.role) remember(roles, info.id, { role: info.role, sessionID })
+      if (info.role === "assistant" && info.id) {
+        remember(currentMessageBySession, sessionID, info.id)
+        if (info.error) {
+          remember(failedMessages, info.id, true)
+          latestBySession.delete(sessionID)
+        } else {
+          failedMessages.delete(info.id)
+        }
+      }
       if (info.role === "user") {
         latestBySession.delete(sessionID)
+        currentMessageBySession.delete(sessionID)
         const text = messageText(info)
         if (text) remember(prompts, sessionID, text)
       }
@@ -257,16 +317,30 @@ export async function createOpenCode1Plugin(ctx, options = {}) {
       const part = data.part
       if (part?.type !== "text" || typeof part.text !== "string") return
       const role = roles.get(part.messageID)
-      if (role?.role !== "assistant") return
-      const sessionID = sessionIDOf(data) || role.sessionID
-      remember(latestBySession, sessionID, { sessionID, messageID: part.messageID, text: part.text })
+      if (!role) return
+      const partSessionID = sessionID || role.sessionID
+      const fullText = storePart(part.messageID, part)
+      if (role.role === "user") {
+        remember(prompts, partSessionID, fullText)
+        return
+      }
+      if (role.role !== "assistant" || failedMessages.has(part.messageID)) return
+      if (!currentMessageBySession.has(partSessionID)) {
+        remember(currentMessageBySession, partSessionID, part.messageID)
+      }
+      if (currentMessageBySession.get(partSessionID) !== part.messageID) return
+      remember(latestBySession, partSessionID, {
+        sessionID: partSessionID,
+        messageID: part.messageID,
+        text: fullText,
+      })
       return
     }
     const idle = type === "session.idle" || (type === "session.status" && data.status?.type === "idle")
     if (!idle) return
-    const sessionID = sessionIDOf(data)
     const latest = latestBySession.get(sessionID)
     latestBySession.delete(sessionID)
+    currentMessageBySession.delete(sessionID)
     if (!latest?.text?.trim()) return
     const payload = await replyPayload(ctx, data, latest, prompts, roots, false)
     await speak(payload)
@@ -280,12 +354,15 @@ export async function createOpenCode1Plugin(ctx, options = {}) {
       prompts.clear()
       roles.clear()
       latestBySession.clear()
+      currentMessageBySession.clear()
+      partsByMessage.clear()
+      failedMessages.clear()
       await speak.drain?.()
     },
   }
 }
 
-export async function setupOpenCode2(ctx) {
+async function setupOpenCode2(ctx) {
   const noop = () => {}
   if (typeof ctx?.event?.subscribe !== "function") return noop
   const controller = new AbortController()
@@ -320,11 +397,10 @@ export async function setupOpenCode2(ctx) {
   }
 }
 
-const definition = {
+// OpenCode 1.18.29+ calls `server()`; OpenCode 2 reads `id` and `setup()`.
+// No named exports: legacy V1 loaders treat every exported function as a plugin.
+export default {
   id: "agent-voice",
   setup: setupOpenCode2,
   server: createOpenCode1Plugin,
 }
-
-// Orca marks older OpenCode 1 processes explicitly; newer V1 also accepts `server()`.
-export default process.env.ORCA_OPENCODE_PLUGIN_API === "v1" ? createOpenCode1Plugin : definition

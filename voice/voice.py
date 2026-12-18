@@ -22,17 +22,14 @@ def main():
     state = sr.load_state()
 
     if cmd == "on":
-        state["enabled"] = True
-        sr.save_state(state)
+        state = sr.update_state({"enabled": True})
         print(f"Voice output is now ON ({state['voice']} @ {state['rate']})")
     elif cmd == "off":
-        state["enabled"] = False
-        sr.save_state(state)
+        state = sr.update_state({"enabled": False})
         sr.stop_previous()
         print("Voice output is now OFF")
     elif cmd == "toggle":
-        state["enabled"] = not state.get("enabled", True)
-        sr.save_state(state)
+        state = sr.toggle_state("enabled")
         if not state["enabled"]:
             sr.stop_previous()
         print(
@@ -43,12 +40,10 @@ def main():
         sr.stop_previous()
         print("Stopped current voice playback.")
     elif cmd == "voice" and len(args) >= 2:
-        state["voice"] = args[1]
-        sr.save_state(state)
+        state = sr.update_state({"voice": args[1]})
         print(f"Voice set to {state['voice']}")
     elif cmd == "rate" and len(args) >= 2:
-        state["rate"] = args[1]
-        sr.save_state(state)
+        state = sr.update_state({"rate": args[1]})
         print(f"Speech rate set to {state['rate']}")
     elif cmd == "volume" and len(args) >= 2:
         try:
@@ -56,13 +51,11 @@ def main():
         except ValueError:
             print("Volume must be a number from 0 to 100.")
             sys.exit(1)
-        state["volume"] = vol
-        sr.save_state(state)
+        state = sr.update_state({"volume": vol})
         print(f"Volume set to {vol}%")
     elif cmd == "mute-bg" and len(args) >= 2:
         val = args[1].lower() in ("on", "true", "1", "yes")
-        state["mute_background"] = val
-        sr.save_state(state)
+        state = sr.update_state({"mute_background": val})
         print(f"Mute background workers/automations: {'ON' if val else 'OFF'}")
     elif cmd == "test":
         ffp = sr.find_ffplay()

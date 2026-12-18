@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -47,6 +47,27 @@ test('defaults the voice folder to the scripts bundled with the plugin', () => {
   assert.ok(existsSync(join(main.BUNDLED_VOICE_DIR, '..', 'opencode', 'agent-voice.js')))
 })
 
+test('worker state patches share the Python lock and preserve the latest reply hash', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-voice-state-lock-'))
+  try {
+    const initial = main.readVoiceState(dir)
+    await main.writeVoiceState(dir, { ...initial, last_hash: 'keep-me' })
+    copyFileSync(join(main.BUNDLED_VOICE_DIR, 'speak_response.py'), join(dir, 'speak_response.py'))
+    await main.writeVoiceState(dir, {
+      ...initial,
+      enabled: false,
+      opencode_integration: false,
+      last_hash: 'stale-hash'
+    })
+    const saved = main.readVoiceState(dir)
+    assert.equal(saved.enabled, false)
+    assert.equal(saved.opencode_integration, false)
+    assert.equal(saved.last_hash, 'keep-me')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('installs and updates the OpenCode plugin without rewriting it when disabled', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agent-voice-opencode-install-'))
   try {
@@ -67,7 +88,9 @@ test('installs and updates the OpenCode plugin without rewriting it when disable
     assert.equal(disabled.enabled, false)
     assert.equal(readFileSync(installed.configPath, 'utf8'), before)
     assert.equal(main.openCodePluginsDir({ AGENT_VOICE_OPENCODE_CONFIG_DIR: join(dir, 'custom') }),
-      join(dir, 'custom', 'opencode', 'plugins'))
+      join(dir, 'custom', 'plugins'))
+    assert.equal(main.openCodePluginsDir({ OPENCODE_CONFIG_DIR: join(dir, 'standard') }),
+      join(dir, 'standard', 'plugins'))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
