@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-voice",
   "name": "AgentVoice",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "icon": "images/icon.png",
   "license": "MIT",
   "description": "Reads AI agent replies aloud in Orca with Microsoft Edge neural voices, including automatic OpenCode 1/2 readback. Sidebar panel for language, voice, speed and volume, plus status bar toggle and hotkeys.",
@@ -18,9 +18,17 @@
   "capabilities": [
     {
       "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:read"
     }
   ],
   "contributes": {
+    "events": [
+      {
+        "on": "workspace.changed"
+      }
+    ],
     "commands": [
       {
         "id": "agent-voice.toggle",
@@ -82,6 +90,13 @@
         "key": "opencodeIntegration",
         "title": "OpenCode reply readback",
         "description": "Install and enable the bundled OpenCode 1/2 plugin for automatic final-reply readback.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "focusedWorkspaceOnly",
+        "title": "Focused workspace only",
+        "description": "Mute agents outside the focused Orca workspace. Turn off to read all workspaces; exact chat-tab focus is not exposed to plugins.",
         "type": "boolean",
         "default": true
       },

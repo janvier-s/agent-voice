@@ -8,7 +8,8 @@ export default defineCheck({
       rate: '-10%',
       volume: 100,
       muteBackground: true,
-      opencodeIntegration: false
+      opencodeIntegration: false,
+      focusedWorkspaceOnly: false
     }
   },
   french: {
@@ -18,7 +19,8 @@ export default defineCheck({
       rate: '+0%',
       volume: 80,
       muteBackground: false,
-      opencodeIntegration: false
+      opencodeIntegration: false,
+      focusedWorkspaceOnly: false
     }
   },
   paused: {
@@ -28,7 +30,8 @@ export default defineCheck({
       rate: '+25%',
       volume: 100,
       muteBackground: true,
-      opencodeIntegration: false
+      opencodeIntegration: false,
+      focusedWorkspaceOnly: false
     }
   }
 })

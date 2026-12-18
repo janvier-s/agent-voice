@@ -63,6 +63,11 @@ def edge_module(communicate):
 
 
 class SpeakResponseTests(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(sr.DEFAULT_STATE, {"focused_workspace_only": False})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_opencode_background_flag_is_honored(self):
         self.assertTrue(sr.is_background_run({"background": True}))
         self.assertFalse(sr.is_background_run({"background": False}))
@@ -89,8 +94,9 @@ class SpeakResponseTests(unittest.TestCase):
     def test_hook_metadata_and_dispatch_markers_are_muted(self):
         self.assertTrue(sr.is_background_run({"hook_event_name": "SubagentStop"}))
         self.assertTrue(sr.is_background_run({"agent_transcript_path": "/tmp/child.jsonl"}))
-        self.assertTrue(sr.is_background_run({"background_tasks": ["task-1"]}))
-        self.assertTrue(sr.is_background_run({"session_crons": {"cron-1": {}}}))
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(sr.is_background_run({"background_tasks": ["task-1"]}))
+            self.assertFalse(sr.is_background_run({"session_crons": {"cron-1": {}}}))
         self.assertTrue(sr.is_background_run({"metadata": {"source": "automation"}}))
         self.assertTrue(sr.is_background_run({"automation": {"id": "auto-1"}}))
         self.assertTrue(sr.is_background_run({"lastUserInput": "[Orca sent this automation run. No person sent a new message.]"}))
@@ -481,6 +487,106 @@ class SpeakResponseTests(unittest.TestCase):
             writes = [event[2] for event in events if event[0] == "write"]
             self.assertEqual(writes, [b"first"])
             self.assertTrue(any(event[0] == "kill" for event in events))
+
+    def test_stop_before_delayed_worker_uses_enqueue_ticket(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            events = []
+
+            class Communicate:
+                def __init__(self, *_args, **_kwargs):
+                    pass
+
+                async def stream(self):
+                    yield {"type": "audio", "data": b"audio"}
+
+            with mock.patch.object(sr, "HERE", root), \
+                    mock.patch.object(sr, "STATE", root / ".voice-state"), \
+                    mock.patch.object(sr, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(sr, "PLAY_LOCK", root / ".voice-play.lock"), \
+                    mock.patch.object(sr, "STOP_GENERATION", root / ".voice-stop-generation"), \
+                    mock.patch.object(sr, "PIDFILE", root / ".voice-play.pid"), \
+                    mock.patch.object(sr, "find_ffplay", return_value="fake-ffplay"), \
+                    mock.patch.object(sr.subprocess, "Popen", side_effect=process_factory(events)), \
+                    mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                sr.save_state(dict(sr.DEFAULT_STATE))
+                claimed = sr.claim_response({"source": "opencode", "messageID": "before-stop"}, "Reply")
+                ticket = claimed["_playback_generation"]
+                sr.stop_previous()
+                path = root / "delayed.txt"
+                path.write_text("Reply", encoding="utf-8")
+                sr.worker_mode(str(path), source="opencode", generation=ticket)
+                self.assertEqual(events, [])
+                self.assertEqual(sr.read_stop_generation(), ticket + 1)
+                newer = sr.claim_response({"source": "opencode", "messageID": "after-stop"}, "New reply")
+                self.assertEqual(newer["_playback_generation"], ticket + 1)
+
+    def test_stop_cleanup_preserves_a_replacement_pid(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            with mock.patch.object(sr, "STATE", root / ".voice-state"), \
+                    mock.patch.object(sr, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(sr, "STOP_GENERATION", root / ".voice-stop-generation"), \
+                    mock.patch.object(sr, "PIDFILE", root / ".voice-play.pid"):
+                pidfile = root / ".voice-play.pid"
+                pidfile.write_text("1001", encoding="utf-8")
+
+                def replace_pid(_pid, _sig):
+                    pidfile.write_text("1002", encoding="utf-8")
+
+                with mock.patch.object(sr.os, "kill", side_effect=replace_pid):
+                    sr.stop_previous()
+                self.assertEqual(pidfile.read_text(encoding="utf-8"), "1002")
+
+    def test_focused_workspace_id_and_path_matching(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(sr, "FOCUSED_WORKSPACE", pathlib.Path(dir) / ".voice-focused-workspace"), \
+                mock.patch.dict(os.environ, {}, clear=True):
+            root = pathlib.Path(dir)
+            project = root / "project"
+            sr.FOCUSED_WORKSPACE.write_text(json.dumps({
+                "workspaceId": "workspace-1",
+                "path": str(project),
+            }), encoding="utf-8")
+            self.assertTrue(sr.is_focused_workspace({"workspaceId": "workspace-1"}))
+            self.assertFalse(sr.is_focused_workspace({"workspaceId": "workspace-2"}))
+            self.assertTrue(sr.is_focused_workspace({"cwd": str(project / "subdir")}))
+            self.assertFalse(sr.is_focused_workspace({"cwd": str(root / "project-other")}))
+            self.assertFalse(sr.is_focused_workspace({}))
+            sr.FOCUSED_WORKSPACE.unlink()
+            self.assertFalse(sr.is_focused_workspace({"workspaceId": "workspace-1"}))
+
+    def test_focused_claim_and_playback_filter(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(sr, "FOCUSED_WORKSPACE", pathlib.Path(dir) / ".voice-focused-workspace"), \
+                mock.patch.object(sr, "STATE", pathlib.Path(dir) / ".voice-state"), \
+                mock.patch.object(sr, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"), \
+                mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.dict(sr.DEFAULT_STATE, {"focused_workspace_only": True}):
+            root = pathlib.Path(dir)
+            project = root / "project"
+            sr.FOCUSED_WORKSPACE.write_text(json.dumps({
+                "workspaceId": "workspace-1",
+                "path": str(project),
+            }), encoding="utf-8")
+            sr.save_state(dict(sr.DEFAULT_STATE))
+            outside = sr.claim_response({
+                "source": "opencode",
+                "messageID": "outside",
+                "cwd": str(root / "other"),
+            }, "Outside reply")
+            self.assertIsNone(outside)
+            self.assertEqual(sr.load_state()["last_hash"], "")
+            inside = sr.claim_response({
+                "source": "opencode",
+                "messageID": "inside",
+                "cwd": str(project / "subdir"),
+            }, "Inside reply")
+            self.assertIsNotNone(inside)
+            state = sr.load_state()
+            self.assertFalse(sr.playback_allowed("opencode", False, state, {"cwd": str(root / "other")}))
+            self.assertTrue(sr.playback_allowed("opencode", False, state, {"cwd": str(project)}))
 
     def test_markdown_is_reduced_to_speakable_prose(self):
         prose = sr.to_prose("# Result\n\nRead [the docs](https://example.com).\n```py\nhidden()\n```")

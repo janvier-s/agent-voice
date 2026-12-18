@@ -33,11 +33,51 @@ function fakeSpawn(spoken, invocations, closeCode = 0) {
   }
 }
 
-async function runV2(events, prompt = "Say hello") {
+async function runV2(events, prompt = "Say hello", prepare = true) {
   const spoken = []
   const invocations = []
   let markDone
   const done = new Promise((resolve) => { markDone = resolve })
+  const promptID = typeof prompt === "object" && prompt?.messageID ? prompt.messageID : "prompt-1"
+  const hasOtherInput = events.some((event) =>
+    event.type === "session.inbox.enqueued" || event.type === "session.synthetic"
+  )
+  const prepared = []
+  const steps = new Set()
+  const delivered = new Set()
+  let deliverPrompt = prepare && prompt !== null && !hasOtherInput
+  if (prepare) {
+    for (const event of events) {
+      const messageID = event.data?.assistantMessageID
+      const inboxID = event.data?.inboxID
+      if (event.type === "session.step.started") {
+        steps.add(messageID)
+        prepared.push(event)
+        continue
+      }
+      if (event.type === "session.inbox.delivered") {
+        delivered.add(inboxID)
+        prepared.push(event)
+        continue
+      }
+      if (messageID && !steps.has(messageID) &&
+          (event.type === "session.text.started" || event.type === "session.text.ended")) {
+        if (deliverPrompt) {
+          prepared.push({ type: "session.inbox.delivered", data: { sessionID: "session-1", inboxID: promptID } })
+          delivered.add(promptID)
+          deliverPrompt = false
+        }
+        prepared.push({ type: "session.step.started", data: { sessionID: event.data.sessionID, assistantMessageID: messageID } })
+        steps.add(messageID)
+      }
+      prepared.push(event)
+      if (prepare && event.type === "session.inbox.enqueued" && inboxID && !delivered.has(inboxID)) {
+        prepared.push({ type: "session.inbox.delivered", data: { sessionID: event.data.sessionID, inboxID } })
+        delivered.add(inboxID)
+      }
+    }
+  }
+  const inputEvents = prepare ? prepared : events
   const ctx = {
     location: { directory: "/work/project" },
     options: {
@@ -48,17 +88,19 @@ async function runV2(events, prompt = "Say hello") {
     session: {
       get: async () => { throw new Error("created-session cache should avoid lookup") },
       hook: async (_name, callback) => {
-        const admission = typeof prompt === "string"
-          ? { sessionID: "session-1", prompt: { text: prompt } }
-          : { sessionID: "session-1", ...prompt }
-        callback(admission)
+        if (prompt !== null) {
+          const admission = typeof prompt === "string"
+            ? { sessionID: "session-1", messageID: promptID, prompt: { text: prompt } }
+            : { sessionID: "session-1", messageID: promptID, ...prompt }
+          callback(admission)
+        }
         return { dispose: async () => {} }
       },
     },
     event: {
       subscribe: ({ signal }) => (async function* () {
         try {
-          for (const event of events) {
+          for (const event of inputEvents) {
             if (signal.aborted) return
             yield event
           }
@@ -145,6 +187,28 @@ test("OpenCode 2 reads the complete final message, not intermediate status messa
   assert.equal(spoken[0].messageID, "message-final")
 })
 
+test("OpenCode 2 treats subagent results as continuation of the original user batch", async () => {
+  const { spoken } = await runV2([
+    createdV2(),
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", inboxID: "original-user", item: { id: "original-user", type: "user", delivery: "steer", payload: { text: "Original prompt" } } } },
+    { type: "session.inbox.delivered", data: { sessionID: "session-1", inboxID: "original-user" } },
+    { type: "session.execution.started", data: { sessionID: "session-1" } },
+    { type: "session.step.started", data: { sessionID: "session-1", assistantMessageID: "message-status" } },
+    textV2("session.text.started", "session-1", "message-status", { ordinal: 0 }),
+    textV2("session.text.ended", "session-1", "message-status", { ordinal: 0, text: "Subagent launched." }),
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", inboxID: "subagent-result", item: { id: "subagent-result", type: "synthetic", delivery: "steer", payload: { text: "<background-result>Child reply</background-result>", metadata: { source: "subagent" } } } } },
+    { type: "session.inbox.delivered", data: { sessionID: "session-1", inboxID: "subagent-result" } },
+    { type: "session.step.started", data: { sessionID: "session-1", assistantMessageID: "message-final" } },
+    textV2("session.text.started", "session-1", "message-final", { ordinal: 0 }),
+    textV2("session.text.ended", "session-1", "message-final", { ordinal: 0, text: "Foreground reply" }),
+    { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
+  ], null, false)
+  assert.equal(spoken.length, 1)
+  assert.equal(spoken[0].last_assistant_message, "Foreground reply")
+  assert.equal(spoken[0].background, false)
+  assert.equal(spoken[0].lastUserInput, "Original prompt\n<background-result>Child reply</background-result>")
+})
+
 test("OpenCode 2 preserves automation metadata admitted through the prompt hook", async () => {
   const { spoken } = await runV2([
     createdV2(),
@@ -168,12 +232,12 @@ test("OpenCode 2 classifies root automations before and during execution without
     { type: "session.execution.started", data: { sessionID: "session-1" } },
     textV2("session.text.ended", "session-1", "message-auto-1", { ordinal: 0, text: "Auto one" }),
     { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
-    { type: "session.inbox.enqueued", data: { sessionID: "session-1", item: { type: "user", payload: { text: "Genuine one" } } } },
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", inboxID: "user-1", item: { id: "user-1", type: "user", payload: { text: "Genuine one" } } } },
     { type: "session.execution.started", data: { sessionID: "session-1" } },
     { type: "session.synthetic", data: { sessionID: "session-1", text: "Scheduled two", metadata: { source: "automation", automation: { id: "auto-2" } } } },
     textV2("session.text.ended", "session-1", "message-auto-2", { ordinal: 0, text: "Auto two" }),
     { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
-    { type: "session.inbox.enqueued", data: { sessionID: "session-1", item: { type: "user", payload: { text: "Genuine two" } } } },
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", inboxID: "user-2", item: { id: "user-2", type: "user", payload: { text: "Genuine two" } } } },
     textV2("session.text.ended", "session-1", "message-root", { ordinal: 0, text: "Root reply" }),
     { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
   ])
@@ -182,11 +246,58 @@ test("OpenCode 2 classifies root automations before and during execution without
   assert.deepEqual(spoken[0].backgroundReasons, ["automation"])
   assert.equal(spoken[0].lastUserInput, "Scheduled one")
   assert.equal(spoken[1].background, true)
-  assert.equal(spoken[1].lastUserInput, "Scheduled two")
+  assert.equal(spoken[1].lastUserInput, "Genuine one\nScheduled two")
   assert.equal(spoken[2].background, false)
   assert.deepEqual(spoken[2].backgroundReasons, [])
   assert.equal(spoken[2].lastUserInput, "Genuine two")
   assert.equal(spoken[2].cwd, "/work/automation")
+})
+
+test("OpenCode 2 keeps coalesced foreground and automation replies in their own batches", async () => {
+  const { spoken } = await runV2([
+    createdV2(),
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", inboxID: "foreground-input", item: { id: "foreground-input", type: "user", delivery: "steer", payload: { text: "Foreground prompt" } } } },
+    { type: "session.inbox.delivered", data: { sessionID: "session-1", inboxID: "foreground-input" } },
+    { type: "session.execution.started", data: { sessionID: "session-1" } },
+    { type: "session.step.started", data: { sessionID: "session-1", assistantMessageID: "foreground-status" } },
+    textV2("session.text.started", "session-1", "foreground-status", { ordinal: 0 }),
+    textV2("session.text.ended", "session-1", "foreground-status", { ordinal: 0, text: "Subagent launched." }),
+    { type: "session.step.started", data: { sessionID: "session-1", assistantMessageID: "foreground-final" } },
+    textV2("session.text.started", "session-1", "foreground-final", { ordinal: 0 }),
+    textV2("session.text.ended", "session-1", "foreground-final", { ordinal: 0, text: "Foreground reply" }),
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", inboxID: "automation-input", item: { id: "automation-input", type: "synthetic", delivery: "queue", payload: { text: "Automation prompt", metadata: { source: "automation", automation: { id: "auto-1" } } } } } },
+    { type: "session.inbox.delivered", data: { sessionID: "session-1", inboxID: "automation-input" } },
+    { type: "session.step.started", data: { sessionID: "session-1", assistantMessageID: "automation-final" } },
+    textV2("session.text.started", "session-1", "automation-final", { ordinal: 0 }),
+    textV2("session.text.ended", "session-1", "automation-final", { ordinal: 0, text: "Automation reply" }),
+    { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
+  ], null, false)
+  assert.equal(spoken.length, 2)
+  assert.equal(spoken[0].last_assistant_message, "Foreground reply")
+  assert.equal(spoken[0].background, false)
+  assert.equal(spoken[0].lastUserInput, "Foreground prompt")
+  assert.equal(spoken[1].last_assistant_message, "Automation reply")
+  assert.equal(spoken[1].background, true)
+  assert.deepEqual(spoken[1].backgroundReasons, ["automation"])
+  assert.equal(spoken[1].lastUserInput, "Automation prompt")
+})
+
+test("OpenCode 2 removes cancelled inbox provenance", async () => {
+  const { spoken } = await runV2([
+    createdV2(),
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", inboxID: "cancel-me", item: { id: "cancel-me", type: "synthetic", delivery: "queue", payload: { text: "Cancelled automation", metadata: { source: "automation" } } } } },
+    { type: "session.inbox.cancelled", data: { sessionID: "session-1", inboxID: "cancel-me" } },
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", inboxID: "user-ok", item: { id: "user-ok", type: "user", delivery: "steer", payload: { text: "Genuine prompt" } } } },
+    { type: "session.inbox.delivered", data: { sessionID: "session-1", inboxID: "user-ok" } },
+    { type: "session.execution.started", data: { sessionID: "session-1" } },
+    { type: "session.step.started", data: { sessionID: "session-1", assistantMessageID: "message-ok" } },
+    textV2("session.text.started", "session-1", "message-ok", { ordinal: 0 }),
+    textV2("session.text.ended", "session-1", "message-ok", { ordinal: 0, text: "Visible reply" }),
+    { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
+  ], null, false)
+  assert.equal(spoken.length, 1)
+  assert.equal(spoken[0].background, false)
+  assert.equal(spoken[0].lastUserInput, "Genuine prompt")
 })
 
 test("OpenCode 2 marks subagents as background and drops failed turns", async () => {
@@ -201,6 +312,30 @@ test("OpenCode 2 marks subagents as background and drops failed turns", async ()
   ])
   assert.equal(spoken.length, 1)
   assert.equal(spoken[0].background, true)
+})
+
+test("OpenCode 2 clears failed-run provenance before the next genuine turn", async () => {
+  const { spoken } = await runV2([
+    createdV2(),
+    { type: "session.execution.started", data: { sessionID: "session-1" } },
+    { type: "session.step.started", data: { sessionID: "session-1", assistantMessageID: "failed-step" } },
+    { type: "session.synthetic", data: { sessionID: "session-1", text: "Stale synthetic automation", metadata: { source: "automation" } } },
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", inboxID: "failed-automation", item: { id: "failed-automation", type: "synthetic", delivery: "queue", payload: { text: "Stale queued automation", metadata: { source: "automation" } } } } },
+    { type: "session.inbox.delivered", data: { sessionID: "session-1", inboxID: "failed-automation" } },
+    { type: "session.execution.failed", data: { sessionID: "session-1" } },
+    { type: "session.inbox.enqueued", data: { sessionID: "session-1", inboxID: "real-user", item: { id: "real-user", type: "user", payload: { text: "Genuine prompt" } } } },
+    { type: "session.inbox.delivered", data: { sessionID: "session-1", inboxID: "real-user" } },
+    { type: "session.execution.started", data: { sessionID: "session-1" } },
+    { type: "session.step.started", data: { sessionID: "session-1", assistantMessageID: "genuine-step" } },
+    textV2("session.text.started", "session-1", "genuine-step", { ordinal: 0 }),
+    textV2("session.text.ended", "session-1", "genuine-step", { ordinal: 0, text: "Genuine reply" }),
+    { type: "session.execution.succeeded", data: { sessionID: "session-1" } },
+  ], null, false)
+  assert.equal(spoken.length, 1)
+  assert.equal(spoken[0].last_assistant_message, "Genuine reply")
+  assert.equal(spoken[0].background, false)
+  assert.deepEqual(spoken[0].backgroundReasons, [])
+  assert.equal(spoken[0].lastUserInput, "Genuine prompt")
 })
 
 test("OpenCode 1 joins text parts and reads the user prompt from parts", async () => {

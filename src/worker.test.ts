@@ -14,6 +14,7 @@ test('toggles voice state, updates status bar, and syncs settings to .voice-stat
         rate: '-10%',
         muteBackground: true,
         opencodeIntegration: false,
+        focusedWorkspaceOnly: false,
         voiceDir: dir
       }
     })
@@ -67,6 +68,54 @@ test('worker state patches share the Python lock and preserve the latest reply h
     const toggledBack = main.toggleVoiceState(dir, 'enabled')
     assert.equal(toggledBack.enabled, false)
     assert.equal(toggledBack.last_hash, 'keep-me')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('syncs the focused workspace ID and path through Orca workspace APIs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-voice-focus-'))
+  try {
+    const host = mockHost({
+      settings: {
+        enabled: true,
+        voice: 'en-US-AndrewMultilingualNeural',
+        rate: '-10%',
+        muteBackground: true,
+        opencodeIntegration: false,
+        focusedWorkspaceOnly: true,
+        voiceDir: dir
+      },
+      results: {
+        'workspace.readContext': {
+          workspaceId: 'workspace-1',
+          branch: 'main',
+          displayName: 'Scratch',
+          terminals: []
+        },
+        'workspace.list': {
+          workspaces: [{
+            id: 'workspace-1',
+            kind: 'worktree',
+            name: 'Scratch',
+            project: null,
+            projectId: null,
+            path: '/work/scratch',
+            branch: 'main',
+            hostId: 'local'
+          }],
+          truncated: false
+        }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    const focused = JSON.parse(readFileSync(main.focusedWorkspacePath(dir), 'utf8'))
+    assert.equal(focused.workspaceId, 'workspace-1')
+    assert.equal(focused.path, '/work/scratch')
+    assert.equal(focused.hostId, 'local')
+    assert.equal(focused.displayName, 'Scratch')
+    assert.equal(worker.refusals.length, 0)
+    await worker.deactivate()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

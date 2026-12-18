@@ -33,6 +33,7 @@ type Config = {
   volume: number
   muteBackground: boolean
   opencodeIntegration: boolean
+  focusedWorkspaceOnly: boolean
 }
 
 const DEFAULTS: Config = {
@@ -41,7 +42,8 @@ const DEFAULTS: Config = {
   rate: '-10%',
   volume: 100,
   muteBackground: true,
-  opencodeIntegration: true
+  opencodeIntegration: true,
+  focusedWorkspaceOnly: true
 }
 
 type PanelState = Config & {
@@ -65,7 +67,8 @@ function readConfig(): Config {
     rate: s.rate,
     volume: s.volume,
     muteBackground: s.muteBackground,
-    opencodeIntegration: s.opencodeIntegration
+    opencodeIntegration: s.opencodeIntegration,
+    focusedWorkspaceOnly: s.focusedWorkspaceOnly
   }
 }
 
@@ -91,7 +94,8 @@ function applySettings(values: Record<string, unknown>): void {
     rate: asString(values.rate, current.rate),
     volume: Math.max(0, Math.min(100, Math.round(asNumber(values.volume, current.volume)))),
     muteBackground: asBoolean(values.muteBackground, current.muteBackground),
-    opencodeIntegration: asBoolean(values.opencodeIntegration, current.opencodeIntegration)
+    opencodeIntegration: asBoolean(values.opencodeIntegration, current.opencodeIntegration),
+    focusedWorkspaceOnly: asBoolean(values.focusedWorkspaceOnly, current.focusedWorkspaceOnly)
   })
 }
 
@@ -191,6 +195,14 @@ export default function Panel() {
             checked={s.opencodeIntegration}
             onChange={(checked) => void savePatch({ opencodeIntegration: checked }, checked ? 'OpenCode integration enabled.' : 'OpenCode integration disabled.')}
           />
+          <Switch
+            label="Focused workspace only"
+            checked={s.focusedWorkspaceOnly}
+            onChange={(checked) => void savePatch({ focusedWorkspaceOnly: checked }, checked ? 'Only the focused workspace will be read aloud.' : 'All workspaces will be read aloud.')}
+          />
+          <Text muted size="xs">
+            Turn off to read all workspaces. Orca does not expose exact chat-tab focus to plugins.
+          </Text>
           <Switch
             label="Mute background runs"
             checked={s.muteBackground}

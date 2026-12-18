@@ -9,5 +9,6 @@ voice/.voice-play.pid
 voice/.voice-play.lock
 voice/.voice-stop-generation
 voice/.voice-stop-generation.tmp
+voice/.voice-focused-workspace
 voice/.voice-last-error.log
 voice/.venv/

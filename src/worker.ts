@@ -13,6 +13,7 @@ type VoiceState = {
   volume: number
   mute_background: boolean
   opencode_integration: boolean
+  focused_workspace_only: boolean
   last_hash: string
 }
 
@@ -28,6 +29,7 @@ const DEFAULT_STATE: VoiceState = {
   volume: 100,
   mute_background: true,
   opencode_integration: true,
+  focused_workspace_only: true,
   last_hash: ''
 }
 
@@ -207,6 +209,28 @@ function writeFileIfChanged(path: string, contents: string): void {
   }
 }
 
+export function focusedWorkspacePath(voiceDir: string): string {
+  return join(voiceDir, '.voice-focused-workspace')
+}
+
+export async function refreshFocusedWorkspace(orca: OrcaWorkerApi, voiceDir: string): Promise<void> {
+  const context = await orca.host.call('workspace.readContext', {})
+  const workspaceId = context?.workspaceId
+  if (!workspaceId) {
+    writeFileIfChanged(focusedWorkspacePath(voiceDir), 'null\n')
+    return
+  }
+  const result = await orca.host.call('workspace.list', { includeStatus: false })
+  const workspace = result.workspaces.find((row) => row.id === workspaceId)
+  const payload = {
+    workspaceId,
+    path: workspace?.path || '',
+    hostId: workspace?.hostId || null,
+    displayName: context?.displayName || workspace?.name || ''
+  }
+  writeFileIfChanged(focusedWorkspacePath(voiceDir), `${JSON.stringify(payload, null, 2)}\n`)
+}
+
 export async function syncOpenCodeIntegration(
   voiceDir: string,
   enabled = true,
@@ -249,6 +273,8 @@ async function syncFromSettings(orca: OrcaWorkerApi): Promise<VoiceState> {
       typeof all.muteBackground === 'boolean' ? all.muteBackground : disk.mute_background,
     opencode_integration:
       typeof all.opencodeIntegration === 'boolean' ? all.opencodeIntegration : disk.opencode_integration,
+    focused_workspace_only:
+      typeof all.focusedWorkspaceOnly === 'boolean' ? all.focusedWorkspaceOnly : disk.focused_workspace_only,
     last_hash: disk.last_hash
   }
   writeVoiceState(voiceDir, next)
@@ -259,6 +285,13 @@ async function syncFromSettings(orca: OrcaWorkerApi): Promise<VoiceState> {
       await syncOpenCodeIntegration(voiceDir, true)
     } catch (err) {
       orca.log(`OpenCode integration sync error: ${String(err)}`)
+    }
+  }
+  if (next.focused_workspace_only) {
+    try {
+      await refreshFocusedWorkspace(orca, voiceDir)
+    } catch (err) {
+      orca.log(`Focused workspace sync error: ${String(err)}`)
     }
   }
   return next
@@ -297,6 +330,15 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.settings.onDidChange(() => {
     if (syncing) return
     void syncFromSettings(orca).catch((err) => orca.log(`settings sync error: ${String(err)}`))
+  })
+
+  orca.events.on('workspace.changed', () => {
+    void (async () => {
+      const enabled = await orca.settings.get('focusedWorkspaceOnly')
+      if (enabled !== true) return
+      const dir = await getVoiceDir(orca)
+      await refreshFocusedWorkspace(orca, dir)
+    })().catch((err) => orca.log(`Focused workspace sync error: ${String(err)}`))
   })
 
   orca.panels.handle('voice.test', async () => {

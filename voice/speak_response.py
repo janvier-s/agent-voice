@@ -37,6 +37,7 @@ STATE = HERE / ".voice-state"
 STATE_LOCK = HERE / ".voice-state.lock"
 PLAY_LOCK = HERE / ".voice-play.lock"
 STOP_GENERATION = HERE / ".voice-stop-generation"
+FOCUSED_WORKSPACE = HERE / ".voice-focused-workspace"
 PIDFILE = HERE / ".voice-play.pid"
 
 DEFAULT_VOICE = "en-US-AndrewMultilingualNeural"
@@ -58,6 +59,7 @@ DEFAULT_STATE = {
     "volume": 100,
     "mute_background": True,
     "opencode_integration": True,
+    "focused_workspace_only": True,
     "last_hash": "",
 }
 
@@ -307,10 +309,6 @@ def is_background_run(data):
     hook_name = str(data.get("hook_event_name") or data.get("hookEventName") or "").lower()
     if hook_name == "subagentstop" or data.get("agent_transcript_path"):
         return True
-    for field in ("background_tasks", "session_crons"):
-        value = data.get(field)
-        if value:
-            return True
     metadata = data.get("metadata") or {}
     if metadata.get("source") == "automation" or metadata.get("automation"):
         return True
@@ -353,7 +351,42 @@ def is_background_run(data):
     return False
 
 
-def spawn_worker(prose, voice=None, rate=None, source="hook", background=False):
+def read_focused_workspace():
+    try:
+        value = json.loads(FOCUSED_WORKSPACE.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else None
+    except Exception:
+        return None
+
+
+def path_within(path, root):
+    if not path or not root:
+        return False
+    try:
+        candidate = os.path.normcase(os.path.realpath(path))
+        parent = os.path.normcase(os.path.realpath(root))
+        return os.path.commonpath([candidate, parent]) == parent
+    except (ValueError, OSError):
+        return False
+
+
+def is_focused_workspace(data):
+    focused = read_focused_workspace()
+    if not focused:
+        return False
+    workspace_id = (
+        data.get("workspaceId")
+        or data.get("worktreeId")
+        or os.environ.get("ORCA_WORKTREE_ID")
+        or ""
+    )
+    if workspace_id and focused.get("workspaceId"):
+        return workspace_id == focused.get("workspaceId")
+    cwd = data.get("cwd") or os.environ.get("PWD") or ""
+    return path_within(cwd, focused.get("path") or "")
+
+
+def spawn_worker(prose, voice=None, rate=None, source="hook", background=False, generation=None, cwd="", workspaceId=""):
     tf = tempfile.NamedTemporaryFile(
         "w", suffix=".txt", delete=False, encoding="utf-8"
     )
@@ -368,6 +401,12 @@ def spawn_worker(prose, voice=None, rate=None, source="hook", background=False):
     cmd = [exe, str(pathlib.Path(__file__).resolve()), "--worker", tf.name, "--source", source]
     if background:
         cmd.extend(["--background", "1"])
+    if generation is not None:
+        cmd.extend(["--generation", str(generation)])
+    if cwd:
+        cmd.extend(["--cwd", cwd])
+    if workspaceId:
+        cmd.extend(["--workspace-id", workspaceId])
     if voice:
         cmd.extend(["--voice", voice])
     if rate:
@@ -504,11 +543,15 @@ def claim_response(data, prose):
             return None
         if state.get("mute_background", True) and is_background_run(data):
             return None
+        if state.get("focused_workspace_only", True) and not is_focused_workspace(data):
+            return None
         h = response_hash(prose, data.get("messageID") or data.get("message_id"))
         if h == state.get("last_hash"):
             return None
         state["last_hash"] = h
         save_state(state)
+        # Internal only: capture the ticket while Stop and acceptance are serialized.
+        state["_playback_generation"] = read_stop_generation()
         return state
 
 
@@ -558,12 +601,21 @@ def hook_mode():
         state = claim_response(data, prose)
         if state is None:
             return
+        generation = state.pop("_playback_generation", read_stop_generation())
         spawn_worker(
             prose,
             voice=state.get("voice") or DEFAULT_VOICE,
             rate=state.get("rate") or DEFAULT_RATE,
             source=str(data.get("source") or "hook"),
             background=background,
+            generation=generation,
+            cwd=str(data.get("cwd") or ""),
+            workspaceId=str(
+                data.get("workspaceId")
+                or data.get("worktreeId")
+                or os.environ.get("ORCA_WORKTREE_ID")
+                or ""
+            ),
         )
     finally:
         if is_agy:
@@ -583,6 +635,7 @@ def read_stop_generation():
 
 def stop_previous():
     """Cancel the current clip and every queued worker from older generations."""
+    killed = False
     with state_lock():
         generation = read_stop_generation() + 1
         try:
@@ -595,40 +648,44 @@ def stop_previous():
             pid = int(PIDFILE.read_text(encoding="utf-8").strip())
         except Exception:
             pid = 0
-    killed = False
-    if pid > 0:
+        if pid > 0:
+            try:
+                if os.name == "nt":
+                    subprocess.run(
+                        ["taskkill", "/F", "/PID", str(pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                else:
+                    os.kill(pid, signal.SIGKILL)
+                killed = True
+            except Exception:
+                pass
+        # A newer worker may publish only after this lock is released. Never
+        # erase its PID while cleaning up the process stopped above.
         try:
-            if os.name == "nt":
-                subprocess.run(
-                    ["taskkill", "/F", "/PID", str(pid)],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            else:
-                os.kill(pid, signal.SIGKILL)
-            killed = True
+            if PIDFILE.exists() and PIDFILE.read_text(encoding="utf-8").strip() == str(pid):
+                PIDFILE.unlink(missing_ok=True)
         except Exception:
             pass
-    try:
-        PIDFILE.unlink(missing_ok=True)
-    except Exception:
-        pass
     return killed
 
 
-def playback_allowed(source, background, state):
+def playback_allowed(source, background, state, data=None):
     if source == "test":
         return True
     if not state.get("enabled", True):
         return False
     if source == "opencode" and not state.get("opencode_integration", True):
         return False
+    if state.get("focused_workspace_only", True) and not is_focused_workspace(data or {}):
+        return False
     if background and state.get("mute_background", True):
         return False
     return True
 
 
-def worker_mode(textfile, voice=None, rate=None, source="hook", background=False):
+def worker_mode(textfile, voice=None, rate=None, source="hook", background=False, generation=None, cwd="", workspaceId=""):
     try:
         prose = pathlib.Path(textfile).read_text(encoding="utf-8")
     except Exception:
@@ -650,7 +707,9 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
     import threading
     import edge_tts
 
-    generation = read_stop_generation()
+    if generation is None:
+        generation = read_stop_generation()
+    focus_data = {"cwd": cwd, "workspaceId": workspaceId}
     with playback_lock():
         # State and generation are checked again after waiting so disabled or
         # cancelled replies never start playing from the queue.
@@ -658,7 +717,7 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
             if generation != read_stop_generation():
                 return
             state = load_state()
-            if not playback_allowed(source, background, state):
+            if not playback_allowed(source, background, state, focus_data):
                 return
             raw_voice = voice or state.get("voice") or DEFAULT_VOICE
             use_voice = VOICE_ALIASES.get(raw_voice, raw_voice)
@@ -724,7 +783,7 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
                     return
                 if playback_failed.is_set():
                     return
-                if not playback_allowed(source, background, load_state()):
+                if not playback_allowed(source, background, load_state(), focus_data):
                     try:
                         proc.kill()
                     except Exception:
@@ -791,6 +850,21 @@ def main():
             rate = None
             source = "hook"
             background = False
+            generation = None
+            cwd = ""
+            workspaceId = ""
+            if "--cwd" in args:
+                i = args.index("--cwd")
+                if i + 1 < len(args):
+                    cwd = args[i + 1]
+            if "--workspace-id" in args:
+                i = args.index("--workspace-id")
+                if i + 1 < len(args):
+                    workspaceId = args[i + 1]
+            if "--generation" in args:
+                i = args.index("--generation")
+                if i + 1 < len(args):
+                    generation = int(args[i + 1])
             if "--background" in args:
                 background = True
             if "--source" in args:
@@ -805,7 +879,7 @@ def main():
                 i = args.index("--rate")
                 if i + 1 < len(args):
                     rate = args[i + 1]
-            worker_mode(args[1], voice=voice, rate=rate, source=source, background=background)
+            worker_mode(args[1], voice=voice, rate=rate, source=source, background=background, generation=generation, cwd=cwd, workspaceId=workspaceId)
         else:
             hook_mode()
     except Exception:
