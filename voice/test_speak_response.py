@@ -642,6 +642,65 @@ class SpeakResponseTests(unittest.TestCase):
             self.assertIn("+5%", sr.ALLOWED_RATES)
             self.assertNotIn("-40%", sr.ALLOWED_RATES)
 
+    def test_speech_chunks_start_playing_before_all_chunks_are_synthesized(self):
+        chunks = sr.split_speech_chunks(
+            "First short sentence. " + "Long clause, " * 20 + "ending sentence. Third sentence here."
+        )
+        self.assertGreaterEqual(len(chunks), 3)
+        self.assertTrue(all(len(chunk) <= 180 for chunk in chunks))
+        self.assertTrue(chunks[0].startswith("First short sentence."))
+
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            events = []
+            started = threading.Event()
+            release = threading.Event()
+            errors = []
+            communicated = []
+
+            class Communicate:
+                def __init__(self, prose, _voice, rate=None):
+                    communicated.append(prose)
+
+                async def stream(self):
+                    if len(communicated) >= 2:
+                        while not release.is_set():
+                            await asyncio.sleep(0.01)
+                    yield {"type": "audio", "data": b"audio"}
+
+            path = root / "long.txt"
+            path.write_text(
+                "First short sentence. " + "Long clause, " * 20 + "ending sentence. Third sentence here.",
+                encoding="utf-8",
+            )
+
+            def run():
+                try:
+                    sr.worker_mode(str(path), source="opencode")
+                except Exception as exc:
+                    errors.append(exc)
+
+            with mock.patch.object(sr, "HERE", root), \
+                    mock.patch.object(sr, "STATE", root / ".voice-state"), \
+                    mock.patch.object(sr, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(sr, "PLAY_LOCK", root / ".voice-play.lock"), \
+                    mock.patch.object(sr, "STOP_GENERATION", root / ".voice-stop-generation"), \
+                    mock.patch.object(sr, "PIDFILE", root / ".voice-play.pid"), \
+                    mock.patch.object(sr, "find_ffplay", return_value="fake-ffplay"), \
+                    mock.patch.object(sr.subprocess, "Popen", side_effect=process_factory(events, on_start=lambda _pid: started.set())), \
+                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                sr.save_state(dict(sr.DEFAULT_STATE))
+                thread = threading.Thread(target=run, daemon=True)
+                thread.start()
+                self.assertTrue(started.wait(timeout=2))
+                self.assertLess(len(communicated), len(chunks))
+                release.set()
+                thread.join(timeout=5)
+
+            self.assertEqual(errors, [])
+            self.assertFalse(thread.is_alive())
+            self.assertGreaterEqual(len([event for event in events if event[0] == "start"]), len(chunks))
+
     def test_live_rate_change_restarts_same_audio_at_new_tempo(self):
         with tempfile.TemporaryDirectory() as dir:
             root = pathlib.Path(dir)

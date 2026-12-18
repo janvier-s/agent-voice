@@ -925,6 +925,43 @@ def clear_pidfile(pid):
         pass
 
 
+def split_speech_chunks(prose, max_len=180):
+    """Split prose into short speakable chunks so playback can start quickly."""
+    text = re.sub(r"\s+", " ", str(prose or "")).strip()
+    if not text:
+        return []
+    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
+    fragments = []
+    for sentence in sentences:
+        remaining = sentence
+        while len(remaining) > max_len:
+            window = remaining[:max_len]
+            cut = max(window.rfind(", "), window.rfind("; "), window.rfind(": "), window.rfind(" "))
+            if cut < int(max_len * 0.45):
+                cut = max_len
+            elif window[cut:cut + 2] in (", ", "; ", ": "):
+                cut += 1
+            part = remaining[:cut].strip()
+            if part:
+                fragments.append(part)
+            remaining = remaining[cut:].strip()
+        if remaining:
+            fragments.append(remaining)
+    chunks = []
+    current = ""
+    for fragment in fragments:
+        if not current:
+            current = fragment
+        elif len(current) + 1 + len(fragment) <= max_len:
+            current += " " + fragment
+        else:
+            chunks.append(current)
+            current = fragment
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def worker_mode(textfile, voice=None, rate=None, source="hook", background=False, generation=None, cwd="", workspaceId=""):
     try:
         prose = pathlib.Path(textfile).read_text(encoding="utf-8")
@@ -943,11 +980,18 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
         return
 
     import asyncio
+    import threading
     import edge_tts
+
+    chunks = split_speech_chunks(prose)
+    if not chunks:
+        return
 
     if generation is None:
         generation = read_stop_generation()
     focus_data = {"cwd": cwd, "workspaceId": workspaceId}
+    proc = None
+    chunk_dir = None
     with playback_lock():
         # State and generation are checked again after waiting so disabled or
         # cancelled replies never start playing from the queue.
@@ -959,45 +1003,80 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
                 return
             raw_voice = voice or state.get("voice") or DEFAULT_VOICE
             use_voice = VOICE_ALIASES.get(raw_voice, raw_voice)
-            synth_rate = state.get("rate") or rate or DEFAULT_RATE
-        synth_multiplier = rate_multiplier(synth_rate)
-        audio_path = None
-        proc = None
-        try:
-            temp = tempfile.NamedTemporaryFile(prefix="agent-voice-", suffix=".mp3", delete=False)
-            audio_path = pathlib.Path(temp.name)
-            temp.close()
+            fallback_rate = state.get("rate") or rate or DEFAULT_RATE
+        chunk_dir = pathlib.Path(tempfile.mkdtemp(prefix="agent-voice-"))
+        jobs = {}
 
-            async def synthesize():
-                with open(audio_path, "wb") as handle:
-                    async for chunk in edge_tts.Communicate(prose, use_voice, rate=synth_rate).stream():
-                        if generation != read_stop_generation():
-                            return False
-                        if not playback_allowed(source, background, load_state(), focus_data):
-                            return False
-                        if chunk["type"] == "audio":
-                            handle.write(chunk["data"])
-                return True
+        def start_job(index):
+            path = chunk_dir / f"chunk-{index}.mp3"
+            job = {"ready": threading.Event(), "ok": False, "rate": fallback_rate, "path": path}
 
-            try:
-                prepared = asyncio.run(synthesize())
-            except Exception as exc:
-                if generation == read_stop_generation():
-                    try:
-                        (HERE / ".voice-last-error.log").write_text(
-                            f"{type(exc).__name__}: {exc}\n", encoding="utf-8"
-                        )
-                    except Exception:
-                        pass
-                return
-            if not prepared:
-                return
-            if generation == read_stop_generation():
+            def synthesize_worker():
                 try:
-                    (HERE / ".voice-last-error.log").unlink(missing_ok=True)
-                except Exception:
-                    pass
+                    with state_lock():
+                        if generation != read_stop_generation():
+                            return
+                        current_state = load_state()
+                        if not playback_allowed(source, background, current_state, focus_data):
+                            return
+                        chunk_rate = current_state.get("rate") or fallback_rate
+                    job["rate"] = chunk_rate
 
+                    async def synthesize():
+                        with open(path, "wb") as handle:
+                            async for chunk in edge_tts.Communicate(chunks[index], use_voice, rate=chunk_rate).stream():
+                                if generation != read_stop_generation():
+                                    return False
+                                if not playback_allowed(source, background, load_state(), focus_data):
+                                    return False
+                                if chunk["type"] == "audio":
+                                    handle.write(chunk["data"])
+                        return True
+
+                    try:
+                        ok = asyncio.run(asyncio.wait_for(synthesize(), timeout=15))
+                    except Exception as exc:
+                        if generation == read_stop_generation():
+                            try:
+                                (HERE / ".voice-last-error.log").write_text(
+                                    f"{type(exc).__name__}: {exc}\n", encoding="utf-8"
+                                )
+                            except Exception:
+                                pass
+                        ok = False
+                    if ok:
+                        job["ok"] = True
+                        if generation == read_stop_generation():
+                            try:
+                                (HERE / ".voice-last-error.log").unlink(missing_ok=True)
+                            except Exception:
+                                pass
+                finally:
+                    job["ready"].set()
+
+            thread = threading.Thread(target=synthesize_worker, daemon=True)
+            thread.start()
+            jobs[index] = job
+            return job
+
+        def job_for(index):
+            return jobs.get(index) or start_job(index)
+
+        def wait_job(job):
+            while not job["ready"].wait(0.05):
+                if generation != read_stop_generation():
+                    return False
+                if not playback_allowed(source, background, load_state(), focus_data):
+                    return False
+            if generation != read_stop_generation():
+                return False
+            if not playback_allowed(source, background, load_state(), focus_data):
+                return False
+            return bool(job["ok"])
+
+        def play_chunk(job):
+            nonlocal proc
+            synth_multiplier = rate_multiplier(job["rate"])
             offset = 0.0
             while True:
                 # Start or restart ffplay from the current source offset. A
@@ -1005,11 +1084,11 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
                 # the same source position with the new filter.
                 with state_lock():
                     if generation != read_stop_generation():
-                        return
+                        return False
                     state = load_state()
                     if not playback_allowed(source, background, state, focus_data):
-                        return
-                    target_rate = state.get("rate") or synth_rate
+                        return False
+                    target_rate = state.get("rate") or job["rate"]
                     tempo = rate_multiplier(target_rate) / synth_multiplier
                     volume = state_volume(state)
                     command = [
@@ -1023,7 +1102,7 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
                     ]
                     if offset > 0.01:
                         command.extend(["-ss", f"{offset:.2f}"])
-                    command.extend(["-i", str(audio_path)])
+                    command.extend(["-i", str(job["path"])])
                     try:
                         proc = subprocess.Popen(
                             command,
@@ -1032,13 +1111,13 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
                             stderr=subprocess.DEVNULL,
                         )
                     except Exception:
-                        return
+                        return False
                     try:
                         PIDFILE.write_text(str(proc.pid), encoding="utf-8")
                     except Exception:
                         proc.kill()
                         proc.wait()
-                        return
+                        return False
                     current_tempo = tempo
                     current_volume = volume
                     started_at = time.monotonic()
@@ -1055,7 +1134,9 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
                             proc.wait()
                         except Exception:
                             pass
-                        return
+                        clear_pidfile(proc.pid)
+                        proc = None
+                        return False
                     state = load_state()
                     if not playback_allowed(source, background, state, focus_data):
                         try:
@@ -1066,8 +1147,10 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
                             proc.wait()
                         except Exception:
                             pass
-                        return
-                    target_rate = state.get("rate") or synth_rate
+                        clear_pidfile(proc.pid)
+                        proc = None
+                        return False
+                    target_rate = state.get("rate") or job["rate"]
                     next_tempo = rate_multiplier(target_rate) / synth_multiplier
                     next_volume = state_volume(state)
                     if abs(next_tempo - current_tempo) >= 0.005 or next_volume != current_volume:
@@ -1082,6 +1165,7 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
                         except Exception:
                             pass
                         clear_pidfile(proc.pid)
+                        proc = None
                         restart = True
                         break
                     if proc.poll() is not None:
@@ -1090,23 +1174,33 @@ def worker_mode(textfile, voice=None, rate=None, source="hook", background=False
                         except Exception:
                             pass
                         clear_pidfile(proc.pid)
+                        proc = None
                         finished = True
                         break
                     time.sleep(0.06)
                 if finished:
-                    break
-                if restart:
-                    proc = None
-                    continue
+                    return True
+                if not restart:
+                    return False
+
+        try:
+            for index in range(len(chunks)):
+                job = job_for(index)
+                if not wait_job(job):
+                    return
+                if index + 1 < len(chunks):
+                    job_for(index + 1)
+                if not play_chunk(job):
+                    return
         finally:
             if proc is not None:
                 try:
                     clear_pidfile(proc.pid)
                 except Exception:
                     pass
-            if audio_path is not None:
+            if chunk_dir is not None:
                 try:
-                    audio_path.unlink(missing_ok=True)
+                    shutil.rmtree(chunk_dir, ignore_errors=True)
                 except Exception:
                     pass
 

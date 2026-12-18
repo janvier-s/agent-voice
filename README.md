@@ -94,7 +94,7 @@ The sidebar panel saves changes immediately. The same options are available unde
 
 Available choices: **0.75×, 0.85×, 0.95× (Default), 1.05×, 1.15×, 1.25×, 1.32×, 1.5×, 1.64×, 1.75×, 2.0×, 2.53×**.
 
-Changing speed while a reply is already playing updates that same clip live: playback resumes from the current position at the new tempo (and volume changes apply the same way). New replies use the selected Edge TTS rate directly.
+Replies are split into short speech chunks: the first chunk starts playing as soon as it is synthesized while the rest prefetch in the background, so long messages do not wait for the whole reply to finish synthesizing. Changing speed while a reply is already playing updates that same clip live: playback resumes from the current position at the new tempo (and volume changes apply the same way). New chunks use the selected Edge TTS rate directly.
 
 Automatic replies wait for the current clip instead of interrupting it. Each accepted reply captures its playback generation atomically. **Stop speaking** advances that generation, kills the current player, and prevents older queued workers from starting—even if they had not begun executing yet.
 
