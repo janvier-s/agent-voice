@@ -1037,7 +1037,7 @@ def main():
             ok, message = speak_history_entry(args[1])
             print(message)
             sys.exit(0 if ok else 2)
-        if len(args) >= 3 and args[0] == "--speak-history" and args[1] in ("user", "assistant"):
+        if len(args) >= 2 and args[0] == "--speak-history" and args[1] in ("user", "assistant"):
             ok, message = speak_last_history(args[1])
             print(message)
             sys.exit(0 if ok else 2)

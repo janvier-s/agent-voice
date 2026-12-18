@@ -595,6 +595,17 @@ class SpeakResponseTests(unittest.TestCase):
             self.assertFalse(sr.playback_allowed("opencode", False, state, {"cwd": str(root / "other")}))
             self.assertTrue(sr.playback_allowed("opencode", False, state, {"cwd": str(project)}))
 
+    def test_speak_history_cli_route_reads_the_requested_role(self):
+        output = io.StringIO()
+        with mock.patch.object(sr.sys, "argv", ["speak_response.py", "--speak-history", "assistant"]), \
+                mock.patch.object(sr, "speak_last_history", return_value=(True, "Reading the last reply aloud.")) as speak, \
+                mock.patch.object(sr.sys, "stdout", new=output):
+            with self.assertRaises(SystemExit) as raised:
+                sr.main()
+        self.assertEqual(raised.exception.code, 0)
+        speak.assert_called_once_with("assistant")
+        self.assertEqual(output.getvalue().strip(), "Reading the last reply aloud.")
+
     def test_removed_saved_rate_falls_back_to_default(self):
         with tempfile.TemporaryDirectory() as dir, \
                 mock.patch.object(sr, "STATE", pathlib.Path(dir) / ".voice-state"):
