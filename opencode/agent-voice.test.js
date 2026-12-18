@@ -225,6 +225,31 @@ test("OpenCode 1 settle window cancels idle-error and latches failed sessions", 
   await plugin.dispose()
 })
 
+test("OpenCode 1 quick follow-ups flush rather than drop a pending reply", async () => {
+  const spoken = []
+  const plugin = await createOpenCode1Plugin(
+    { directory: "/work/project", client: {} },
+    { idleSettleMs: 20, speak: async (payload) => { spoken.push(payload); return true } }
+  )
+  await createdV1(plugin)
+  await assistantV1(plugin, "message-first")
+  await partV1(plugin, "message-first", "part-first", "First reply")
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  await emitV1(plugin, "message.updated", {
+    info: { id: "quick-follow-up", sessionID: "session-1", role: "user" },
+  })
+  assert.equal(spoken.length, 1)
+  assert.equal(spoken[0].last_assistant_message, "First reply")
+
+  await assistantV1(plugin, "message-second")
+  await partV1(plugin, "message-second", "part-second", "Second reply")
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(spoken.length, 2)
+  assert.equal(spoken[1].last_assistant_message, "Second reply")
+  await plugin.dispose()
+})
+
 test("voice hook sends JSON without a shell and drain waits for process close", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agent-voice-opencode-test-"))
   try {

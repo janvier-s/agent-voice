@@ -330,7 +330,10 @@ async function createOpenCode1Plugin(ctx, options = {}) {
         }
       }
       if (info.role === "user") {
+        const hadPendingReply = pendingIdle.has(sessionID)
         cancelIdle(sessionID)
+        // A follow-up must not discard a successful reply that is still in its settle window.
+        if (hadPendingReply) await speakLatest(sessionID, data)
         failedSessions.delete(sessionID)
         latestBySession.delete(sessionID)
         currentMessageBySession.delete(sessionID)
