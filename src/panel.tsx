@@ -32,6 +32,7 @@ type Config = {
   rate: string
   volume: number
   muteBackground: boolean
+  opencodeIntegration: boolean
 }
 
 const DEFAULTS: Config = {
@@ -39,7 +40,8 @@ const DEFAULTS: Config = {
   voice: 'en-US-AndrewMultilingualNeural',
   rate: '-10%',
   volume: 100,
-  muteBackground: true
+  muteBackground: true,
+  opencodeIntegration: true
 }
 
 type PanelState = Config & {
@@ -62,7 +64,8 @@ function readConfig(): Config {
     voice: s.voice,
     rate: s.rate,
     volume: s.volume,
-    muteBackground: s.muteBackground
+    muteBackground: s.muteBackground,
+    opencodeIntegration: s.opencodeIntegration
   }
 }
 
@@ -87,7 +90,8 @@ function applySettings(values: Record<string, unknown>): void {
     voice,
     rate: asString(values.rate, current.rate),
     volume: Math.max(0, Math.min(100, Math.round(asNumber(values.volume, current.volume)))),
-    muteBackground: asBoolean(values.muteBackground, current.muteBackground)
+    muteBackground: asBoolean(values.muteBackground, current.muteBackground),
+    opencodeIntegration: asBoolean(values.opencodeIntegration, current.opencodeIntegration)
   })
 }
 
@@ -175,12 +179,17 @@ export default function Panel() {
         Reads final assistant replies aloud with Microsoft Edge neural voices.
       </Text>
 
-      <Card title="Readback" description="Speak replies from Antigravity, Claude Code and Codex.">
+      <Card title="Readback" description="Speak replies from Antigravity, Claude Code, Codex and OpenCode.">
         <Stack gap="sm">
           <Switch
             label="Read replies aloud"
             checked={s.enabled}
             onChange={(checked) => void savePatch({ enabled: checked }, checked ? 'Voice readback enabled.' : 'Voice readback paused.')}
+          />
+          <Switch
+            label="OpenCode reply readback"
+            checked={s.opencodeIntegration}
+            onChange={(checked) => void savePatch({ opencodeIntegration: checked }, checked ? 'OpenCode integration enabled.' : 'OpenCode integration disabled.')}
           />
           <Switch
             label="Mute background runs"

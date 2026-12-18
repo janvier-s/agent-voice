@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -11,18 +12,22 @@ type VoiceState = {
   rate: string
   volume: number
   mute_background: boolean
+  opencode_integration: boolean
   last_hash: string
 }
 
 // Bundled voice scripts ship in <plugin root>/voice. Orca imports this worker from the
 // installed plugin folder, so the path resolves for any user and install location.
-export const BUNDLED_VOICE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'voice')
+const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
+const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
 const DEFAULT_STATE: VoiceState = {
   enabled: true,
   voice: 'en-US-AndrewMultilingualNeural',
   rate: '-10%',
   volume: 100,
   mute_background: true,
+  opencode_integration: true,
   last_hash: ''
 }
 
@@ -119,6 +124,49 @@ function pythonFor(voiceDir: string): string {
   return process.platform === 'win32' ? 'python' : 'python3'
 }
 
+export function openCodePluginsDir(env: Record<string, string | undefined> = process.env): string {
+  const configured = env.AGENT_VOICE_OPENCODE_CONFIG_DIR?.trim()
+  const configHome = configured || env.XDG_CONFIG_HOME?.trim() || join(homedir(), '.config')
+  return join(configHome, 'opencode', 'plugins')
+}
+
+function writeFileIfChanged(path: string, contents: string): void {
+  try {
+    if (readFileSync(path, 'utf8') === contents) return
+  } catch {
+    // Missing or unreadable files are replaced below.
+  }
+  mkdirSync(dirname(path), { recursive: true })
+  const tmp = `${path}.${process.pid}.tmp`
+  try {
+    writeFileSync(tmp, contents, 'utf8')
+    renameSync(tmp, path)
+  } catch {
+    writeFileSync(path, contents, 'utf8')
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // The temporary file may not have been created.
+    }
+  }
+}
+
+export async function syncOpenCodeIntegration(
+  voiceDir: string,
+  enabled = true,
+  pluginsDir = openCodePluginsDir()
+): Promise<{ installed: boolean; enabled: boolean; pluginPath: string; configPath: string }> {
+  const pluginPath = join(pluginsDir, 'agent-voice.js')
+  const configPath = join(pluginsDir, 'agent-voice.config.json')
+  // Disabling is stored in .voice-state; never touch global files on this path.
+  if (!enabled) {
+    return { installed: existsSync(pluginPath), enabled: false, pluginPath, configPath }
+  }
+  writeFileIfChanged(pluginPath, readFileSync(BUNDLED_OPENCODE_PLUGIN, 'utf8'))
+  writeFileIfChanged(configPath, `${JSON.stringify({ enabled, voiceDir }, null, 2)}\n`)
+  return { installed: existsSync(pluginPath), enabled, pluginPath, configPath }
+}
+
 async function refreshStatusBar(orca: OrcaWorkerApi, state: VoiceState): Promise<void> {
   const label = shortVoiceLabel(state.voice)
   await orca.host.call('statusBar.update', {
@@ -143,11 +191,20 @@ async function syncFromSettings(orca: OrcaWorkerApi): Promise<VoiceState> {
     volume: clampVolume(all.volume, disk.volume),
     mute_background:
       typeof all.muteBackground === 'boolean' ? all.muteBackground : disk.mute_background,
+    opencode_integration:
+      typeof all.opencodeIntegration === 'boolean' ? all.opencodeIntegration : disk.opencode_integration,
     last_hash: disk.last_hash
   }
   writeVoiceState(voiceDir, next)
   if (!next.enabled) stopPlayback(voiceDir)
   await refreshStatusBar(orca, next)
+  if (next.opencode_integration) {
+    try {
+      await syncOpenCodeIntegration(voiceDir, true)
+    } catch (err) {
+      orca.log(`OpenCode integration sync error: ${String(err)}`)
+    }
+  }
   return next
 }
 

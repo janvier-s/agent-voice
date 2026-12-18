@@ -7,7 +7,8 @@ export default defineCheck({
       voice: 'en-US-AndrewMultilingualNeural',
       rate: '-10%',
       volume: 100,
-      muteBackground: true
+      muteBackground: true,
+      opencodeIntegration: false
     }
   },
   french: {
@@ -16,7 +17,8 @@ export default defineCheck({
       voice: 'fr-FR-DeniseNeural',
       rate: '+0%',
       volume: 80,
-      muteBackground: false
+      muteBackground: false,
+      opencodeIntegration: false
     }
   },
   paused: {
@@ -25,7 +27,8 @@ export default defineCheck({
       voice: 'en-GB-RyanNeural',
       rate: '+25%',
       volume: 100,
-      muteBackground: true
+      muteBackground: true,
+      opencodeIntegration: false
     }
   }
 })

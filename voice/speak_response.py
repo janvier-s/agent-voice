@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Speak the last assistant response aloud via streaming edge-tts -> ffplay.
 
-Supports Stop hooks from Claude Code, Antigravity (AGY in Orca), and Codex.
+Supports Stop hooks from Claude Code, Antigravity (AGY in Orca), and Codex,
+plus direct reply payloads from the bundled OpenCode 1/2 plugin.
 
 Modes:
   (no args)        Stop-hook mode. Reads hook JSON from stdin, extracts and
@@ -26,9 +27,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
+from contextlib import contextmanager
 
 HERE = pathlib.Path(__file__).resolve().parent
 STATE = HERE / ".voice-state"
+STATE_LOCK = HERE / ".voice-state.lock"
 PIDFILE = HERE / ".voice-play.pid"
 
 DEFAULT_VOICE = "en-US-AndrewMultilingualNeural"
@@ -49,6 +53,7 @@ DEFAULT_STATE = {
     "rate": DEFAULT_RATE,
     "volume": 100,
     "mute_background": True,
+    "opencode_integration": True,
     "last_hash": "",
 }
 
@@ -214,6 +219,8 @@ def last_codex_text(transcript_path):
 
 def is_background_run(data):
     """Return True when this Stop event belongs to a background worker/automation."""
+    if data.get("background") is True:
+        return True
     for var in (
         "ORCA_AUTOMATION_ID",
         "ORCA_DISPATCH_ID",
@@ -285,6 +292,65 @@ def spawn_worker(prose, voice=None, rate=None):
             pass
 
 
+def response_hash(prose, message_id=""):
+    """Deduplicate repeated hook deliveries without suppressing later identical replies."""
+    identity = str(message_id or "")
+    return hashlib.sha1((identity + "\0" + prose).encode("utf-8")).hexdigest()
+
+
+@contextmanager
+def state_lock():
+    """Serialize reply deduplication across OpenCode processes on POSIX and Windows."""
+    with open(STATE_LOCK, "a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0, os.SEEK_END)
+            if lock.tell() == 0:
+                lock.write(b"\0")
+                lock.flush()
+            lock.seek(0)
+            for attempt in range(100):
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if attempt == 99:
+                        raise
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def claim_response(data, prose):
+    """Atomically claim a reply for playback, or return None when it must be skipped."""
+    with state_lock():
+        state = load_state()
+        if not state.get("enabled", True):
+            return None
+        if data.get("source") == "opencode" and not state.get("opencode_integration", True):
+            return None
+        if state.get("mute_background", True) and is_background_run(data):
+            return None
+        h = response_hash(prose, data.get("messageID") or data.get("message_id"))
+        if h == state.get("last_hash"):
+            return None
+        state["last_hash"] = h
+        save_state(state)
+        return state
+
+
 def hook_mode():
     raw_in = ""
     try:
@@ -302,12 +368,6 @@ def hook_mode():
     )
 
     try:
-        state = load_state()
-        if not state.get("enabled", True):
-            return
-        if state.get("mute_background", True) and is_background_run(data):
-            return
-
         raw_text = ""
         if is_agy:
             reason = str(data.get("terminationReason") or "")
@@ -331,12 +391,9 @@ def hook_mode():
         if len(prose) < 2:
             return
 
-        h = hashlib.sha1(prose.encode("utf-8")).hexdigest()
-        if h == state.get("last_hash"):
+        state = claim_response(data, prose)
+        if state is None:
             return
-        state["last_hash"] = h
-        save_state(state)
-
         spawn_worker(
             prose,
             voice=state.get("voice") or DEFAULT_VOICE,

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -13,6 +13,7 @@ test('toggles voice state, updates status bar, and syncs settings to .voice-stat
         voice: 'en-US-AndrewNeural',
         rate: '-10%',
         muteBackground: true,
+        opencodeIntegration: false,
         voiceDir: dir
       }
     })
@@ -43,4 +44,31 @@ test('defaults the voice folder to the scripts bundled with the plugin', () => {
   assert.equal(basename(main.BUNDLED_VOICE_DIR), 'voice')
   assert.ok(existsSync(join(main.BUNDLED_VOICE_DIR, 'speak_response.py')))
   assert.ok(existsSync(join(main.BUNDLED_VOICE_DIR, 'voice.py')))
+  assert.ok(existsSync(join(main.BUNDLED_VOICE_DIR, '..', 'opencode', 'agent-voice.js')))
+})
+
+test('installs and updates the OpenCode plugin without rewriting it when disabled', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-voice-opencode-install-'))
+  try {
+    const voiceDir = join(dir, 'voice')
+    const pluginsDir = join(dir, 'config', 'opencode', 'plugins')
+    const installed = await main.syncOpenCodeIntegration(voiceDir, true, pluginsDir)
+    assert.equal(installed.installed, true)
+    assert.equal(installed.enabled, true)
+    assert.ok(readFileSync(installed.pluginPath, 'utf8').includes('createOpenCode2Handler'))
+    assert.deepEqual(JSON.parse(readFileSync(installed.configPath, 'utf8')), {
+      enabled: true,
+      voiceDir
+    })
+
+    const before = readFileSync(installed.configPath, 'utf8')
+    const disabled = await main.syncOpenCodeIntegration(join(dir, 'other-voice'), false, pluginsDir)
+    assert.equal(disabled.installed, true)
+    assert.equal(disabled.enabled, false)
+    assert.equal(readFileSync(installed.configPath, 'utf8'), before)
+    assert.equal(main.openCodePluginsDir({ AGENT_VOICE_OPENCODE_CONFIG_DIR: join(dir, 'custom') }),
+      join(dir, 'custom', 'opencode', 'plugins'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

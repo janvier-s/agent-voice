@@ -7,13 +7,14 @@ An Orca plugin that reads your AI agents' final replies aloud with Microsoft Edg
 - **Sidebar panel** with a speaker icon: choose language and voice, adjust speed and volume, mute background runs, play a test line, or stop playback.
 - **60 neural voices across 21 languages**, including English (US, UK, Australia), French, Spanish, German, Italian, Portuguese, Dutch, Polish, Russian, Japanese, Chinese, Korean, Arabic, Hindi, Turkish and Swedish.
 - **Status bar toggle** and hotkeys (`Mod+Alt+V` toggles readback, `Mod+Alt+X` stops playback).
-- **Hooks for Claude Code, Codex and Antigravity**, with background-run muting.
+- **Automatic reply readback for OpenCode 1/2, Claude Code, Codex and Antigravity**, with background-run muting.
 
 ## Requirements
 
 - Orca 1.4.300 or later
 - Python 3 with `edge-tts`
 - `ffplay` from FFmpeg on `PATH`
+- OpenCode 1.18.29+ or OpenCode 2 for OpenCode readback (optional)
 
 ## Install
 
@@ -29,6 +30,29 @@ To install a local checkout instead:
 orca plugin install /path/to/agent-voice
 ```
 
+### OpenCode
+
+No Stop hook or `opencode.json(c)` edit is needed. When the Orca worker starts, and whenever its settings change, it installs or updates:
+
+- `agent-voice.js` — the hybrid OpenCode 1/2 event plugin.
+- `agent-voice.config.json` — the AgentVoice scripts folder used by the event plugin.
+
+These files live in OpenCode's global plugin directory:
+
+```text
+${XDG_CONFIG_HOME:-~/.config}/opencode/plugins/
+```
+
+OpenCode 2 watches this directory and reloads plugin changes automatically; `/reload` forces a reload. The plugin buffers streaming text and speaks only after the root turn succeeds, not after intermediate tool-call messages. Subagents and unknown-background sessions are passed through the existing **Mute background runs** setting. Identical replies in later turns are not suppressed, and cross-process delivery deduplication is atomic.
+
+The worker uses the same Python virtualenv and `.voice-state` as **Test voice**, so the sidebar's voice, speed, volume, enable, and background-mute controls apply to OpenCode too. Changing **Voice scripts folder** updates the OpenCode configuration automatically. Disable **OpenCode reply readback** to turn off only this integration.
+
+For a custom install, `AGENT_VOICE_OPENCODE_CONFIG_DIR` overrides the OpenCode config root used by the Orca worker. The OpenCode plugin also accepts `AGENT_VOICE_SCRIPT`, `AGENT_VOICE_VOICE_DIR`, and `AGENT_VOICE_PYTHON` environment overrides. It never invokes a shell, so paths and reply text are passed without shell interpolation on macOS, Linux, and Windows.
+
+If installation failed, check **Settings > Plugins > AgentVoice > OpenCode reply readback** is on, then run `orca plugin restart janvier-s.agent-voice` and inspect `orca plugin logs janvier-s.agent-voice`.
+
+### Claude Code, Codex, and Antigravity
+
 The plugin bundles its Python voice scripts. Point your agent Stop hook at `voice/speak_response.py`:
 
 ```json
@@ -41,6 +65,8 @@ The plugin bundles its Python voice scripts. Point your agent Stop hook at `voic
 }
 ```
 
+OpenCode does not use this Stop hook; it uses the bundled event plugin above.
+
 ## Controls
 
 - **Sidebar:** Open AgentVoice from the right-sidebar activity bar.
@@ -50,7 +76,17 @@ The plugin bundles its Python voice scripts. Point your agent Stop hook at `voic
 
 ## Settings
 
-The sidebar panel saves changes immediately. The same options are available under **Settings > Plugins > AgentVoice**.
+The sidebar panel saves changes immediately. The same options are available under **Settings > Plugins > AgentVoice**, including the separate **OpenCode reply readback** switch.
+
+## Development checks
+
+```sh
+orca plugin validate . --json
+orca plugin test . --json
+orca plugin check . --json
+node --test opencode/agent-voice.test.js
+python3 -m unittest discover -s voice -p 'test_*.py'
+```
 
 ## License
 

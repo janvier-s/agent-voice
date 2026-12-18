@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Control AgentVoice readback across Claude Code, Antigravity (Orca), and Codex.
+"""Control AgentVoice readback across OpenCode, Claude Code, Antigravity, and Codex.
 
 Usage:
   voice.py [on|off|toggle|stop|status|test]
@@ -67,7 +67,7 @@ def main():
     elif cmd == "test":
         ffp = sr.find_ffplay()
         if not ffp:
-            print("ERROR: ffplay.exe not found.")
+            print("ERROR: ffplay not found on PATH.")
             sys.exit(1)
         sr.spawn_worker(
             "Andrew voice online. Orca readback is ready.",

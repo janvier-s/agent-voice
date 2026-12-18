@@ -3,5 +3,8 @@ __pycache__/
 *.pyc
 .DS_Store
 voice/.voice-state
+voice/.voice-state.lock
+voice/.voice-state.tmp
 voice/.voice-play.pid
+voice/.voice-last-error.log
 voice/.venv/
