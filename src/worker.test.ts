@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -116,6 +116,22 @@ test('syncs the focused workspace ID and path through Orca workspace APIs', asyn
     assert.equal(focused.displayName, 'Scratch')
     assert.equal(worker.refusals.length, 0)
     await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('reads captured history entries and ignores malformed files', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-voice-history-'))
+  try {
+    assert.deepEqual(main.readHistory(dir), [])
+    const entry = { id: 'entry-1', role: 'user', text: 'A prompt', source: 'opencode' }
+    const reply = { id: 'entry-2', role: 'assistant', text: 'A reply', source: 'opencode' }
+    writeFileSync(main.historyPath(dir), JSON.stringify({
+      version: 1,
+      entries: [entry, reply, { id: 'bad', role: 'other', text: 'skip' }]
+    }), 'utf8')
+    assert.deepEqual(main.readHistory(dir), [entry, reply])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

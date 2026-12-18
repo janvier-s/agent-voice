@@ -4,10 +4,12 @@ An Orca plugin that reads your AI agents' final replies aloud with Microsoft Edg
 
 ## Features
 
-- **Sidebar panel** with a speaker icon: choose language and voice, adjust speed and volume, mute background runs, play a test line, or stop playback.
+- **Sidebar panel** with a speaker icon: choose language and voice, adjust speed and volume, mute background runs, play a test line, stop playback, and replay recent replies or prompts.
 - **60 neural voices across 21 languages**, including English (US, UK, Australia), French, Spanish, German, Italian, Portuguese, Dutch, Polish, Russian, Japanese, Chinese, Korean, Arabic, Hindi, Turkish and Swedish.
-- **Status bar toggle** and hotkeys (`Mod+Alt+V` toggles readback, `Mod+Alt+X` stops playback).
+- **Status bar toggle** and hotkeys (`Mod+Alt+V` toggles readback, `Mod+Alt+X` stops playback, `Mod+Alt+S` reads selected text, `Mod+Alt+R` reads the last reply, `Mod+Alt+U` reads the last prompt).
 - **Automatic reply readback for OpenCode 1/2, Claude Code, Codex and Antigravity**, with background-run muting and a queue that plays each accepted reply in full.
+- **Specific-response and user-post readback**: the panel lists recent replies and prompts; click **Read** on any entry or use the read-last commands.
+- **Selected-text readback**: copy a selection (on Linux the primary selection works directly too) and press `Mod+Alt+S` or click **Read selected text** in the panel.
 
 ## Requirements
 
@@ -69,10 +71,16 @@ OpenCode does not use this Stop hook; it uses the bundled event plugin above.
 
 ## Controls
 
-- **Sidebar:** Open AgentVoice from the right-sidebar activity bar.
+- **Sidebar:** Open AgentVoice from the right-sidebar activity bar. The **Read again** card lists recent replies and prompts with a **Read** button, plus **Read last reply**, **Read last prompt**, and **Read selected text**.
 - **Status bar:** Click `Voice: Andrew` / `Voice: OFF` to toggle readback, or `Stop TTS` to cancel current and queued playback.
-- **Shortcuts:** `Mod+Alt+V` toggles readback; `Mod+Alt+X` cancels current and queued playback.
+- **Shortcuts:** `Mod+Alt+V` toggles readback; `Mod+Alt+X` cancels current and queued playback; `Mod+Alt+S` reads the clipboard selection; `Mod+Alt+R` reads the last reply; `Mod+Alt+U` reads the last prompt.
 - **Command line:** `python3 voice/voice.py [on|off|toggle|stop|status|test|voice <name>|rate <delta>|volume <0-100>|mute-bg <on|off>]`.
+
+### Replaying specific messages and selected text
+
+Recent prompts and replies are saved locally in `.voice-history.json` when automatic readback captures them. The panel's **Read again** list and the **Read last** commands replay any entry through the current voice, speed and volume; manual replay works even while automatic readback is paused, muted, or focused on another workspace.
+
+Selected-text readback uses the platform clipboard tool: copy the selection first on macOS and Windows; on Linux it also tries the primary selection directly. If no clipboard tool or selected text is available, the command reports that nothing was found.
 
 ## Settings
 
@@ -84,16 +92,7 @@ The sidebar panel saves changes immediately. The same options are available unde
 
 ### Speech speed
 
-Existing speed choices are preserved. The custom geometric scale uses the ratio `1.64 / 1.32 = 1.242424…` and adds:
-
-| Multiplier | Edge TTS rate |
-| --- | --- |
-| 0.86× | −14% |
-| 1.06× | +6% |
-| 1.32× | +32% |
-| 1.64× | +64% |
-| 2.04× | +104% |
-| 2.53× | +153% |
+Available choices: **0.6×, 0.7×, 0.8×, 0.86×, 0.9× (Default), 0.95×, 1.0× (Normal), 1.06×, 1.1×, 1.35×, 2.04×**. The removed speeds are 0.75×, 0.85×, 1.15×, 1.25×, 1.32×, 1.5×, 1.64×, 1.75×, 2.0× and 2.53×.
 
 Automatic replies wait for the current clip instead of interrupting it. Each accepted reply captures its playback generation atomically. **Stop speaking** advances that generation, kills the current player, and prevents older queued workers from starting—even if they had not begun executing yet.
 

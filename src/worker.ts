@@ -213,6 +213,71 @@ export function focusedWorkspacePath(voiceDir: string): string {
   return join(voiceDir, '.voice-focused-workspace')
 }
 
+export function historyPath(voiceDir: string): string {
+  return join(voiceDir, '.voice-history.json')
+}
+
+export type HistoryEntry = {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  source?: string
+  sessionID?: string
+  timestamp?: number
+}
+
+export function readHistory(voiceDir: string): HistoryEntry[] {
+  try {
+    const raw = JSON.parse(readFileSync(historyPath(voiceDir), 'utf8')) as unknown
+    const list =
+      raw && typeof raw === 'object' && !Array.isArray(raw) && Array.isArray((raw as { entries?: unknown }).entries)
+        ? (raw as { entries: unknown[] }).entries
+        : Array.isArray(raw)
+          ? raw
+          : []
+    return list.filter(
+      (entry): entry is HistoryEntry =>
+        Boolean(entry) &&
+        typeof entry === 'object' &&
+        typeof (entry as HistoryEntry).id === 'string' &&
+        ((entry as HistoryEntry).role === 'user' || (entry as HistoryEntry).role === 'assistant') &&
+        typeof (entry as HistoryEntry).text === 'string' &&
+        (entry as HistoryEntry).text.trim().length > 0
+    )
+  } catch {
+    return []
+  }
+}
+
+function runSpeakScript(
+  voiceDir: string,
+  scriptArgs: string[],
+  timeoutMs = 8000
+): { ok: boolean; message: string } {
+  const script = join(voiceDir, 'speak_response.py')
+  if (!existsSync(script)) return { ok: false, message: `speak_response.py not found at ${script}` }
+  const result = spawnSync(pythonFor(voiceDir), [script, ...scriptArgs], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+    timeout: timeoutMs
+  })
+  if (result.error) return { ok: false, message: String(result.error) }
+  const message = (result.stdout || '').trim()
+  if (result.status === 0) return { ok: true, message: message || 'Reading aloud.' }
+  return { ok: false, message: message || 'Could not start readback.' }
+}
+
+async function speakFromVoiceDir(
+  orca: OrcaWorkerApi,
+  scriptArgs: string[],
+  fallback: string
+): Promise<{ ok: boolean; message: string }> {
+  const dir = await getVoiceDir(orca)
+  const result = runSpeakScript(dir, scriptArgs)
+  return result.message ? result : { ok: result.ok, message: fallback }
+}
+
 export async function refreshFocusedWorkspace(orca: OrcaWorkerApi, voiceDir: string): Promise<void> {
   const context = await orca.host.call('workspace.readContext', {})
   const workspaceId = context?.workspaceId
@@ -355,6 +420,30 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
   })
 
+  orca.panels.handle('voice.history', async () => {
+    const dir = await getVoiceDir(orca)
+    return { entries: readHistory(dir).slice(-12).reverse() }
+  })
+
+  orca.panels.handle('voice.speakEntry', async (input) => {
+    const id = input && typeof input.id === 'string' ? input.id.trim() : ''
+    if (!id) return { ok: false, message: 'No message selected.' }
+    return speakFromVoiceDir(orca, ['--speak-entry', id], 'Could not read that message.')
+  })
+
+  orca.panels.handle('voice.speakSelection', async () => {
+    return speakFromVoiceDir(orca, ['--speak-selection'], 'No selected text found on the clipboard.')
+  })
+
+  orca.panels.handle('voice.speakLast', async (input) => {
+    const role = input && input.role === 'user' ? 'user' : 'assistant'
+    return speakFromVoiceDir(
+      orca,
+      ['--speak-history', role],
+      role === 'user' ? 'No recent prompt to read.' : 'No recent reply to read.'
+    )
+  })
+
   orca.commands.register('agent-voice.toggle', async () => {
     const dir = await getVoiceDir(orca)
     const next = toggleVoiceState(dir, 'enabled')
@@ -380,5 +469,17 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.commands.register('agent-voice.test', async () => {
     const dir = await getVoiceDir(orca)
     return startTestVoice(dir).message
+  })
+
+  orca.commands.register('agent-voice.speak-selection', async () => {
+    return (await speakFromVoiceDir(orca, ['--speak-selection'], 'No selected text found on the clipboard.')).message
+  })
+
+  orca.commands.register('agent-voice.read-last-reply', async () => {
+    return (await speakFromVoiceDir(orca, ['--speak-history', 'assistant'], 'No recent reply to read.')).message
+  })
+
+  orca.commands.register('agent-voice.read-last-user', async () => {
+    return (await speakFromVoiceDir(orca, ['--speak-history', 'user'], 'No recent prompt to read.')).message
   })
 }

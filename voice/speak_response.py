@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -38,7 +39,9 @@ STATE_LOCK = HERE / ".voice-state.lock"
 PLAY_LOCK = HERE / ".voice-play.lock"
 STOP_GENERATION = HERE / ".voice-stop-generation"
 FOCUSED_WORKSPACE = HERE / ".voice-focused-workspace"
+HISTORY = HERE / ".voice-history.json"
 PIDFILE = HERE / ".voice-play.pid"
+MAX_HISTORY_ENTRIES = 60
 
 DEFAULT_VOICE = "en-US-AndrewMultilingualNeural"
 DEFAULT_RATE = "+15%"
@@ -117,10 +120,15 @@ _FENCE = re.compile(r"```.*?```", re.DOTALL)
 _TILDE = re.compile(r"~~~.*?~~~", re.DOTALL)
 
 
-def to_prose(md):
+def to_prose(md, keep_code=False):
     """Strip markdown down to speakable prose: drop code, paths, URLs, markup."""
-    t = _FENCE.sub(" ", md)
-    t = _TILDE.sub(" ", t)
+    if keep_code:
+        t = re.sub(r"```[^\n]*\n?", " ", md)
+        t = t.replace("```", " ")
+        t = re.sub(r"~~~[^\n]*\n?", " ", t).replace("~~~", " ")
+    else:
+        t = _FENCE.sub(" ", md)
+        t = _TILDE.sub(" ", t)
     t = re.sub(r"`([^`]*)`", r"\1", t)
     t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)
     t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t)
@@ -514,6 +522,157 @@ def toggle_state(key):
     return mutate_state(lambda state: state.__setitem__(key, not state.get(key, True)))
 
 
+def load_history():
+    try:
+        raw = json.loads(HISTORY.read_text(encoding="utf-8"))
+        entries = raw.get("entries") if isinstance(raw, dict) else raw
+        if not isinstance(entries, list):
+            return []
+        return [
+            entry
+            for entry in entries
+            if isinstance(entry, dict)
+            and entry.get("id")
+            and entry.get("role") in ("user", "assistant")
+            and isinstance(entry.get("text"), str)
+            and entry["text"].strip()
+        ]
+    except Exception:
+        return []
+
+
+def save_history(entries):
+    try:
+        tmp = HISTORY.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"version": 1, "entries": entries}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, HISTORY)
+    except Exception:
+        pass
+
+
+def record_history(user_text="", assistant_text="", source="", session_id=""):
+    """Remember recent prompts and replies so the user can replay any of them."""
+    user_text = str(user_text or "").strip()
+    assistant_text = str(assistant_text or "").strip()
+    if not user_text and not assistant_text:
+        return
+    with state_lock():
+        entries = load_history()
+        if (
+            user_text
+            and assistant_text
+            and len(entries) >= 2
+            and entries[-2].get("role") == "user"
+            and entries[-2].get("text") == user_text
+            and entries[-1].get("role") == "assistant"
+            and entries[-1].get("text") == assistant_text
+        ):
+            return
+        now = int(time.time() * 1000)
+
+        def add(role, text):
+            if not text:
+                return
+            if entries and entries[-1].get("role") == role and entries[-1].get("text") == text:
+                return
+            entries.append({
+                "id": uuid.uuid4().hex[:12],
+                "role": role,
+                "text": text,
+                "source": str(source or ""),
+                "sessionID": str(session_id or ""),
+                "timestamp": now,
+            })
+
+        add("user", user_text)
+        add("assistant", assistant_text)
+        save_history(entries[-MAX_HISTORY_ENTRIES:])
+
+
+def _capture_command(command, timeout=3):
+    try:
+        return subprocess.check_output(
+            command,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+        ).decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def read_clipboard_text():
+    """Read selected/clipboard text with the platform's native clipboard tool."""
+    if sys.platform == "darwin":
+        return _capture_command(["pbpaste"])
+    if os.name == "nt":
+        for shell in ("powershell", "pwsh"):
+            text = _capture_command([shell, "-NoProfile", "-Command", "Get-Clipboard -Raw"])
+            if text.strip():
+                return text
+        return ""
+    # Linux/BSD: prefer the X11/Wayland primary selection, then the clipboard.
+    candidates = (
+        ["wl-paste", "--primary", "--no-newline"],
+        ["xclip", "-selection", "primary", "-o"],
+        ["xsel", "--primary", "--output"],
+        ["wl-paste", "--no-newline"],
+        ["xclip", "-selection", "clipboard", "-o"],
+        ["xsel", "--clipboard", "--output"],
+    )
+    for command in candidates:
+        text = _capture_command(command)
+        if text.strip():
+            return text
+    return ""
+
+
+def speak_manual(prose, source="manual"):
+    """Queue an explicitly requested clip, bypassing automatic mute/focus rules."""
+    text = to_prose(str(prose or ""), keep_code=source == "selection")
+    if len(text.strip()) < 1:
+        return False
+    with state_lock():
+        state = load_state()
+        generation = read_stop_generation()
+    spawn_worker(
+        text,
+        voice=state.get("voice") or DEFAULT_VOICE,
+        rate=state.get("rate") or DEFAULT_RATE,
+        source=source,
+        background=False,
+        generation=generation,
+    )
+    return True
+
+
+def speak_history_entry(entry_id):
+    entry = next((item for item in reversed(load_history()) if item.get("id") == entry_id), None)
+    if entry is None:
+        return False, "Message not found in readback history."
+    if not speak_manual(entry.get("text", ""), source="manual"):
+        return False, "That message has no speakable text."
+    return True, "Reading the selected message aloud."
+
+
+def speak_last_history(role):
+    entry = next((item for item in reversed(load_history()) if item.get("role") == role), None)
+    if entry is None:
+        return False, f"No recent {'prompt' if role == 'user' else 'reply'} to read."
+    if not speak_manual(entry.get("text", ""), source="manual"):
+        return False, "That message has no speakable text."
+    return True, f"Reading the last {'prompt' if role == 'user' else 'reply'} aloud."
+
+
+def speak_selection():
+    text = read_clipboard_text()
+    if not text.strip():
+        return False, "No selected text found on the clipboard."
+    if not speak_manual(text, source="selection"):
+        return False, "The selected text is empty after cleanup."
+    return True, "Reading the selected text aloud."
+
+
 def write_state_mode():
     """Apply an Orca worker settings patch without overwriting a newer reply hash."""
     data = json.loads(sys.stdin.read())
@@ -597,6 +756,18 @@ def hook_mode():
         if len(prose) < 2:
             return
 
+        user_text = str(data.get("lastUserInput") or data.get("last_user_input") or "").strip()
+        if not user_text and not is_agy:
+            tp = data.get("transcript_path") or data.get("agent_transcript_path")
+            if tp and os.path.exists(tp):
+                user_text = last_user_text(tp)
+        record_history(
+            user_text=user_text,
+            assistant_text=stripped,
+            source=str(data.get("source") or ""),
+            session_id=str(data.get("sessionID") or data.get("session_id") or data.get("conversationId") or ""),
+        )
+
         background = is_background_run(data)
         state = claim_response(data, prose)
         if state is None:
@@ -672,7 +843,7 @@ def stop_previous():
 
 
 def playback_allowed(source, background, state, data=None):
-    if source == "test":
+    if source in ("test", "manual", "selection"):
         return True
     if not state.get("enabled", True):
         return False
@@ -843,6 +1014,18 @@ def main():
             except Exception:
                 sys.exit(1)
             sys.exit(0)
+        if args and args[0] == "--speak-selection":
+            ok, message = speak_selection()
+            print(message)
+            sys.exit(0 if ok else 2)
+        if len(args) >= 2 and args[0] == "--speak-entry":
+            ok, message = speak_history_entry(args[1])
+            print(message)
+            sys.exit(0 if ok else 2)
+        if len(args) >= 3 and args[0] == "--speak-history" and args[1] in ("user", "assistant"):
+            ok, message = speak_last_history(args[1])
+            print(message)
+            sys.exit(0 if ok else 2)
         if "--stop" in args:
             stop_previous()
         elif len(args) >= 2 and args[0] == "--worker":

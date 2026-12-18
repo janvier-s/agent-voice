@@ -67,6 +67,13 @@ class SpeakResponseTests(unittest.TestCase):
         patcher = mock.patch.dict(sr.DEFAULT_STATE, {"focused_workspace_only": False})
         patcher.start()
         self.addCleanup(patcher.stop)
+        history_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(history_dir.cleanup)
+        history_patcher = mock.patch.object(
+            sr, "HISTORY", pathlib.Path(history_dir.name) / ".voice-history.json"
+        )
+        history_patcher.start()
+        self.addCleanup(history_patcher.stop)
 
     def test_opencode_background_flag_is_honored(self):
         self.assertTrue(sr.is_background_run({"background": True}))
@@ -591,6 +598,97 @@ class SpeakResponseTests(unittest.TestCase):
     def test_markdown_is_reduced_to_speakable_prose(self):
         prose = sr.to_prose("# Result\n\nRead [the docs](https://example.com).\n```py\nhidden()\n```")
         self.assertEqual(prose, "Result\nRead the docs.")
+        kept = sr.to_prose("```py\nprint('hi')\n```", keep_code=True)
+        self.assertIn("print('hi')", kept)
+
+    def test_history_records_deduplicates_and_replays_entries(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(sr, "HERE", pathlib.Path(dir)), \
+                mock.patch.object(sr, "HISTORY", pathlib.Path(dir) / ".voice-history.json"), \
+                mock.patch.object(sr, "STATE", pathlib.Path(dir) / ".voice-state"), \
+                mock.patch.object(sr, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"):
+            sr.record_history("First prompt", "First reply", source="opencode", session_id="s1")
+            sr.record_history("First prompt", "First reply", source="opencode", session_id="s1")
+            sr.record_history("Second prompt", "Second reply", source="claude", session_id="s2")
+            entries = sr.load_history()
+            self.assertEqual([entry["role"] for entry in entries], ["user", "assistant", "user", "assistant"])
+            self.assertEqual(entries[0]["text"], "First prompt")
+            self.assertEqual(entries[-1]["text"], "Second reply")
+
+            with mock.patch.object(sr, "spawn_worker") as spawn:
+                ok, message = sr.speak_history_entry(entries[0]["id"])
+                self.assertTrue(ok)
+                self.assertIn("selected message", message)
+                spawn.assert_called_once()
+                args, kwargs = spawn.call_args
+                self.assertEqual(args[0], "First prompt")
+                self.assertEqual(kwargs["source"], "manual")
+
+            with mock.patch.object(sr, "spawn_worker") as spawn:
+                ok, _ = sr.speak_last_history("user")
+                self.assertTrue(ok)
+                self.assertEqual(spawn.call_args.args[0], "Second prompt")
+
+            ok, message = sr.speak_history_entry("missing")
+            self.assertFalse(ok)
+            self.assertIn("not found", message)
+
+    def test_selection_reads_platform_clipboard_and_manual_bypasses_muting(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(sr, "HERE", pathlib.Path(dir)), \
+                mock.patch.object(sr, "STATE", pathlib.Path(dir) / ".voice-state"), \
+                mock.patch.object(sr, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"), \
+                mock.patch.dict(sr.DEFAULT_STATE, {"enabled": False, "mute_background": True, "focused_workspace_only": True}):
+            sr.save_state(dict(sr.DEFAULT_STATE, enabled=False))
+            with mock.patch.object(sr.sys, "platform", "darwin"), \
+                    mock.patch.object(sr, "_capture_command", return_value="Selected words\n") as capture:
+                self.assertEqual(sr.read_clipboard_text(), "Selected words\n")
+                capture.assert_called_with(["pbpaste"])
+            with mock.patch.object(sr.sys, "platform", "linux"), \
+                    mock.patch.object(sr, "_capture_command", side_effect=["", "primary words"]) as capture:
+                self.assertEqual(sr.read_clipboard_text(), "primary words")
+                self.assertEqual(capture.call_args_list[0].args[0], ["wl-paste", "--primary", "--no-newline"])
+                self.assertEqual(capture.call_args_list[1].args[0], ["xclip", "-selection", "primary", "-o"])
+            with mock.patch.object(sr, "read_clipboard_text", return_value="Selected words"), \
+                    mock.patch.object(sr, "spawn_worker") as spawn:
+                ok, message = sr.speak_selection()
+                self.assertTrue(ok)
+                self.assertIn("selected text", message)
+                self.assertEqual(spawn.call_args.args[0], "Selected words")
+                self.assertEqual(spawn.call_args.kwargs["source"], "selection")
+            with mock.patch.object(sr, "read_clipboard_text", return_value="  "):
+                ok, message = sr.speak_selection()
+                self.assertFalse(ok)
+                self.assertIn("No selected text", message)
+            state = sr.load_state()
+            self.assertTrue(sr.playback_allowed("selection", False, state, {}))
+            self.assertTrue(sr.playback_allowed("manual", False, state, {}))
+            self.assertFalse(sr.playback_allowed("opencode", False, state, {"cwd": "/outside"}))
+
+    def test_hook_records_history_even_when_readback_is_muted(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            payload = json.dumps({
+                "hook_event_name": "Stop",
+                "source": "claude",
+                "sessionID": "session-1",
+                "last_assistant_message": "Reply captured for replay.",
+                "lastUserInput": "Prompt captured too.",
+                "background": True,
+            })
+            with mock.patch.object(sr, "HERE", root), \
+                    mock.patch.object(sr, "HISTORY", root / ".voice-history.json"), \
+                    mock.patch.object(sr, "STATE", root / ".voice-state"), \
+                    mock.patch.object(sr, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(sr, "spawn_worker") as spawn, \
+                    mock.patch.object(sr.sys, "stdin", new=io.StringIO(payload)):
+                sr.save_state(dict(sr.DEFAULT_STATE, last_hash="unchanged"))
+                sr.hook_mode()
+                entries = sr.load_history()
+            spawn.assert_not_called()
+            self.assertEqual([entry["role"] for entry in entries], ["user", "assistant"])
+            self.assertEqual(entries[0]["text"], "Prompt captured too.")
+            self.assertEqual(entries[1]["text"], "Reply captured for replay.")
 
 
 if __name__ == "__main__":

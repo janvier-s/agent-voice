@@ -2,10 +2,10 @@
   "manifestVersion": 2,
   "id": "agent-voice",
   "name": "AgentVoice",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "icon": "images/icon.png",
   "license": "MIT",
-  "description": "Reads AI agent replies aloud in Orca with Microsoft Edge neural voices, including automatic OpenCode 1/2 readback. Sidebar panel for language, voice, speed and volume, plus status bar toggle and hotkeys.",
+  "description": "Reads AI agent replies aloud in Orca with Microsoft Edge neural voices, including automatic OpenCode 1/2 readback, replay of recent replies and prompts, and clipboard selection readback. Sidebar panel for language, voice, speed and volume, plus status bar toggle and hotkeys.",
   "author": {
     "name": "Janvier"
   },
@@ -44,6 +44,21 @@
         "id": "agent-voice.test",
         "title": "AgentVoice: Test Current Voice",
         "when": "global"
+      },
+      {
+        "id": "agent-voice.speak-selection",
+        "title": "AgentVoice: Read Selected Text",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.read-last-reply",
+        "title": "AgentVoice: Read Last Reply",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.read-last-user",
+        "title": "AgentVoice: Read Last Prompt",
+        "when": "global"
       }
     ],
     "keybindings": [
@@ -55,6 +70,21 @@
       {
         "command": "agent-voice.stop",
         "key": "Mod+Alt+X",
+        "when": "global"
+      },
+      {
+        "command": "agent-voice.speak-selection",
+        "key": "Mod+Alt+S",
+        "when": "global"
+      },
+      {
+        "command": "agent-voice.read-last-reply",
+        "key": "Mod+Alt+R",
+        "when": "global"
+      },
+      {
+        "command": "agent-voice.read-last-user",
+        "key": "Mod+Alt+U",
         "when": "global"
       }
     ],
@@ -240,48 +270,28 @@
         "enum": [
           "-40%",
           "-30%",
-          "-25%",
           "-20%",
-          "-15%",
           "-14%",
           "-10%",
           "-5%",
           "+0%",
           "+6%",
           "+10%",
-          "+15%",
-          "+25%",
-          "+32%",
           "+35%",
-          "+50%",
-          "+64%",
-          "+75%",
-          "+100%",
-          "+104%",
-          "+153%"
+          "+104%"
         ],
         "enumLabels": [
           "0.6x",
           "0.7x",
-          "0.75x",
           "0.8x",
-          "0.85x",
           "0.86x",
           "0.9x (Default)",
           "0.95x",
           "1.0x (Normal)",
           "1.06x",
           "1.1x",
-          "1.15x",
-          "1.25x",
-          "1.32x",
           "1.35x",
-          "1.5x",
-          "1.64x",
-          "1.75x",
-          "2.0x",
-          "2.04x",
-          "2.53x"
+          "2.04x"
         ]
       },
       {

@@ -27,7 +27,7 @@ export default defineCheck({
     settings: {
       enabled: false,
       voice: 'en-GB-RyanNeural',
-      rate: '+25%',
+      rate: '+35%',
       volume: 100,
       muteBackground: true,
       opencodeIntegration: false,

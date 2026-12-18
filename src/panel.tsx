@@ -59,6 +59,18 @@ const panelState = atom<PanelState>({
   error: null
 })
 
+type HistoryEntry = {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  source?: string
+  timestamp?: number
+}
+
+type HistoryState = { entries: HistoryEntry[]; loading: boolean }
+
+const historyState = atom<HistoryState>({ entries: [], loading: false })
+
 function readConfig(): Config {
   const s = read(panelState)
   return {
@@ -106,6 +118,59 @@ async function reloadFromSettings(): Promise<void> {
   } catch (err) {
     set(panelState, { ...read(panelState), error: `Could not load settings: ${String(err)}` })
   }
+}
+
+function previewText(text: string): string {
+  const compact = text.replace(/\s+/g, ' ').trim()
+  return compact.length > 180 ? `${compact.slice(0, 177)}…` : compact
+}
+
+async function loadHistory(): Promise<void> {
+  set(historyState, { ...read(historyState), loading: true })
+  try {
+    const answer = (await plugin.request('voice.history')) as { entries?: HistoryEntry[] }
+    set(historyState, { entries: Array.isArray(answer?.entries) ? answer.entries : [], loading: false })
+  } catch {
+    set(historyState, { entries: [], loading: false })
+  }
+}
+
+async function speakRequest(
+  name: 'voice.speakEntry' | 'voice.speakSelection' | 'voice.speakLast',
+  input: unknown | undefined,
+  fallback: string
+): Promise<void> {
+  try {
+    const answer = (input === undefined
+      ? await plugin.request(name as 'voice.speakSelection')
+      : await plugin.request(name as 'voice.speakEntry', input as { id: string })) as {
+      ok?: boolean
+      message?: string
+    }
+    set(panelState, {
+      ...read(panelState),
+      notice: answer?.message || fallback,
+      error: answer?.ok === false ? (answer.message || fallback) : null
+    })
+  } catch (err) {
+    set(panelState, { ...read(panelState), notice: null, error: `Readback failed: ${String(err)}` })
+  }
+}
+
+function speakEntry(id: string): Promise<void> {
+  return speakRequest('voice.speakEntry', { id }, 'Reading the selected message aloud.')
+}
+
+function speakSelection(): Promise<void> {
+  return speakRequest('voice.speakSelection', undefined, 'Reading the selected text aloud.')
+}
+
+function speakLast(role: 'user' | 'assistant'): Promise<void> {
+  return speakRequest(
+    'voice.speakLast',
+    { role },
+    role === 'user' ? 'Reading the last prompt aloud.' : 'Reading the last reply aloud.'
+  )
 }
 
 async function savePatch(patch: Partial<Config>, notice?: string): Promise<void> {
@@ -157,10 +222,12 @@ async function stopVoice(): Promise<void> {
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(settings.onDidChange(() => void reloadFromSettings()))
   void reloadFromSettings()
+  void loadHistory()
 }
 
 export default function Panel() {
   const s = read(panelState)
+  const history = read(historyState)
   const lang = voiceLang(s.voice)
   const languageOptions = LANGUAGES.map((l) => ({ value: l.code, label: l.label }))
   const voiceItems = voicesForLanguage(lang)
@@ -255,6 +322,49 @@ export default function Panel() {
             showValue
             onChange={(volume) => void savePatch({ volume })}
           />
+        </Stack>
+      </Card>
+
+      <Card title="Read again" description="Read a recent reply or prompt, or the text on your clipboard.">
+        <Stack gap="sm">
+          {history.entries.length === 0 ? (
+            <Text muted size="xs">
+              {history.loading ? 'Loading recent messages…' : 'Recent replies and prompts will appear here after they are captured.'}
+            </Text>
+          ) : (
+            history.entries.map((entry) => (
+              <Stack key={entry.id} gap="xs">
+                <Row justify="between" align="center">
+                  <Badge tone={entry.role === 'user' ? 'accent' : 'success'}>
+                    {entry.role === 'user' ? 'You' : 'Agent'}
+                  </Badge>
+                  <Button variant="outline" size="sm" onPress={() => void speakEntry(entry.id)}>
+                    Read
+                  </Button>
+                </Row>
+                <Text muted size="xs">
+                  {previewText(entry.text)}
+                </Text>
+              </Stack>
+            ))
+          )}
+          <Row gap="xs" wrap>
+            <Button variant="outline" size="sm" onPress={() => void speakLast('assistant')}>
+              Read last reply
+            </Button>
+            <Button variant="outline" size="sm" onPress={() => void speakLast('user')}>
+              Read last prompt
+            </Button>
+            <Button variant="outline" size="sm" onPress={() => void speakSelection()}>
+              Read selected text
+            </Button>
+            <Button variant="outline" size="sm" onPress={() => void loadHistory()}>
+              Refresh
+            </Button>
+          </Row>
+          <Text muted size="xs">
+            Selected text reads your clipboard: copy a selection first (Linux also reads the primary selection directly).
+          </Text>
         </Stack>
       </Card>
 

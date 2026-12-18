@@ -10,5 +10,7 @@ voice/.voice-play.lock
 voice/.voice-stop-generation
 voice/.voice-stop-generation.tmp
 voice/.voice-focused-workspace
+voice/.voice-history.json
+voice/.voice-history.tmp
 voice/.voice-last-error.log
 voice/.venv/
