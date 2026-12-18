@@ -59,6 +59,40 @@ class SpeakResponseTests(unittest.TestCase):
                 self.assertTrue(all(not thread.is_alive() for thread in threads))
                 self.assertEqual(sum(result is not None for result in results), 1)
 
+    def test_concurrent_toggles_do_not_lose_an_update(self):
+        with tempfile.TemporaryDirectory() as dir:
+            state_path = pathlib.Path(dir) / ".voice-state"
+            lock_path = pathlib.Path(dir) / ".voice-state.lock"
+            with mock.patch.object(sr, "STATE", state_path), \
+                    mock.patch.object(sr, "STATE_LOCK", lock_path):
+                sr.save_state(dict(sr.DEFAULT_STATE, enabled=True))
+                original_load = sr.load_state
+
+                def slow_load():
+                    time.sleep(0.05)
+                    return original_load()
+
+                barrier = threading.Barrier(3)
+                errors = []
+
+                def toggle():
+                    try:
+                        barrier.wait(timeout=5)
+                        sr.toggle_state("enabled")
+                    except Exception as exc:
+                        errors.append(exc)
+
+                with mock.patch.object(sr, "load_state", side_effect=slow_load):
+                    threads = [threading.Thread(target=toggle, daemon=True) for _ in range(2)]
+                    for thread in threads:
+                        thread.start()
+                    barrier.wait(timeout=5)
+                    for thread in threads:
+                        thread.join(timeout=5)
+                self.assertEqual(errors, [])
+                self.assertTrue(all(not thread.is_alive() for thread in threads))
+                self.assertTrue(sr.load_state()["enabled"])
+
     def test_opencode_disable_flag_prevents_playback(self):
         payload = json.dumps({
             "source": "opencode",

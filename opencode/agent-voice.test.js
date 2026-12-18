@@ -144,7 +144,7 @@ test("OpenCode 1 joins text parts and reads the user prompt from parts", async (
   const spoken = []
   const plugin = await createOpenCode1Plugin(
     { directory: "/work/project", client: {} },
-    { speak: async (payload) => { spoken.push(payload); return true } }
+    { idleSettleMs: 0, speak: async (payload) => { spoken.push(payload); return true } }
   )
   await createdV1(plugin)
   await emitV1(plugin, "message.updated", {
@@ -169,7 +169,7 @@ test("OpenCode 1 drops failed partial replies and allows a later successful repl
   const spoken = []
   const plugin = await createOpenCode1Plugin(
     { directory: "/work/project", client: {} },
-    { speak: async (payload) => { spoken.push(payload); return true } }
+    { idleSettleMs: 0, speak: async (payload) => { spoken.push(payload); return true } }
   )
   await createdV1(plugin)
   await assistantV1(plugin, "message-error")
@@ -182,11 +182,46 @@ test("OpenCode 1 drops failed partial replies and allows a later successful repl
   await emitV1(plugin, "session.idle", { sessionID: "session-1" })
   assert.equal(spoken.length, 0)
 
+  await emitV1(plugin, "message.updated", {
+    info: { id: "recovery-user-turn", sessionID: "session-1", role: "user" },
+  })
   await assistantV1(plugin, "message-recovered")
   await partV1(plugin, "message-recovered", "part-recovered", "Recovered reply")
   await emitV1(plugin, "session.idle", { sessionID: "session-1" })
   assert.equal(spoken.length, 1)
   assert.equal(spoken[0].last_assistant_message, "Recovered reply")
+  await plugin.dispose()
+})
+
+test("OpenCode 1 settle window cancels idle-error and latches failed sessions", async () => {
+  const spoken = []
+  const plugin = await createOpenCode1Plugin(
+    { directory: "/work/project", client: {} },
+    { idleSettleMs: 20, speak: async (payload) => { spoken.push(payload); return true } }
+  )
+  await createdV1(plugin)
+  await assistantV1(plugin, "message-idle-error")
+  await partV1(plugin, "message-idle-error", "part-idle-error", "Partial")
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  await emitV1(plugin, "session.error", { sessionID: "session-1" })
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(spoken.length, 0)
+
+  await assistantV1(plugin, "message-after-error")
+  await partV1(plugin, "message-after-error", "part-after-error", "Must not rebuild")
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(spoken.length, 0)
+
+  await emitV1(plugin, "message.updated", {
+    info: { id: "new-user-turn", sessionID: "session-1", role: "user" },
+  })
+  await assistantV1(plugin, "message-new-turn")
+  await partV1(plugin, "message-new-turn", "part-new-turn", "New turn reply")
+  await emitV1(plugin, "session.idle", { sessionID: "session-1" })
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(spoken.length, 1)
+  assert.equal(spoken[0].last_assistant_message, "New turn reply")
   await plugin.dispose()
 })
 
@@ -201,6 +236,7 @@ test("voice hook sends JSON without a shell and drain waits for process close", 
     const plugin = await createOpenCode1Plugin(
       { directory: "/work/project", client: {} },
       {
+        idleSettleMs: 0,
         env: { platform: process.platform, AGENT_VOICE_PYTHON: "python-test" },
         installConfig: { enabled: true, script },
         spawnImpl: (python, args, options) => {
@@ -241,6 +277,7 @@ test("disabled integration never spawns a voice hook", async () => {
   const plugin = await createOpenCode1Plugin(
     { directory: "/work/project", client: {} },
     {
+      idleSettleMs: 0,
       installConfig: { enabled: false, script: "/missing/speak_response.py" },
       spawnImpl: () => { spawned = true; throw new Error("must not spawn") },
     }

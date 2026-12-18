@@ -63,6 +63,10 @@ test('worker state patches share the Python lock and preserve the latest reply h
     assert.equal(saved.enabled, false)
     assert.equal(saved.opencode_integration, false)
     assert.equal(saved.last_hash, 'keep-me')
+    assert.equal(main.toggleVoiceState(dir, 'enabled').enabled, true)
+    const toggledBack = main.toggleVoiceState(dir, 'enabled')
+    assert.equal(toggledBack.enabled, false)
+    assert.equal(toggledBack.last_hash, 'keep-me')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

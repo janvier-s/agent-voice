@@ -259,6 +259,7 @@ function messageText(info) {
 
 async function createOpenCode1Plugin(ctx, options = {}) {
   const speak = options.speak || createSpeaker(options)
+  const idleSettleMs = Number.isFinite(options.idleSettleMs) ? Math.max(0, options.idleSettleMs) : 250
   const roots = new Map()
   const prompts = new Map()
   const roles = new Map()
@@ -266,7 +267,15 @@ async function createOpenCode1Plugin(ctx, options = {}) {
   const currentMessageBySession = new Map()
   const partsByMessage = new Map()
   const failedMessages = new Map()
+  const failedSessions = new Map()
+  const pendingIdle = new Map()
   let disposed = false
+
+  const cancelIdle = (sessionID) => {
+    const timer = pendingIdle.get(sessionID)
+    if (timer) clearTimeout(timer)
+    pendingIdle.delete(sessionID)
+  }
 
   const storePart = (messageID, part) => {
     let parts = partsByMessage.get(messageID)
@@ -279,16 +288,30 @@ async function createOpenCode1Plugin(ctx, options = {}) {
     return [...parts.values()].join("\n")
   }
 
+  const speakLatest = async (sessionID, data) => {
+    if (disposed || failedSessions.has(sessionID)) return
+    const latest = latestBySession.get(sessionID)
+    latestBySession.delete(sessionID)
+    currentMessageBySession.delete(sessionID)
+    if (!latest?.text?.trim()) return
+    const payload = await replyPayload(ctx, data, latest, prompts, roots, false)
+    await speak(payload)
+  }
+
   const handleEvent = async ({ event }) => {
     if (disposed || !event?.type) return
     const data = inputData(event)
     const type = event.type
     const sessionID = sessionIDOf(data)
     if (type === "session.created") {
+      cancelIdle(sessionID)
+      failedSessions.delete(sessionID)
       rememberCreatedSession(data, roots)
       return
     }
     if (type === "session.error") {
+      remember(failedSessions, sessionID, true)
+      cancelIdle(sessionID)
       latestBySession.delete(sessionID)
       currentMessageBySession.delete(sessionID)
       return
@@ -299,6 +322,7 @@ async function createOpenCode1Plugin(ctx, options = {}) {
       if (info.role === "assistant" && info.id) {
         remember(currentMessageBySession, sessionID, info.id)
         if (info.error) {
+          cancelIdle(sessionID)
           remember(failedMessages, info.id, true)
           latestBySession.delete(sessionID)
         } else {
@@ -306,6 +330,8 @@ async function createOpenCode1Plugin(ctx, options = {}) {
         }
       }
       if (info.role === "user") {
+        cancelIdle(sessionID)
+        failedSessions.delete(sessionID)
         latestBySession.delete(sessionID)
         currentMessageBySession.delete(sessionID)
         const text = messageText(info)
@@ -319,6 +345,7 @@ async function createOpenCode1Plugin(ctx, options = {}) {
       const role = roles.get(part.messageID)
       if (!role) return
       const partSessionID = sessionID || role.sessionID
+      if (failedSessions.has(partSessionID)) return
       const fullText = storePart(part.messageID, part)
       if (role.role === "user") {
         remember(prompts, partSessionID, fullText)
@@ -338,18 +365,25 @@ async function createOpenCode1Plugin(ctx, options = {}) {
     }
     const idle = type === "session.idle" || (type === "session.status" && data.status?.type === "idle")
     if (!idle) return
-    const latest = latestBySession.get(sessionID)
-    latestBySession.delete(sessionID)
-    currentMessageBySession.delete(sessionID)
-    if (!latest?.text?.trim()) return
-    const payload = await replyPayload(ctx, data, latest, prompts, roots, false)
-    await speak(payload)
+    cancelIdle(sessionID)
+    if (failedSessions.has(sessionID) || !latestBySession.get(sessionID)?.text?.trim()) return
+    if (idleSettleMs === 0) {
+      await speakLatest(sessionID, data)
+      return
+    }
+    const timer = setTimeout(() => {
+      pendingIdle.delete(sessionID)
+      void speakLatest(sessionID, data).catch(() => {})
+    }, idleSettleMs)
+    pendingIdle.set(sessionID, timer)
   }
 
   return {
     event: handleEvent,
     dispose: async () => {
       disposed = true
+      for (const timer of pendingIdle.values()) clearTimeout(timer)
+      pendingIdle.clear()
       roots.clear()
       prompts.clear()
       roles.clear()
@@ -357,6 +391,7 @@ async function createOpenCode1Plugin(ctx, options = {}) {
       currentMessageBySession.clear()
       partsByMessage.clear()
       failedMessages.clear()
+      failedSessions.clear()
       await speak.drain?.()
     },
   }

@@ -89,6 +89,32 @@ export function writeVoiceState(voiceDir: string, state: VoiceState): void {
   }
 }
 
+export function toggleVoiceState(
+  voiceDir: string,
+  key: 'enabled' | 'opencode_integration' | 'mute_background'
+): VoiceState {
+  const script = join(voiceDir, 'speak_response.py')
+  if (!existsSync(script)) {
+    const current = readVoiceState(voiceDir)
+    const next: VoiceState = { ...current, [key]: !current[key] }
+    writeVoiceStateLocal(voiceDir, next)
+    return next
+  }
+  const result = spawnSync(pythonFor(voiceDir), [script, '--toggle-state'], {
+    input: JSON.stringify({ key }),
+    stdio: ['pipe', 'pipe', 'ignore'],
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 5000
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0 || typeof result.stdout !== 'string') {
+    throw new Error(`Voice state toggle exited with code ${result.status ?? 'unknown'}`)
+  }
+  const updated = JSON.parse(result.stdout) as Partial<VoiceState>
+  return { ...readVoiceState(voiceDir), ...updated }
+}
+
 export function stopPlayback(voiceDir: string): boolean {
   const pf = pidPath(voiceDir)
   if (!existsSync(pf)) return false
@@ -279,9 +305,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   orca.commands.register('agent-voice.toggle', async () => {
     const dir = await getVoiceDir(orca)
-    const current = readVoiceState(dir)
-    const next: VoiceState = { ...current, enabled: !current.enabled }
-    writeVoiceState(dir, next)
+    const next = toggleVoiceState(dir, 'enabled')
     if (!next.enabled) stopPlayback(dir)
     syncing = true
     try {

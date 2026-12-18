@@ -12,6 +12,7 @@ Modes:
   --worker FILE    Worker mode. Reads prose from FILE, streams edge-tts -> ffplay,
                    then cleans up. Runs detached from the hook.
   --write-state    Apply a JSON settings patch from stdin under the shared state lock.
+  --toggle-state   Toggle a boolean setting from stdin and print the updated state.
   --stop           Immediately stops any currently playing readback.
 
 State lives in .voice-state next to this file (shared with voice.py and the
@@ -360,6 +361,16 @@ def write_state_mode():
     update_state(data)
 
 
+def toggle_state_mode():
+    """Toggle a boolean under the same lock used by CLI and reply hooks."""
+    data = json.loads(sys.stdin.read())
+    key = data.get("key") if isinstance(data, dict) else None
+    if key not in ("enabled", "opencode_integration", "mute_background"):
+        raise ValueError("Unsupported boolean state key")
+    state = toggle_state(key)
+    sys.stdout.write(json.dumps(state))
+
+
 def claim_response(data, prose):
     """Atomically claim a reply for playback, or return None when it must be skipped."""
     with state_lock():
@@ -575,6 +586,12 @@ def main():
         if args == ["--write-state"]:
             try:
                 write_state_mode()
+            except Exception:
+                sys.exit(1)
+            sys.exit(0)
+        if args == ["--toggle-state"]:
+            try:
+                toggle_state_mode()
             except Exception:
                 sys.exit(1)
             sys.exit(0)
