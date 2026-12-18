@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-voice",
   "name": "AgentVoice",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "icon": "images/icon.png",
   "license": "MIT",
   "description": "Reads AI agent replies aloud in Orca with Microsoft Edge neural voices. Sidebar panel for language, voice, speed and volume, plus status bar toggle and hotkeys.",

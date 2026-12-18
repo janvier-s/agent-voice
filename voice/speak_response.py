@@ -22,6 +22,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -255,20 +256,33 @@ def spawn_worker(prose, voice=None, rate=None):
     if rate:
         cmd.extend(["--rate", rate])
 
-    DETACHED = 0x00000008
-    NEW_GROUP = 0x00000200
-    NO_WINDOW = 0x08000000
-    try:
-        subprocess.Popen(
-            cmd,
-            creationflags=DETACHED | NEW_GROUP | NO_WINDOW,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-        )
-    except Exception:
-        pass
+    if os.name == "nt":
+        DETACHED = 0x00000008
+        NEW_GROUP = 0x00000200
+        NO_WINDOW = 0x08000000
+        try:
+            subprocess.Popen(
+                cmd,
+                creationflags=DETACHED | NEW_GROUP | NO_WINDOW,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+        except Exception:
+            pass
+    else:
+        try:
+            subprocess.Popen(
+                cmd,
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+        except Exception:
+            pass
 
 
 def hook_mode():
@@ -341,11 +355,14 @@ def stop_previous():
     """Kill any still-playing clip so a new response doesn't overlap it."""
     try:
         pid = int(PIDFILE.read_text(encoding="utf-8").strip())
-        subprocess.run(
-            ["taskkill", "/F", "/PID", str(pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/PID", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            os.kill(pid, signal.SIGKILL)
     except Exception:
         pass
     try:
