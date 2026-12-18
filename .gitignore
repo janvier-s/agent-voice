@@ -1,0 +1,7 @@
+.orca/
+__pycache__/
+*.pyc
+.DS_Store
+voice/.voice-state
+voice/.voice-play.pid
+voice/.venv/

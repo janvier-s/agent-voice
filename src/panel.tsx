@@ -1,0 +1,265 @@
+import {
+  atom,
+  Badge,
+  Button,
+  Card,
+  Field,
+  Heading,
+  Row,
+  Select,
+  Slider,
+  Stack,
+  Switch,
+  Text,
+  plugin,
+  read,
+  set,
+  settings,
+  type PanelContext
+} from 'orca'
+import {
+  LANGUAGES,
+  RATES,
+  defaultVoiceForLanguage,
+  languageLabel,
+  voiceLang,
+  voicesForLanguage
+} from './voices'
+
+type Config = {
+  enabled: boolean
+  voice: string
+  rate: string
+  volume: number
+  muteBackground: boolean
+}
+
+const DEFAULTS: Config = {
+  enabled: true,
+  voice: 'en-US-AndrewMultilingualNeural',
+  rate: '-10%',
+  volume: 100,
+  muteBackground: true
+}
+
+type PanelState = Config & {
+  busy: 'test' | 'stop' | null
+  notice: string | null
+  error: string | null
+}
+
+const panelState = atom<PanelState>({
+  ...DEFAULTS,
+  busy: null,
+  notice: null,
+  error: null
+})
+
+function readConfig(): Config {
+  const s = read(panelState)
+  return {
+    enabled: s.enabled,
+    voice: s.voice,
+    rate: s.rate,
+    volume: s.volume,
+    muteBackground: s.muteBackground
+  }
+}
+
+function asString(value: unknown, fallback: string): string {
+  return typeof value === 'string' && value.trim() ? value : fallback
+}
+
+function asBoolean(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback
+}
+
+function asNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+function applySettings(values: Record<string, unknown>): void {
+  const current = read(panelState)
+  const voice = asString(values.voice, current.voice)
+  set(panelState, {
+    ...current,
+    enabled: asBoolean(values.enabled, current.enabled),
+    voice,
+    rate: asString(values.rate, current.rate),
+    volume: Math.max(0, Math.min(100, Math.round(asNumber(values.volume, current.volume)))),
+    muteBackground: asBoolean(values.muteBackground, current.muteBackground)
+  })
+}
+
+async function reloadFromSettings(): Promise<void> {
+  try {
+    const values = (await settings.get()) as Record<string, unknown>
+    applySettings(values)
+  } catch (err) {
+    set(panelState, { ...read(panelState), error: `Could not load settings: ${String(err)}` })
+  }
+}
+
+async function savePatch(patch: Partial<Config>, notice?: string): Promise<void> {
+  const current = read(panelState)
+  set(panelState, { ...current, ...patch, notice: notice ?? null, error: null })
+  try {
+    const entries = Object.entries(patch)
+    for (const [key, value] of entries) {
+      await settings.set(key, value as string | number | boolean)
+    }
+  } catch (err) {
+    await reloadFromSettings()
+    set(panelState, { ...read(panelState), notice: null, error: `Could not save setting: ${String(err)}` })
+  }
+}
+
+async function testVoice(): Promise<void> {
+  const current = read(panelState)
+  set(panelState, { ...current, busy: 'test', notice: null, error: null })
+  try {
+    const answer = await plugin.request('voice.test')
+    set(panelState, {
+      ...read(panelState),
+      busy: null,
+      notice: answer.ok ? answer.message : null,
+      error: answer.ok ? null : answer.message
+    })
+  } catch (err) {
+    set(panelState, { ...read(panelState), busy: null, error: `Test failed: ${String(err)}` })
+  }
+}
+
+async function stopVoice(): Promise<void> {
+  const current = read(panelState)
+  set(panelState, { ...current, busy: 'stop', error: null })
+  try {
+    const answer = await plugin.request('voice.stop')
+    set(panelState, {
+      ...read(panelState),
+      busy: null,
+      notice: answer.stopped ? answer.message : 'Nothing is playing right now.',
+      error: null
+    })
+  } catch (err) {
+    set(panelState, { ...read(panelState), busy: null, error: `Stop failed: ${String(err)}` })
+  }
+}
+
+export function setup(ctx: PanelContext): void {
+  ctx.subscriptions.push(settings.onDidChange(() => void reloadFromSettings()))
+  void reloadFromSettings()
+}
+
+export default function Panel() {
+  const s = read(panelState)
+  const lang = voiceLang(s.voice)
+  const languageOptions = LANGUAGES.map((l) => ({ value: l.code, label: l.label }))
+  const voiceItems = voicesForLanguage(lang)
+  const voiceOptions = (voiceItems.length ? voiceItems : [{ id: s.voice, label: s.voice, gender: 'Female' }]).map((v) => ({
+    value: v.id,
+    label: `${v.label} (${v.gender})`
+  }))
+  const rateOptions = RATES.map((r) => ({ value: r.value, label: r.label }))
+
+  return (
+    <Stack gap="md">
+      <Row justify="between" align="center">
+        <Row gap="sm" align="center">
+          <Heading level={2}>AgentVoice</Heading>
+          <Badge tone={s.enabled ? 'success' : 'neutral'}>{s.enabled ? 'ON' : 'OFF'}</Badge>
+        </Row>
+      </Row>
+
+      <Text muted size="xs">
+        Reads final assistant replies aloud with Microsoft Edge neural voices.
+      </Text>
+
+      <Card title="Readback" description="Speak replies from Antigravity, Claude Code and Codex.">
+        <Stack gap="sm">
+          <Switch
+            label="Read replies aloud"
+            checked={s.enabled}
+            onChange={(checked) => void savePatch({ enabled: checked }, checked ? 'Voice readback enabled.' : 'Voice readback paused.')}
+          />
+          <Switch
+            label="Mute background runs"
+            checked={s.muteBackground}
+            onChange={(checked) => void savePatch({ muteBackground: checked })}
+          />
+          <Text muted size="xs">
+            Skips scheduled automations, subagents, observer sessions and NO_REPLY turns.
+          </Text>
+        </Stack>
+      </Card>
+
+      <Card title="Voice & playback">
+        <Stack gap="md">
+          <Field label="Language">
+            <Select
+              label="Language"
+              labelHidden
+              value={lang}
+              options={languageOptions}
+              onChange={(code) => {
+                const first = defaultVoiceForLanguage(code)
+                void savePatch({ voice: first }, `Voice set to ${languageLabel(code)}.`)
+              }}
+            />
+          </Field>
+          <Field label="Voice">
+            <Select
+              label="Voice"
+              labelHidden
+              value={s.voice}
+              options={voiceOptions}
+              onChange={(voice) => void savePatch({ voice })}
+            />
+          </Field>
+          <Field label="Speed">
+            <Select
+              label="Speed"
+              labelHidden
+              value={s.rate}
+              options={rateOptions}
+              onChange={(rate) => void savePatch({ rate })}
+            />
+          </Field>
+          <Slider
+            label="Volume"
+            value={s.volume}
+            min={0}
+            max={100}
+            step={5}
+            showValue
+            onChange={(volume) => void savePatch({ volume })}
+          />
+        </Stack>
+      </Card>
+
+      <Stack gap="xs">
+        <Row gap="xs" wrap>
+          <Button icon="play" onPress={() => void testVoice()} disabled={s.busy !== null}>
+            Test voice
+          </Button>
+          <Button icon="stop" variant="outline" onPress={() => void stopVoice()} disabled={s.busy !== null}>
+            Stop speaking
+          </Button>
+        </Row>
+        {s.notice ? (
+          <Text size="xs" tone="success">
+            {s.notice}
+          </Text>
+        ) : null}
+        {s.error ? (
+          <Text size="xs" tone="danger">
+            {s.error}
+          </Text>
+        ) : null}
+        <Text muted size="xs">
+          Changes save immediately. Full settings also live in Settings → Plugins → AgentVoice.
+        </Text>
+      </Stack>
+    </Stack>
+  )
+}

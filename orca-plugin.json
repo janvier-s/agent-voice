@@ -1,0 +1,293 @@
+{
+  "manifestVersion": 2,
+  "id": "agent-voice",
+  "name": "AgentVoice",
+  "version": "1.3.3",
+  "icon": "images/icon.png",
+  "license": "MIT",
+  "description": "Reads AI agent replies aloud in Orca with Microsoft Edge neural voices. Sidebar panel for language, voice, speed and volume, plus status bar toggle and hotkeys.",
+  "author": {
+    "name": "Janvier"
+  },
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "agent-voice.toggle",
+        "title": "AgentVoice: Toggle Readback",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.stop",
+        "title": "AgentVoice: Stop Speaking Now",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.test",
+        "title": "AgentVoice: Test Current Voice",
+        "when": "global"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "agent-voice.toggle",
+        "key": "Mod+Alt+V",
+        "when": "global"
+      },
+      {
+        "command": "agent-voice.stop",
+        "key": "Mod+Alt+X",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "agent-voice-toggle",
+        "text": "Voice: ON",
+        "icon": "play",
+        "tone": "success",
+        "alignment": "right",
+        "tooltip": "Toggle AgentVoice readback (Ctrl+Alt+V)",
+        "command": "agent-voice.toggle"
+      },
+      {
+        "id": "agent-voice-stop",
+        "text": "Stop TTS",
+        "icon": "stop",
+        "tone": "neutral",
+        "alignment": "right",
+        "tooltip": "Silence current voice playback (Ctrl+Alt+X)",
+        "command": "agent-voice.stop"
+      }
+    ],
+    "settings": [
+      {
+        "key": "enabled",
+        "title": "Enable voice readback",
+        "description": "Read final assistant replies aloud across Antigravity, Claude Code, and Codex.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "voice",
+        "title": "Voice (Edge neural)",
+        "description": "Microsoft Edge neural voice used by speak_response.py.",
+        "type": "string",
+        "default": "en-US-AndrewMultilingualNeural",
+        "enum": [
+          "en-US-AndrewMultilingualNeural",
+          "en-US-AriaNeural",
+          "en-US-AvaMultilingualNeural",
+          "en-US-BrianMultilingualNeural",
+          "en-US-ChristopherNeural",
+          "en-US-EmmaMultilingualNeural",
+          "en-US-GuyNeural",
+          "en-US-JennyNeural",
+          "en-GB-LibbyNeural",
+          "en-GB-MaisieNeural",
+          "en-GB-RyanNeural",
+          "en-GB-SoniaNeural",
+          "en-GB-ThomasNeural",
+          "en-AU-NatashaNeural",
+          "en-AU-WilliamNeural",
+          "fr-FR-DeniseNeural",
+          "fr-FR-EloiseNeural",
+          "fr-FR-HenriNeural",
+          "fr-FR-RemyMultilingualNeural",
+          "fr-CA-AntoineNeural",
+          "fr-CA-SylvieNeural",
+          "fr-CA-ThierryNeural",
+          "es-ES-AlvaroNeural",
+          "es-ES-ElviraNeural",
+          "es-MX-DaliaNeural",
+          "es-MX-JorgeNeural",
+          "de-DE-AmalaNeural",
+          "de-DE-ConradNeural",
+          "de-DE-FlorianMultilingualNeural",
+          "de-DE-KatjaNeural",
+          "it-IT-DiegoNeural",
+          "it-IT-ElsaNeural",
+          "it-IT-GiuseppeMultilingualNeural",
+          "it-IT-IsabellaNeural",
+          "pt-BR-AntonioNeural",
+          "pt-BR-FranciscaNeural",
+          "pt-BR-ThalitaMultilingualNeural",
+          "pt-PT-DuarteNeural",
+          "pt-PT-RaquelNeural",
+          "nl-NL-ColetteNeural",
+          "nl-NL-FennaNeural",
+          "nl-NL-MaartenNeural",
+          "pl-PL-MarekNeural",
+          "pl-PL-ZofiaNeural",
+          "ru-RU-DmitryNeural",
+          "ru-RU-SvetlanaNeural",
+          "ja-JP-KeitaNeural",
+          "ja-JP-NanamiNeural",
+          "zh-CN-XiaoxiaoNeural",
+          "zh-CN-YunxiNeural",
+          "ko-KR-InJoonNeural",
+          "ko-KR-SunHiNeural",
+          "ar-SA-HamedNeural",
+          "ar-SA-ZariyahNeural",
+          "hi-IN-MadhurNeural",
+          "hi-IN-SwaraNeural",
+          "tr-TR-AhmetNeural",
+          "tr-TR-EmelNeural",
+          "sv-SE-MattiasNeural",
+          "sv-SE-SofieNeural"
+        ],
+        "enumLabels": [
+          "English (US) \u2014 Andrew (Male)",
+          "English (US) \u2014 Aria (Female)",
+          "English (US) \u2014 Ava (Female)",
+          "English (US) \u2014 Brian (Male)",
+          "English (US) \u2014 Christopher (Male)",
+          "English (US) \u2014 Emma (Female)",
+          "English (US) \u2014 Guy (Male)",
+          "English (US) \u2014 Jenny (Female)",
+          "English (UK) \u2014 Libby (Female)",
+          "English (UK) \u2014 Maisie (Female)",
+          "English (UK) \u2014 Ryan (Male)",
+          "English (UK) \u2014 Sonia (Female)",
+          "English (UK) \u2014 Thomas (Male)",
+          "English (Australia) \u2014 Natasha (Female)",
+          "English (Australia) \u2014 William (Male)",
+          "French (France) \u2014 Denise (Female)",
+          "French (France) \u2014 Eloise (Female)",
+          "French (France) \u2014 Henri (Male)",
+          "French (France) \u2014 Remy (Male)",
+          "French (Canada) \u2014 Antoine (Male)",
+          "French (Canada) \u2014 Sylvie (Female)",
+          "French (Canada) \u2014 Thierry (Male)",
+          "Spanish (Spain) \u2014 Alvaro (Male)",
+          "Spanish (Spain) \u2014 Elvira (Female)",
+          "Spanish (Mexico) \u2014 Dalia (Female)",
+          "Spanish (Mexico) \u2014 Jorge (Male)",
+          "German (Germany) \u2014 Amala (Female)",
+          "German (Germany) \u2014 Conrad (Male)",
+          "German (Germany) \u2014 Florian (Male)",
+          "German (Germany) \u2014 Katja (Female)",
+          "Italian (Italy) \u2014 Diego (Male)",
+          "Italian (Italy) \u2014 Elsa (Female)",
+          "Italian (Italy) \u2014 Giuseppe (Male)",
+          "Italian (Italy) \u2014 Isabella (Female)",
+          "Portuguese (Brazil) \u2014 Antonio (Male)",
+          "Portuguese (Brazil) \u2014 Francisca (Female)",
+          "Portuguese (Brazil) \u2014 Thalita (Female)",
+          "Portuguese (Portugal) \u2014 Duarte (Male)",
+          "Portuguese (Portugal) \u2014 Raquel (Female)",
+          "Dutch (Netherlands) \u2014 Colette (Female)",
+          "Dutch (Netherlands) \u2014 Fenna (Female)",
+          "Dutch (Netherlands) \u2014 Maarten (Male)",
+          "Polish (Poland) \u2014 Marek (Male)",
+          "Polish (Poland) \u2014 Zofia (Female)",
+          "Russian (Russia) \u2014 Dmitry (Male)",
+          "Russian (Russia) \u2014 Svetlana (Female)",
+          "Japanese (Japan) \u2014 Keita (Male)",
+          "Japanese (Japan) \u2014 Nanami (Female)",
+          "Chinese (Simplified) \u2014 Xiaoxiao (Female)",
+          "Chinese (Simplified) \u2014 Yunxi (Male)",
+          "Korean (Korea) \u2014 InJoon (Male)",
+          "Korean (Korea) \u2014 SunHi (Female)",
+          "Arabic (Saudi Arabia) \u2014 Hamed (Male)",
+          "Arabic (Saudi Arabia) \u2014 Zariyah (Female)",
+          "Hindi (India) \u2014 Madhur (Male)",
+          "Hindi (India) \u2014 Swara (Female)",
+          "Turkish (T\u00fcrkiye) \u2014 Ahmet (Male)",
+          "Turkish (T\u00fcrkiye) \u2014 Emel (Female)",
+          "Swedish (Sweden) \u2014 Mattias (Male)",
+          "Swedish (Sweden) \u2014 Sofie (Female)"
+        ]
+      },
+      {
+        "key": "rate",
+        "title": "Speech speed",
+        "description": "Playback speed delta passed to Edge TTS.",
+        "type": "string",
+        "default": "-10%",
+        "enum": [
+          "-40%",
+          "-30%",
+          "-25%",
+          "-20%",
+          "-15%",
+          "-10%",
+          "-5%",
+          "+0%",
+          "+10%",
+          "+15%",
+          "+25%",
+          "+35%",
+          "+50%",
+          "+75%",
+          "+100%"
+        ],
+        "enumLabels": [
+          "0.6x",
+          "0.7x",
+          "0.75x",
+          "0.8x",
+          "0.85x",
+          "0.9x (Default)",
+          "0.95x",
+          "1.0x (Normal)",
+          "1.1x",
+          "1.15x",
+          "1.25x",
+          "1.35x",
+          "1.5x",
+          "1.75x",
+          "2.0x"
+        ]
+      },
+      {
+        "key": "volume",
+        "title": "Volume",
+        "description": "Playback volume for spoken replies (0\u2013100).",
+        "type": "number",
+        "default": 100,
+        "minimum": 0,
+        "maximum": 100
+      },
+      {
+        "key": "muteBackground",
+        "title": "Mute background workers and automations",
+        "description": "Skip speaking for scheduled cron runs, subagents, observer sessions, and NO_REPLY turns.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "voiceDir",
+        "title": "Voice scripts folder",
+        "description": "Directory holding .voice-state, .voice-play.pid, voice.py, and speak_response.py. Leave empty to use the scripts bundled with this plugin.",
+        "type": "string",
+        "default": ""
+      }
+    ],
+    "panels": [
+      {
+        "id": "agent-voice",
+        "title": "AgentVoice",
+        "icon": {
+          "path": "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z M16 9a5 5 0 0 1 0 6 M19.364 18.364a9 9 0 0 0 0-12.728",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "publisher": "janvier-s",
+  "repository": "https://github.com/janvier-s/agent-voice"
+}
