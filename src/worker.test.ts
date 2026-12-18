@@ -137,6 +137,34 @@ test('reads captured history entries and ignores malformed files', () => {
   }
 })
 
+test('migrates a removed saved speed to the default and updates settings', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-voice-rate-'))
+  try {
+    const host = mockHost({
+      settings: {
+        enabled: true,
+        voice: 'en-US-AndrewMultilingualNeural',
+        rate: '+32%',
+        volume: 100,
+        muteBackground: true,
+        opencodeIntegration: false,
+        focusedWorkspaceOnly: false,
+        voiceDir: dir
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    assert.equal(main.readVoiceState(dir).rate, '-10%')
+    const rateWrites = host.calls.filter(
+      (call) => call.method === 'settings.set' && (call.params as { key?: string })?.key === 'rate'
+    )
+    assert.deepEqual(rateWrites.map((call) => (call.params as { value?: string }).value), ['-10%'])
+    assert.equal(worker.refusals.length, 0)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('syncs bundled voice scripts into a custom voice folder without touching state', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agent-voice-scripts-'))
   try {

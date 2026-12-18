@@ -20,6 +20,7 @@ import {
 import {
   LANGUAGES,
   RATES,
+  RATE_VALUES,
   defaultVoiceForLanguage,
   languageLabel,
   voiceLang,
@@ -103,7 +104,7 @@ function applySettings(values: Record<string, unknown>): void {
     ...current,
     enabled: asBoolean(values.enabled, current.enabled),
     voice,
-    rate: asString(values.rate, current.rate),
+    rate: typeof values.rate === 'string' && RATE_VALUES.includes(values.rate) ? values.rate : DEFAULTS.rate,
     volume: Math.max(0, Math.min(100, Math.round(asNumber(values.volume, current.volume)))),
     muteBackground: asBoolean(values.muteBackground, current.muteBackground),
     opencodeIntegration: asBoolean(values.opencodeIntegration, current.opencodeIntegration),

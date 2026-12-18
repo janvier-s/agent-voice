@@ -595,6 +595,16 @@ class SpeakResponseTests(unittest.TestCase):
             self.assertFalse(sr.playback_allowed("opencode", False, state, {"cwd": str(root / "other")}))
             self.assertTrue(sr.playback_allowed("opencode", False, state, {"cwd": str(project)}))
 
+    def test_removed_saved_rate_falls_back_to_default(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(sr, "STATE", pathlib.Path(dir) / ".voice-state"):
+            pathlib.Path(dir, ".voice-state").write_text(
+                json.dumps({"enabled": True, "rate": "+32%"}), encoding="utf-8"
+            )
+            self.assertEqual(sr.load_state()["rate"], "-10%")
+            self.assertIn("+35%", sr.ALLOWED_RATES)
+            self.assertNotIn("+32%", sr.ALLOWED_RATES)
+
     def test_markdown_is_reduced_to_speakable_prose(self):
         prose = sr.to_prose("# Result\n\nRead [the docs](https://example.com).\n```py\nhidden()\n```")
         self.assertEqual(prose, "Result\nRead the docs.")

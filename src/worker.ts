@@ -22,6 +22,7 @@ type VoiceState = {
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
 const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
+const ALLOWED_RATES = new Set(['-40%', '-30%', '-20%', '-14%', '-10%', '-5%', '+0%', '+6%', '+10%', '+35%', '+104%'])
 const DEFAULT_STATE: VoiceState = {
   enabled: true,
   voice: 'en-US-AndrewMultilingualNeural',
@@ -31,6 +32,10 @@ const DEFAULT_STATE: VoiceState = {
   opencode_integration: true,
   focused_workspace_only: true,
   last_hash: ''
+}
+
+function allowedRate(value: unknown, fallback: string): string {
+  return typeof value === 'string' && ALLOWED_RATES.has(value) ? value : fallback
 }
 
 function clampVolume(value: unknown, fallback: number): number {
@@ -53,6 +58,7 @@ export function readVoiceState(voiceDir: string): VoiceState {
     return {
       ...DEFAULT_STATE,
       ...raw,
+      rate: allowedRate(raw.rate, DEFAULT_STATE.rate),
       volume: clampVolume(raw.volume, DEFAULT_STATE.volume)
     }
   } catch {
@@ -342,10 +348,11 @@ async function syncFromSettings(orca: OrcaWorkerApi): Promise<VoiceState> {
   }
   const disk = readVoiceState(voiceDir)
   const all = await orca.settings.get()
+  const savedRate = typeof all.rate === 'string' && ALLOWED_RATES.has(all.rate) ? all.rate : ''
   const next: VoiceState = {
     enabled: typeof all.enabled === 'boolean' ? all.enabled : disk.enabled,
     voice: typeof all.voice === 'string' && all.voice ? all.voice : disk.voice,
-    rate: typeof all.rate === 'string' && all.rate ? all.rate : disk.rate,
+    rate: savedRate || allowedRate(disk.rate, DEFAULT_STATE.rate),
     volume: clampVolume(all.volume, disk.volume),
     mute_background:
       typeof all.muteBackground === 'boolean' ? all.muteBackground : disk.mute_background,
@@ -356,6 +363,13 @@ async function syncFromSettings(orca: OrcaWorkerApi): Promise<VoiceState> {
     last_hash: disk.last_hash
   }
   writeVoiceState(voiceDir, next)
+  if (typeof all.rate === 'string' && all.rate && !ALLOWED_RATES.has(all.rate)) {
+    try {
+      await orca.settings.set('rate', next.rate)
+    } catch (err) {
+      orca.log(`Rate migration error: ${String(err)}`)
+    }
+  }
   if (!next.enabled) stopPlayback(voiceDir)
   await refreshStatusBar(orca, next)
   if (next.opencode_integration) {

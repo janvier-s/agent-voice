@@ -44,7 +44,7 @@ PIDFILE = HERE / ".voice-play.pid"
 MAX_HISTORY_ENTRIES = 60
 
 DEFAULT_VOICE = "en-US-AndrewMultilingualNeural"
-DEFAULT_RATE = "+15%"
+DEFAULT_RATE = "-10%"
 
 # Microsoft stopped serving audio on legacy non-multilingual short names (close 1006);
 # transparently upgrade them to their identical MultilingualNeural equivalents.
@@ -55,6 +55,19 @@ VOICE_ALIASES = {
     "en-US-EmmaNeural": "en-US-EmmaMultilingualNeural",
 }
 
+ALLOWED_RATES = (
+    "-40%",
+    "-30%",
+    "-20%",
+    "-14%",
+    "-10%",
+    "-5%",
+    "+0%",
+    "+6%",
+    "+10%",
+    "+35%",
+    "+104%",
+)
 DEFAULT_STATE = {
     "enabled": True,
     "voice": DEFAULT_VOICE,
@@ -101,6 +114,8 @@ def load_state():
             merged.update(raw)
     except Exception:
         pass
+    if merged.get("rate") not in ALLOWED_RATES:
+        merged["rate"] = DEFAULT_RATE
     return merged
 
 
