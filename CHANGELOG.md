@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.29.3
+
+- The Read selection hint sits to the right of its button.
+
 ## 1.29.2
 
 - Fixed "Could not save: value: Invalid input" when clicking the Settings section tabs.

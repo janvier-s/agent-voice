@@ -165,6 +165,7 @@ h2 { margin: 0; }
 /* ---------- player page ---------- */
 .quick { display: flex; flex-direction: column; gap: 10px; flex: none; }
 .quick-group { display: flex; flex-direction: column; gap: 6px; }
+.quick-group:has(#selection-hint) { flex-direction: row; align-items: center; gap: 10px; }
 .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .quick .hint { margin: 0; }
 
