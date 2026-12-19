@@ -125,8 +125,8 @@ test('one view: the same rows idle, while getting ready and while reading, so no
   assert.deepEqual(idle.lines, reading.lines)
   assert.deepEqual(ready.lines, reading.lines)
   assert.equal(ready.label, 'Getting ready')
-  assert.equal(reading.label, 'Now reading')
-  assert.equal(reading.meta, idle.meta, 'header keeps workspace and time')
+  assert.equal(reading.label, 'calmet', 'the title alone while reading')
+  assert.equal(reading.meta, M.relativeTime(2000, 0), 'and the time')
   assert.equal(reading.current, 1)
 })
 
@@ -331,7 +331,23 @@ test('rows invite a click: pointer, hover and focus tint, and a Read from here t
   assert.ok(ts.includes('startSentence'))
 })
 
-test('the bar title never says Now reading', () => {
-  assert.equal(M.playbackTitle({ phase: 'playing', entry: 'gone' }, history), 'Agent reply')
-  assert.equal(M.playbackTitle({ phase: 'playing' }, history), 'AgentVoice')
+test('a read is never titled with the plugin name', () => {
+  const play = (patch: Partial<PlaybackStatus>): PlaybackStatus => ({ phase: 'playing', ...patch })
+  const noWorkspace: HistoryEntry[] = [{ id: 'x', role: 'assistant', text: 't', source: 'claude' }, { id: 'y', role: 'user', text: 'p' }]
+  assert.equal(M.playbackTitle(play({ entry: 'a2' }), history), 'calmet', 'workspace first')
+  assert.equal(M.playbackTitle(play({ label: 'John 3:16' }), history), 'John 3:16', 'then the speakText label')
+  assert.equal(M.playbackTitle(play({ entry: 'x' }), noWorkspace), 'Claude Code', 'then the agent of the entry')
+  assert.equal(M.playbackTitle(play({ entry: 'y' }), noWorkspace), 'My prompt')
+  assert.equal(M.playbackTitle(play({ entry: 'gone', source: 'opencode' }), history), 'OpenCode', 'unsaved reply: the agent from the source')
+  assert.equal(M.playbackTitle(play({ source: 'codex' }), history), 'Codex')
+  assert.equal(M.playbackTitle(play({ source: 'antigravity' }), history), 'Antigravity')
+  assert.equal(M.playbackTitle(play({ source: 'orca' }), history), 'Orca chat')
+  assert.equal(M.playbackTitle(play({ source: 'selection' }), history), 'Selected text')
+  assert.equal(M.playbackTitle(play({ source: 'test' }), history), 'Voice sample')
+  assert.equal(M.playbackTitle(play({ source: 'manual' }), history), 'Agent reply')
+  assert.equal(M.playbackTitle(play({}), history), 'Agent reply')
+  for (const state of [M.playerView(activity({ phase: 'loading' }), [], config(), null), M.playerView(activity(), [], config(), { entry: null }), M.playerView(activity(), [], config(), null)]) {
+    assert.notEqual(state.title, 'AgentVoice')
+  }
+  assert.equal(M.playerView(activity(), [], config(), { entry: null }).title, '', 'preparing with no known title shows nothing')
 })

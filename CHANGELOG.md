@@ -2,6 +2,13 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.25.12
+
+- Hotkeys for play or pause (`Ctrl+Alt+K`, `Cmd+Option+K` on macOS), stop (`Ctrl+Alt+Shift+K`), previous and next sentence (`Ctrl+Alt+,` and `Ctrl+Alt+.`) and read last reply (`Ctrl+Alt+Shift+R`). Stop and Read last reply moved off `Mod+Alt+X` and `Mod+Alt+R`, which Orca uses on macOS for Open Plugins and Rename worktree.
+- In the panel: Space plays or pauses, Esc pauses (or closes a popup first), Left and Right go by sentence, J and K or Up and Down move between sentences, Enter reads from the one in focus. Esc is not a global hotkey, so terminals and editors keep it.
+- Settings lists every shortcut, and buttons name theirs in their tooltips.
+- A read is titled by its workspace, label or agent (Claude Code, Codex, OpenCode, Antigravity, Orca chat), never "AgentVoice", and the transcript header shows the title alone.
+
 ## 1.25.11
 
 - New icon, cover image and five screenshots for the Orca plugin page.

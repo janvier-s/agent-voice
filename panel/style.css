@@ -439,6 +439,30 @@ h2 { margin: 0; }
 }
 .egg-btn:hover { opacity: 1; background: var(--accent); color: var(--accent-fg); }
 
+/* ---------- keyboard shortcuts ---------- */
+.shortcuts { display: flex; flex-direction: column; }
+.key-group { margin: 2px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted-fg); }
+.key-group:not(:first-child) { margin-top: 12px; }
+.key-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; font-size: 12.5px; }
+.key-row > span:first-child { min-width: 0; }
+.keys { display: inline-flex; gap: 4px; flex: none; }
+kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  background: var(--muted);
+  color: var(--fg);
+  font: 600 11px/1 var(--orca-font-sans, system-ui, sans-serif);
+  white-space: nowrap;
+}
+.shortcuts .hint { margin-top: 10px; }
+
 /* ---------- toast ---------- */
 .toast {
   display: flex;

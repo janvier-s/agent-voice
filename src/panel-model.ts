@@ -295,16 +295,31 @@ function setupBusy(setup: SetupStatus): boolean {
   return setup.phase === 'installing' || setup.phase === 'downloading'
 }
 
-/** What is being read: the entry's workspace, the label given to speakText, else a source name. */
+/** A friendly agent name for a reply's source, or null when it is not an agent we know. */
+export function agentName(source: string | undefined | null): string | null {
+  const s = (source ?? '').toLowerCase()
+  if (!s) return null
+  if (s.includes('claude')) return 'Claude Code'
+  if (s.includes('codex')) return 'Codex'
+  if (s.includes('opencode')) return 'OpenCode'
+  if (s.includes('antigravity') || s === 'agy') return 'Antigravity'
+  if (s === 'orca' || s.includes('orca-chat') || s.includes('orca chat')) return 'Orca chat'
+  return null
+}
+
+/**
+ * What is being read, for the listener: the entry's workspace, the label given to speakText, a
+ * friendly agent name, else what kind of text it is. Never the plugin's own name.
+ */
 export function playbackTitle(playback: PlaybackStatus, history: readonly HistoryEntry[]): string {
   const entry = playback.entry ? history.find((e) => e.id === playback.entry) : undefined
   if (entry?.workspace) return entry.workspace
   if (playback.label) return playback.label
-  if (entry) return entry.role === 'user' ? 'My prompt' : 'Agent reply'
+  if (entry?.role === 'user') return 'My prompt'
   const source = (playback.source ?? '').toLowerCase()
   if (source.includes('select')) return 'Selected text'
   if (source.includes('test')) return 'Voice sample'
-  return playback.entry ? 'Agent reply' : 'AgentVoice'
+  return agentName(entry?.source) ?? agentName(playback.source) ?? 'Agent reply'
 }
 
 export function sentencePosition(playback: PlaybackStatus): string {
@@ -337,7 +352,7 @@ export function playerView(activity: Activity, history: readonly HistoryEntry[],
     const entry = asked ? history.find((e) => e.id === asked) : undefined
     const title = playback.phase === 'loading' && (playback.entry || playback.label)
       ? playbackTitle(playback, history)
-      : entry?.workspace ?? last?.workspace ?? 'AgentVoice'
+      : entry?.workspace ?? ''
     return {
       state: waiting ? 'setup' : 'preparing',
       title,
@@ -352,8 +367,8 @@ export function playerView(activity: Activity, history: readonly HistoryEntry[],
   const failed = activity.setup.phase === 'error' && activity.setup.voice === config.voice
   return {
     state: 'idle',
-    title: last?.workspace ?? 'AgentVoice',
-    status: failed ? 'Voice setup failed' : '',
+    title: last ? last.workspace ?? agentName(last.source) ?? 'Agent reply' : '',
+    status: failed ? 'Voice setup failed' : last ? '' : 'Nothing to read yet',
     description: last
       ? `Latest reply from ${last.workspace ?? 'an agent'} ready to read, auto-read ${config.enabled ? 'on' : 'off'}`
       : 'Nothing to read yet',
@@ -441,8 +456,9 @@ export function transcriptView(
     const entry = playback.entry ? history.find((e) => e.id === playback.entry) ?? null : null
     return {
       mode: 'lines',
-      label: playback.paused ? 'Paused' : 'Now reading',
-      meta: entryMeta(entry, now) || playbackTitle(playback, history),
+      // The title alone: Paused already shows on the player bar.
+      label: playbackTitle(playback, history),
+      meta: entry?.timestamp ? relativeTime(entry.timestamp, now) : '',
       lines: playback.lines,
       reading: true,
       current,
@@ -470,7 +486,7 @@ export function transcriptView(
     }
   }
   if ((playback.phase === 'playing' || playback.phase === 'loading') && playback.preview) {
-    return { mode: 'preview', label: 'Now reading', meta: playbackTitle(playback, history), text: playback.preview }
+    return { mode: 'preview', label: playbackTitle(playback, history), meta: '', text: playback.preview }
   }
   if (preparing) return { mode: 'empty', text: 'Preparing speech\u2026' }
   return {

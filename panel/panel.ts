@@ -6,6 +6,7 @@
 import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type SpeakResult } from '../src/protocol.ts'
 import * as M from '../src/panel-model.ts'
 import * as P from '../src/panel-progress.ts'
+import * as K from '../src/panel-keys.ts'
 import type { JsonValue } from 'orca/host'
 import { drawIcons, iconSvg, setIcon } from './icons.ts'
 
@@ -386,13 +387,14 @@ function renderPlayer(): void {
   play.disabled = busy || (p.state === 'idle' && !history.some((e) => e.role === 'assistant'))
   const label = playing ? 'Pause' : p.state === 'paused' ? 'Resume' : busy ? 'Preparing' : 'Read latest reply'
   play.setAttribute('aria-label', label)
-  play.title = label
+  play.title = K.withShortcut(label, busy ? null : 'Space', busy ? null : chord('agent-voice.play-pause'))
   $('now-title').textContent = p.title
   playerStatus = p.status
   playerDescription = p.description
   $('player').classList.toggle('indeterminate', busy)
   anchor = P.nextAnchor(anchor, activity.playback, P.speedOf(config.rate), performance.now(), Date.now())
   paintProgress()
+  once('tooltips', platform(), drawTooltips)
   $<HTMLButtonElement>('prev').disabled = !p.canPrevious
   $<HTMLButtonElement>('next').disabled = !p.canNext
   $<HTMLButtonElement>('stop').disabled = !p.canStop
@@ -789,6 +791,117 @@ function historyRow(entry: HistoryEntry, state: M.EntryState, when: string): HTM
 
 // ---------- settings ----------
 
+// ---------- keyboard ----------
+
+function platform(): string {
+  return activity.platform || (/Mac/i.test(navigator.platform) ? 'darwin' : 'other')
+}
+
+const chord = (command: string) => K.globalChord(command, platform())
+
+/** Tooltips name the keys: panel keys and the global hotkey. */
+function drawTooltips(): void {
+  const tips: [string, string, (string | null)[]][] = [
+    ['prev', 'Previous sentence', ['Left', chord('agent-voice.previous')]],
+    ['next', 'Next sentence', ['Right', chord('agent-voice.next')]],
+    ['stop', 'Stop', [chord('agent-voice.stop')]],
+    ['last-reply', "Read the agent's last reply", [chord('agent-voice.read-last-reply')]],
+    ['last-prompt', 'Read my last prompt', [chord('agent-voice.read-last-user')]],
+    ['read-selection', 'Read the copied or selected text', [chord('agent-voice.speak-selection')]]
+  ]
+  for (const [id, label, keys] of tips) $(id).title = K.withShortcut(label, ...keys)
+  document.querySelector<HTMLElement>('.autoread')!.title = K.withShortcut('Read new agent replies aloud as they arrive', chord('agent-voice.toggle'))
+}
+
+function renderShortcuts(): void {
+  const row = (label: string, keys: string[]) =>
+    el('div', { class: 'key-row' }, el('span', { text: label }), el('span', { class: 'keys' }, ...keys.map((k) => el('kbd', { text: k }))))
+  $('shortcuts').replaceChildren(
+    el('h3', { class: 'key-group', text: 'Anywhere in Orca' }),
+    ...K.GLOBAL_SHORTCUTS.map((s) => row(s.label, [K.formatChord(s.key, platform())])),
+    el('h3', { class: 'key-group', text: 'In this panel' }),
+    ...K.PANEL_SHORTCUTS.map((s) => row(s.label, s.keys)),
+    el('p', { class: 'hint', text: 'Esc pauses only while this panel has focus, so it never takes the key from terminals or editors.' })
+  )
+}
+
+function targetKind(node: Element | null): K.Target {
+  if (!node || node === document.body || node === document.documentElement) return 'other'
+  const h = node as HTMLElement
+  if (h.closest('.line')) return 'line'
+  if (h.isContentEditable || h.tagName === 'TEXTAREA') return 'text'
+  if (h.tagName === 'INPUT') {
+    const type = (h as HTMLInputElement).type
+    if (type === 'range') return 'slider'
+    if (!['checkbox', 'radio', 'button', 'submit'].includes(type)) return 'text'
+  }
+  if (h.tagName === 'SELECT') return 'select'
+  if (h.closest('[role="tablist"]')) return 'tablist'
+  if (h.closest('[role="radiogroup"]')) return 'radiogroup'
+  if (h.closest('[role="menu"]')) return 'menu'
+  if (h.matches('button, input, a, [role="button"], [role="switch"], [role="tab"], [role="radio"]')) return 'button'
+  return 'other'
+}
+
+function focusRow(step: 1 | -1): boolean {
+  if (view.page !== 'player') return false
+  const active = document.activeElement as HTMLElement | null
+  const line = active?.closest<HTMLElement>('.line')
+  stopFollowing()
+  if (line) {
+    moveRowFocus(line, step)
+    return true
+  }
+  const box = transcript()
+  const start = box.querySelector<HTMLElement>('.line.current') ?? box.querySelector<HTMLElement>('.line')
+  if (!start) return false
+  box.querySelector<HTMLElement>('.line[tabindex="0"]')?.setAttribute('tabindex', '-1')
+  start.tabIndex = 0
+  start.focus()
+  return true
+}
+
+function onPanelKey(e: KeyboardEvent): void {
+  const playback = activity.playback
+  const action = K.panelAction(
+    { key: e.key, meta: e.metaKey, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey },
+    targetKind(document.activeElement),
+    { popover: !!popover, playing: playback.phase === 'playing', paused: !!playback.paused, reading: isReading() }
+  )
+  if (!action || e.defaultPrevented || e.isComposing) return
+  let handled = true
+  switch (action) {
+    case 'close-popover':
+      openPopover(null)
+      break
+    case 'pause':
+      void command('voice.pause')
+      break
+    case 'play-pause':
+      onPlay()
+      break
+    case 'previous':
+      void command('voice.previous')
+      break
+    case 'next':
+      void command('voice.next')
+      break
+    case 'focus-next':
+      handled = focusRow(1)
+      break
+    case 'focus-previous':
+      handled = focusRow(-1)
+      break
+    case 'read-here': {
+      const line = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.line')
+      if (line) activateLine(Number(line.dataset.i))
+      else handled = false
+      break
+    }
+  }
+  if (handled) e.preventDefault()
+}
+
 function renderSettings(): void {
   renderPicker(settingsPicker, 'settings')
   for (const input of document.querySelectorAll<HTMLInputElement>('[data-setting]')) {
@@ -796,6 +909,7 @@ function renderSettings(): void {
   }
   $<HTMLInputElement>('flags').checked = view.flags
   once('cleanup', cleanup, renderCleanup)
+  once('shortcuts', platform(), renderShortcuts)
 }
 
 function renderCleanup(): void {
@@ -874,12 +988,7 @@ function bind(): void {
     if ($(`${popover}-pop`).contains(target) || $(`${popover}-btn`).contains(target)) return
     openPopover(null, false)
   })
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && popover) {
-      e.preventDefault()
-      openPopover(null)
-    }
-  })
+  document.addEventListener('keydown', onPanelKey)
   $('speed-list').addEventListener('keydown', (e) => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
     e.preventDefault()
@@ -926,19 +1035,8 @@ function bind(): void {
     if (line) activateLine(Number(line.dataset.i))
   })
   box.addEventListener('keydown', (e) => {
-    const line = (e.target as HTMLElement).closest<HTMLElement>('.line')
-    if (line && (e.key === 'Enter' || e.key === ' ')) {
-      e.preventDefault()
-      activateLine(Number(line.dataset.i))
-      return
-    }
-    if (line && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-      e.preventDefault()
-      stopFollowing()
-      moveRowFocus(line, e.key === 'ArrowDown' ? 1 : -1)
-      return
-    }
-    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) stopFollowing()
+    // Scrolling the transcript by keyboard stops following, like a wheel does.
+    if (['PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) stopFollowing()
   })
   box.addEventListener('wheel', stopFollowing, { passive: true })
   box.addEventListener('touchmove', stopFollowing, { passive: true })
