@@ -106,6 +106,7 @@ Keys typed into fields, lists and sliders are left alone. On Linux, selected tex
 - Press play on a waiting reply to hear it now, **Skip** for the next one, or **Clear queue** to drop them all.
 - Replies you ask for yourself start at once, and the queue goes on after them.
 - A paused read holds the queue for 20 seconds. Then the next reply starts, and the paused one can be replayed from History.
+- When a saved agent reply is shown in the transcript, **Open agent** takes you to its Orca workspace, whether or not it is currently being read.
 
 ### When the panel is hidden
 

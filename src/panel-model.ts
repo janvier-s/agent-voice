@@ -451,6 +451,13 @@ export type TranscriptView =
   | { mode: 'preview'; label: string; meta: string; text: string }
   | { mode: 'empty'; text: string }
 
+/** A displayed agent reply can be opened from the transcript header. */
+export function openableReply(transcript: TranscriptView): HistoryEntry | null {
+  if (transcript.mode !== 'lines') return null
+  const entry = transcript.entry
+  return entry?.role === 'assistant' ? entry : null
+}
+
 /**
  * Sentence rows for a saved reply when the worker has not given its own: paragraphs and lines
  * first, then a break after . ! ? or an ellipsis that is followed by a space.

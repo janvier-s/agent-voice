@@ -203,6 +203,8 @@ h2 { margin: 0; }
 }
 .transcript-titles { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
 .transcript-titles .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.open-agent { flex: none; gap: 5px; }
+.open-agent svg { width: 14px; height: 14px; }
 .meta { color: var(--muted-fg); font-size: 11px; white-space: nowrap; }
 .transcript {
   position: relative;

@@ -127,6 +127,16 @@ async function seek(pid: number, sentence: number): Promise<void> {
   }
 }
 
+async function openAgent(id: string): Promise<void> {
+  try {
+    const result = await orca.plugin.request('voice.openEntry', { id })
+    if (result.ok) toast(result.message)
+    else showError(result.message)
+  } catch (error) {
+    showError(`Could not open the agent: ${errorText(error)}`)
+  }
+}
+
 async function testVoice(): Promise<void> {
   testing = true
   pending = { entry: null }
@@ -688,6 +698,7 @@ function renderTranscript(): void {
   const box = transcript()
   const title = $('transcript-title')
   const meta = $('transcript-meta')
+  const openAgentButton = $<HTMLButtonElement>('open-agent')
   const playBtn = $<HTMLButtonElement>('transcript-play')
 
   if (t.mode !== 'lines') {
@@ -696,6 +707,7 @@ function renderTranscript(): void {
     currentLine = -1
     following = true
     $('jump').hidden = true
+    openAgentButton.hidden = true
     playBtn.hidden = true
     title.textContent = t.mode === 'preview' ? t.label : 'Transcript'
     meta.textContent = t.mode === 'preview' ? t.meta : ''
@@ -710,6 +722,10 @@ function renderTranscript(): void {
   if (t.entry && !t.reading) ensureWorkerLines(t.entry)
   title.textContent = t.label
   meta.textContent = t.meta
+  const entry = M.openableReply(t)
+  openAgentButton.hidden = !entry
+  openAgentButton.title = entry?.workspace ? `Open ${entry.workspace} in Orca` : 'Open this agent in Orca'
+  openAgentButton.dataset.entry = entry?.id ?? ''
 
   // The same rows idle and while reading: rebuilt only when the sentences themselves change.
   const key = `l:${t.lines.join('\n')}`
@@ -1100,6 +1116,10 @@ function bind(): void {
   $('transcript-play').addEventListener('click', (e) => {
     const id = (e.currentTarget as HTMLElement).dataset.entry
     if (id) void speakEntry(id)
+  })
+  $('open-agent').addEventListener('click', (e) => {
+    const id = (e.currentTarget as HTMLElement).dataset.entry
+    if (id) void openAgent(id)
   })
   $('toast-close').addEventListener('click', () => toast(null))
   $('verse').addEventListener('click', () => void speakVerse())

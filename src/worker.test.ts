@@ -324,7 +324,8 @@ test('publishes history to the panel whenever the file changes', async () => {
         'workspace.list': {
           workspaces: [{ id: 'w1', kind: 'worktree', name: 'Scratch', project: null, projectId: null, path: dir, branch: 'main', hostId: 'local' }],
           truncated: false
-        }
+        },
+        'workspace.open': { opened: true }
       }
     })
     const worker = await mountWorker(main, { host })
@@ -333,6 +334,9 @@ test('publishes history to the panel whenever the file changes', async () => {
     const entries = () => (host.data().storage.voiceHistory as { entries?: { id: string; workspace?: string }[] } | undefined)?.entries ?? []
     for (let i = 0; i < 60 && !entries().some((e) => e.id === 'r1'); i++) await sleep(100)
     assert.equal(entries().find((e) => e.id === 'r1')?.workspace, 'Scratch')
+    assert.deepEqual(await worker.request('voice.openEntry', { id: 'r1' }), { ok: true, message: 'Opened Scratch.' })
+    assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'w1' })
+    assert.equal((await worker.request('voice.openEntry', { id: 'missing' })).ok, false)
     assert.equal((await worker.request('voice.clearHistory')).ok, true)
     assert.deepEqual(entries(), [])
     assert.deepEqual(main.readHistory(dir), [])
@@ -344,10 +348,11 @@ test('publishes history to the panel whenever the file changes', async () => {
 
 test('names the deepest workspace that contains a folder', () => {
   const list = [
-    { path: join(tmpdir(), 'a'), name: 'A' },
-    { path: join(tmpdir(), 'a', 'b'), name: 'B' }
+    { id: 'a', path: join(tmpdir(), 'a'), name: 'A' },
+    { id: 'b', path: join(tmpdir(), 'a', 'b'), name: 'B' }
   ]
   assert.equal(main.workspaceName(join(tmpdir(), 'a', 'b', 'src'), list), 'B')
+  assert.equal(main.workspaceFor(join(tmpdir(), 'a', 'b', 'src'), list)?.id, 'b')
   assert.equal(main.workspaceName(join(tmpdir(), 'a', 'x'), list), 'A')
   assert.equal(main.workspaceName(join(tmpdir(), 'ab'), list), 'ab')
 })

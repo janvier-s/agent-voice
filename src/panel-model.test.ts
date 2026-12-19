@@ -114,6 +114,28 @@ test('auto-read off with history on still shows the latest reply as sentence row
   assert.equal(M.transcriptView(activity(), history, config(), { entry: null }).mode, 'empty')
 })
 
+test('open-agent action is available for a displayed reply while idle, not for prompts or previews', () => {
+  const idleReply = M.transcriptView(activity(), history, config(), null)
+  assert.equal(M.openableReply(idleReply)?.id, 'a2')
+
+  const prompt = M.transcriptView(
+    activity({ phase: 'playing', entry: 'u1', lines: ['My prompt'] }),
+    history,
+    config(),
+    null
+  )
+  assert.equal(M.openableReply(prompt), null)
+
+  const unlinked = M.transcriptView(
+    activity(),
+    [{ id: 'unlinked', role: 'assistant', text: 'Reply without workspace metadata' }],
+    config(),
+    null
+  )
+  assert.equal(M.openableReply(unlinked)?.id, 'unlinked')
+  assert.equal(M.openableReply({ mode: 'preview', label: 'Selected text', meta: '', text: 'Copied' }), null)
+})
+
 test('one view: the same rows idle, while getting ready and while reading, so nothing jumps', () => {
   const known = { a2: ['Second reply.', 'It has two sentences.'] }
   const idle = M.transcriptView(activity(), history, config(), null, 0, known)
@@ -296,11 +318,11 @@ test('the panel files use no em dashes', () => {
 
 test('every action and the protocol requests are wired in the frame', () => {
   const ts = read('panel/panel.ts')
-  for (const name of ['voice.speakLast', 'voice.speakEntry', 'voice.speakSelection', 'voice.speakText', 'voice.seek', 'voice.pause', 'voice.resume', 'voice.previous', 'voice.next', 'voice.stop', 'voice.test', 'voice.history', 'voice.clearHistory', 'voice.prepareUninstall']) {
+  for (const name of ['voice.speakLast', 'voice.speakEntry', 'voice.openEntry', 'voice.speakSelection', 'voice.speakText', 'voice.seek', 'voice.pause', 'voice.resume', 'voice.previous', 'voice.next', 'voice.stop', 'voice.test', 'voice.history', 'voice.clearHistory', 'voice.prepareUninstall']) {
     assert.ok(ts.includes(`'${name}'`), name)
   }
   const html = read('panel/index.html')
-  for (const id of ['auto-read', 'last-reply', 'last-prompt', 'read-selection', 'transcript', 'jump', 'play', 'prev', 'next', 'stop', 'speed-pop', 'volume-pop', 'voice-pop', 'record-history', 'clear-history', 'workspace-filter', 'verse', 'cleanup']) {
+  for (const id of ['auto-read', 'last-reply', 'last-prompt', 'read-selection', 'transcript', 'open-agent', 'jump', 'play', 'prev', 'next', 'stop', 'speed-pop', 'volume-pop', 'voice-pop', 'record-history', 'clear-history', 'workspace-filter', 'verse', 'cleanup']) {
     assert.ok(html.includes(`id="${id}"`), id)
   }
   for (const key of ['recordHistory', 'readLinksAndIds', 'focusedWorkspaceOnly', 'muteBackground', 'opencodeIntegration']) {

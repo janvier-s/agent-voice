@@ -456,17 +456,23 @@ export function isMachineText(text: string): boolean {
   return /^(?:<[a-z][\w-]*(?:[\s>]|\/>)|Base directory for this skill:|This session is being continued from a previous conversation|──── From:|\[Agent mail\.)/i.test(text.trim())
 }
 
-export type Workspace = { path: string; name: string }
+export type Workspace = { id?: string; path: string; name: string }
 
-/** Name of the deepest workspace containing `cwd`, else the folder's own name. */
-export function workspaceName(cwd: string, workspaces: Workspace[]): string {
-  if (!cwd) return ''
+/** Deepest workspace containing `cwd`, if any. */
+export function workspaceFor(cwd: string, workspaces: Workspace[]): Workspace | null {
+  if (!cwd) return null
   const dir = resolve(cwd)
   let best: Workspace | null = null
   for (const w of workspaces) {
     if ((dir === w.path || dir.startsWith(w.path.endsWith(sep) ? w.path : w.path + sep)) && (!best || w.path.length > best.path.length)) best = w
   }
-  return best?.name ?? basename(dir)
+  return best
+}
+
+/** Name of the deepest workspace containing `cwd`, else the folder's own name. */
+export function workspaceName(cwd: string, workspaces: Workspace[]): string {
+  if (!cwd) return ''
+  return workspaceFor(cwd, workspaces)?.name ?? basename(resolve(cwd))
 }
 
 const claudeCwds = new Map<string, string>()

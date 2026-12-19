@@ -163,6 +163,8 @@ declare module 'orca' {
      * sentence). `PlaybackStatus.lines` is still the full list and `sentence` the absolute index.
      */
     'voice.speakEntry': { input: { id: string; startSentence?: number }; output: SpeakResult }
+    /** Opens the Orca workspace that produced a saved agent reply. */
+    'voice.openEntry': { input: { id: string }; output: SpeakResult }
     /**
      * The sentence rows a read of history entry `id` would publish as `PlaybackStatus.lines`
      * (same cleanup, Read links and IDs setting and split). No audio, no state change.

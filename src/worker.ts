@@ -27,6 +27,7 @@ import {
   readWorkspaceVoices,
   voiceDownloaded,
   type Workspace,
+  workspaceFor,
   workspaceName,
   runSpeakScript,
   statePath,
@@ -916,6 +917,20 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('voice.stop', () => stop('panel Stop button'))
   orca.panels.handle('voice.status', async () => readVoiceStatus(sync.dir))
   orca.panels.handle('voice.history', async () => ({ entries: await labelledHistory(orca, sync.dir) }))
+  orca.panels.handle('voice.openEntry', async (input) => {
+    const id = typeof input?.id === 'string' ? input.id.trim() : ''
+    const entry = id ? readHistory(sync.dir).find((item) => item.id === id) : undefined
+    if (!entry || entry.role !== 'assistant') return { ok: false, message: 'That reply is no longer available.' }
+    const cwd = entry.cwd || claudeSessionCwd(entry.sessionID ?? '')
+    if (!cwd) return { ok: false, message: 'This reply is not linked to an Orca workspace.' }
+    const result = await orca.host.call('workspace.list', { includeStatus: false })
+    const workspace = workspaceFor(cwd, result.workspaces
+      .filter((item) => item.path && item.name)
+      .map((item) => ({ id: item.id, path: resolve(item.path), name: item.name })))
+    if (!workspace?.id) return { ok: false, message: 'Could not find the workspace for this reply.' }
+    await orca.host.call('workspace.open', { workspaceId: workspace.id })
+    return { ok: true, message: `Opened ${workspace.name}.` }
+  })
   orca.panels.handle('voice.speakEntry', async (input) => {
     const id = typeof input?.id === 'string' ? input.id.trim() : ''
     if (!id) return { ok: false, message: 'No message selected.' }
