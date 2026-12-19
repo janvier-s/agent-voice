@@ -2,9 +2,9 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
-## 1.29.7
+## 1.29.8
 
-- Open agent works for an agent that finished its turn but is still open; it is refused only once the agent is closed.
+- Open agent works for any agent still listed in Orca, including chat agents (no terminal) and ones that finished their turn; it is refused only once the agent is closed.
 
 ## 1.29.6
 

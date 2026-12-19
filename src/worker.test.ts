@@ -329,7 +329,7 @@ test('publishes history to the panel whenever the file changes', async () => {
           agents: [
             { terminalId: 't1', title: 'Running', agent: 'claude', state: 'working', stateStartedAt: 1, sessionId: 'running-session' },
             { terminalId: 't2', title: 'Idle', agent: 'claude', state: 'done', stateStartedAt: 1, sessionId: 'idle-session' },
-            { terminalId: null, title: 'Closed', agent: 'claude', state: 'done', stateStartedAt: 1, sessionId: 'closed-session' }
+            { terminalId: null, title: 'Chat', agent: 'claude', state: 'done', stateStartedAt: 1, sessionId: 'chat-session' }
           ]
         },
         'workspace.open': { opened: true }
@@ -344,10 +344,11 @@ test('publishes history to the panel whenever the file changes', async () => {
     assert.equal(entries().find((e) => e.id === 'r1')?.workspace, 'Scratch')
     assert.deepEqual(await worker.request('voice.openEntry', { id: 'r1' }), { ok: true, message: 'Opened Scratch.' })
     assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'w1' })
-    writeFileSync(main.historyPath(dir), JSON.stringify([reply, closedReply, { ...reply, id: 'r3', sessionID: 'idle-session' }]), 'utf8')
+    writeFileSync(main.historyPath(dir), JSON.stringify([reply, closedReply, { ...reply, id: 'r3', sessionID: 'idle-session' }, { ...reply, id: 'r4', sessionID: 'chat-session' }]), 'utf8')
     assert.deepEqual(await worker.request('voice.openEntry', { id: 'r3' }), { ok: true, message: 'Opened Scratch.' })
+    assert.deepEqual(await worker.request('voice.openEntry', { id: 'r4' }), { ok: true, message: 'Opened Scratch.' })
     assert.deepEqual(await worker.request('voice.openEntry', { id: 'r2' }), { ok: false, message: 'That agent has finished, so there is nothing to open. Its reply stays in History.' })
-    assert.equal(host.callsOf('workspace.open').length, 2)
+    assert.equal(host.callsOf('workspace.open').length, 3)
     assert.equal((await worker.request('voice.openEntry', { id: 'missing' })).ok, false)
     assert.equal((await worker.request('voice.clearHistory')).ok, true)
     assert.deepEqual(entries(), [])
