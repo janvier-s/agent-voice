@@ -385,15 +385,11 @@ export default function Panel() {
       <Box grow minHeight={0} scroll="y" gap="md">
       <Row gap="sm" align="center">
         <Heading level={2}>AgentVoice</Heading>
-        <Button
-          size="sm"
-          variant="outline"
-          tone={s.enabled ? 'success' : 'neutral'}
-          tooltip={s.enabled ? 'Turn off automatic readback' : 'Turn on automatic readback'}
-          onPress={() => void savePatch({ enabled: !s.enabled })}
-        >
-          {s.enabled ? 'ON' : 'OFF'}
-        </Button>
+        <List label="Automatic readback">
+          <ListItem onPress={() => void savePatch({ enabled: !s.enabled })}>
+            <Badge tone={s.enabled ? 'success' : 'neutral'}>{s.enabled ? 'ON' : 'OFF'}</Badge>
+          </ListItem>
+        </List>
       </Row>
       {s.notice ? (
         <Text size="xs" tone="success">

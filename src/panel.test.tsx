@@ -255,14 +255,14 @@ test('setup errors stay visible once when Voice is folded or open', async () => 
   const host = hostWith({ setup: { phase: 'error', voice: settings.voice, message: 'Download failed.' } })
   const view = await mount(panel, { host })
   assert.equal(view.findAll({ type: 'Text', text: 'Download failed.' }).length, 1)
-  await view.press(view.findAll({ type: 'ListItem' })[0])
+  await view.press(view.findAll({ type: 'ListItem' }).find(item => item.text.startsWith('Voice'))!)
   assert.equal(view.findAll({ type: 'Text', text: 'Download failed.' }).length, 1)
 })
 
 test('folded Voice identifies online voices', async () => {
   const host = mockHost({ settings: { ...settings, voice: 'en-US-AndrewMultilingualNeural' } })
   const view = await mount(panel, { host })
-  await view.press(view.findAll({ type: 'ListItem' })[0])
+  await view.press(view.findAll({ type: 'ListItem' }).find(item => item.text.startsWith('Voice'))!)
   assert.ok(view.find({ type: 'Text', text: 'Andrew • Edge' }))
 })
 
@@ -283,11 +283,13 @@ test('Speed keeps the saved rate until a preset is selected', async () => {
 test('header, favourites and sentence transport work during playback', async () => {
   const host = hostWith({ playback: { phase: 'playing', sentence: 2, sentences: 3 } })
   const view = await mount(panel, { host })
-  await view.press({ type: 'Button', text: 'ON' })
+  assert.ok(view.find({ type: 'Badge', text: 'ON' }))
+  await view.press({ type: 'ListItem', text: 'ON' })
   assert.equal(host.data().settings.enabled, false)
-  await view.press({ type: 'Button', text: 'OFF' })
+  assert.ok(view.find({ type: 'Badge', text: 'OFF' }))
+  await view.press({ type: 'ListItem', text: 'OFF' })
   assert.equal(host.data().settings.enabled, true)
-  assert.ok(view.find({ type: 'Button', text: 'ON' }))
+  assert.ok(view.find({ type: 'ListItem', text: 'ON' }))
   await view.press({ type: 'IconButton', label: 'Add favourite' })
   assert.ok(view.find({ type: 'Select', label: 'Favourites' }))
   await view.press({ type: 'IconButton', label: 'Next sentence' })
