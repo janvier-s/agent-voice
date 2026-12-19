@@ -1145,6 +1145,11 @@ async function start(): Promise<void> {
     if (answer) history = answer.entries
   }
   render()
+  // Tell the worker this panel is showing; auto-read pauses when the heartbeats stop.
+  const beat = (visible: boolean) => { orca.plugin.request('voice.panelVisible', { visible }).catch(() => {}) }
+  beat(true)
+  setInterval(() => beat(true), 2_000)
+  addEventListener('pagehide', () => beat(false))
   // Relative times stay fresh.
   setInterval(render, 30_000)
 }

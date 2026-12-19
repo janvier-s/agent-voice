@@ -30,6 +30,7 @@ export type Config = {
   focusedWorkspaceOnly: boolean
   readLinksAndIds: boolean
   announceWorkspace: boolean
+  readWhenSidebarHidden: boolean
 }
 
 export const DEFAULTS: Config = {
@@ -42,7 +43,8 @@ export const DEFAULTS: Config = {
   opencodeIntegration: true,
   focusedWorkspaceOnly: true,
   readLinksAndIds: false,
-  announceWorkspace: true
+  announceWorkspace: true,
+  readWhenSidebarHidden: false
 }
 
 const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback)
@@ -59,7 +61,8 @@ export function parseSettings(values: Record<string, unknown>, current: Config =
     opencodeIntegration: bool(values.opencodeIntegration, current.opencodeIntegration),
     focusedWorkspaceOnly: bool(values.focusedWorkspaceOnly, current.focusedWorkspaceOnly),
     readLinksAndIds: bool(values.readLinksAndIds, current.readLinksAndIds),
-    announceWorkspace: bool(values.announceWorkspace, current.announceWorkspace)
+    announceWorkspace: bool(values.announceWorkspace, current.announceWorkspace),
+    readWhenSidebarHidden: bool(values.readWhenSidebarHidden, current.readWhenSidebarHidden)
   }
 }
 
