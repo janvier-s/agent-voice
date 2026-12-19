@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-voice",
   "name": "AgentVoice",
-  "version": "1.24.3",
+  "version": "1.24.4",
   "icon": "images/icon.png",
   "license": "MIT",
   "description": "Reads AI agent replies aloud in Orca with local Piper voices or Microsoft Edge neural voices, including automatic OpenCode 1/2 readback, replay of recent replies and prompts, and clipboard selection readback. Sidebar panel for language, voice, speed and volume, plus status bar toggle and hotkeys.",

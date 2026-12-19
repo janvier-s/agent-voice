@@ -292,7 +292,7 @@ type ViewState = {
   optionsOpen: boolean
   who: Who
   workspace: string
-  /** History list shown (default) or folded away. */
+  /** History is folded until opened. */
   historyOpen?: boolean
   /** Show Microsoft Edge (online) voices; off by default, Piper only. */
   edgeVoices?: boolean
@@ -303,7 +303,7 @@ type ViewState = {
 }
 
 /** Which sections are open and how the history is filtered, kept across panel reloads. */
-const VIEW_DEFAULTS: ViewState = { voiceOpen: false, optionsOpen: false, who: 'all', workspace: 'all', edgeVoices: false }
+const VIEW_DEFAULTS: ViewState = { voiceOpen: false, historyOpen: false, optionsOpen: false, who: 'all', workspace: 'all', edgeVoices: false }
 
 const viewState = atom<ViewState>('view', VIEW_DEFAULTS, {
   persist: 'plugin',
@@ -334,20 +334,12 @@ function EntryButton({ entry, activity }: { entry: HistoryEntry; activity: Activ
   if (playback.entry === entry.id && playback.phase === 'loading') return <Spinner label="Preparing" labelHidden />
   if (playback.entry === entry.id && playback.phase === 'playing') {
     return playback.paused ? (
-      <Button icon="play" variant="outline" size="sm" onPress={() => void playbackRequest('voice.resume')}>
-        Resume
-      </Button>
+      <IconButton icon="play" label="Resume message" variant="outline" onPress={() => void playbackRequest('voice.resume')} />
     ) : (
-      <Button icon="pause" variant="outline" size="sm" onPress={() => void playbackRequest('voice.pause')}>
-        Pause
-      </Button>
+      <IconButton icon="pause" label="Pause message" variant="outline" onPress={() => void playbackRequest('voice.pause')} />
     )
   }
-  return (
-    <Button variant="outline" size="sm" onPress={() => void speakEntry(entry.id)}>
-      Read
-    </Button>
-  )
+  return <IconButton icon="play" label="Read message" variant="outline" onPress={() => void speakEntry(entry.id)} />
 }
 
 export function setup(ctx: PanelContext): void {
@@ -380,15 +372,10 @@ export default function Panel() {
 
   return (
     <Stack gap="md">
-      <Stack gap="xs">
-        <Row gap="sm" align="center">
-          <Heading level={2}>AgentVoice</Heading>
-          <Badge tone={s.enabled ? 'success' : 'neutral'}>{s.enabled ? 'ON' : 'OFF'}</Badge>
-        </Row>
-        <Text muted size="xs">
-          Speak replies from Antigravity, Claude Code, Codex and OpenCode.
-        </Text>
-      </Stack>
+      <Row gap="sm" align="center">
+        <Heading level={2}>AgentVoice</Heading>
+        <Badge tone={s.enabled ? 'success' : 'neutral'}>{s.enabled ? 'ON' : 'OFF'}</Badge>
+      </Row>
 
       <PlaybackView activity={activity} busy={s.busy !== null} />
       {s.notice ? (
@@ -403,7 +390,12 @@ export default function Panel() {
       ) : null}
 
       {!view.voiceOpen ? setupStatus : null}
-      <Section title="Voice" open={view.voiceOpen} onToggle={(open) => updateView({ voiceOpen: open })}>
+      <Section
+        title="Voice"
+        summary={isLocal(s.voice) ? voiceName(s.voice) : `${voiceName(s.voice)} • Edge`}
+        open={view.voiceOpen}
+        onToggle={(open) => updateView({ voiceOpen: open })}
+      >
         <Stack gap="md">
           <OptionSwitch
             label="Edge voices"
@@ -497,7 +489,7 @@ export default function Panel() {
         ) : null}
       </Stack>
 
-      <Section title="History" open={view.historyOpen !== false} onToggle={(open) => updateView({ historyOpen: open })}>
+      <Section title="History" open={view.historyOpen === true} onToggle={(open) => updateView({ historyOpen: open })}>
           <RadioGroup
             label="Who"
             labelHidden
@@ -600,13 +592,18 @@ function setEdgeVoices(on: boolean, lang: string): void {
 }
 
 /** A section that folds away: the whole title line toggles it, with a marker on the right. */
-function Section(props: { title: string; open: boolean; onToggle: (open: boolean) => void; children?: OrcaNode }) {
+function Section(props: { title: string; summary?: string; open: boolean; onToggle: (open: boolean) => void; children?: OrcaNode }) {
   return (
     <Stack gap="sm">
       <List label={props.title}>
         <ListItem onPress={() => props.onToggle(!props.open)}>
-          <Row justify="between" align="center">
+          <Row gap="sm" justify="between" align="center">
             <SectionTitle>{props.title}</SectionTitle>
+            {!props.open && props.summary ? (
+              <Box grow>
+                <Text muted size="xs" truncate>{props.summary}</Text>
+              </Box>
+            ) : null}
             <Heading level={2}>{props.open ? '−' : '+'}</Heading>
           </Row>
         </ListItem>

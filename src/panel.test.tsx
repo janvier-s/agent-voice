@@ -38,10 +38,11 @@ test('a pressed Read turns into a spinner, and labels show the workspace', async
     }
   })
   const view = await mount(panel, { host })
+  await view.press(view.findAll({ type: 'ListItem' }).find((item) => item.text.startsWith('History'))!)
   assert.ok(view.find({ text: 'Work' }))
   assert.equal(view.find({ type: 'Spinner' }), null)
-  const reads = view.findAll({ type: 'Button', text: 'Read' })
-  await view.press(reads[reads.length - 1])
+  await view.press({ type: 'IconButton', label: 'Read message' })
+
   assert.ok(view.find({ type: 'Spinner', label: 'Preparing' }))
   assert.equal((view.persisted.storage.voiceActivity as { requested: unknown }).requested !== null, true)
 })
@@ -77,13 +78,14 @@ const order = (tree: string, labels: string[]) => labels.map((l) => tree.indexOf
 
 test('sections run header, Voice, Read again, Read selected text, History, Options', async () => {
   const view = await mount(panel, { host: hostWith({ playback: { phase: 'playing', sentence: 1, sentences: 3 } }) })
+  await view.press(view.findAll({ type: 'ListItem' }).find((item) => item.text.startsWith('History'))!)
   const tree = JSON.stringify(view.tree())
-  assert.ok(tree.includes('Speak replies from Antigravity, Claude Code, Codex and OpenCode.'))
+  assert.equal(tree.includes('Speak replies from'), false)
   assert.equal(tree.includes('\u2014'), false, 'no em dashes')
-  const at = order(tree, ['Speak replies from', '"Voice"', 'Read again', 'Read selected text', '"History"', '"Options"'])
+  const at = order(tree, ['AgentVoice', '"Voice"', 'Read again', 'Read selected text', '"History"', '"Options"'])
   assert.ok(at.every((i) => i >= 0), JSON.stringify(at))
   assert.deepEqual([...at].sort((x, y) => x - y), at)
-  // "Read last" buttons and refresh sit above the list.
+  // Replay actions precede history filters and messages.
   const list = order(tree, ["Agent's last reply", 'My last prompt', '"History"', 'All workspaces', 'Posting of Vol. 2'])
   assert.deepEqual([...list].sort((x, y) => x - y), list)
 })
@@ -97,6 +99,7 @@ test('the primary-selection note only shows on Linux', async () => {
 
 test('history filters by speaker and workspace', async () => {
   const view = await mount(panel, { host: hostWith() })
+  await view.press(view.findAll({ type: 'ListItem' }).find((item) => item.text.startsWith('History'))!)
   await view.select({ label: 'Who' }, 'user')
   assert.equal(view.find({ text: /Posting of Vol. 2/ }), null)
   assert.ok(view.find({ text: /Ship it/ }))
@@ -110,12 +113,14 @@ test('history filters by speaker and workspace', async () => {
 
 test('the entry being read shows Pause, then Resume while paused', async () => {
   const playing = await mount(panel, { host: hostWith({ playback: { phase: 'playing', entry: 'a', sentence: 1 } }) })
-  assert.ok(playing.find({ type: 'Button', text: 'Pause' }))
-  await playing.press({ type: 'Button', text: 'Pause' })
+  await playing.press(playing.findAll({ type: 'ListItem' }).find((item) => item.text.startsWith('History'))!)
+  assert.ok(playing.find({ type: 'IconButton', label: 'Pause message' }))
+  await playing.press({ type: 'IconButton', label: 'Pause message' })
   assert.equal(playing.host.callsOf('plugin.request').some((c) => JSON.stringify(c).includes('voice.pause')), true)
   const paused = await mount(panel, { host: hostWith({ playback: { phase: 'playing', entry: 'a', paused: true } }) })
-  assert.ok(paused.find({ type: 'Button', text: 'Resume' }))
-  assert.equal(paused.find({ type: 'Button', text: 'Pause' }), null)
+  await paused.press(paused.findAll({ type: 'ListItem' }).find((item) => item.text.startsWith('History'))!)
+  assert.ok(paused.find({ type: 'IconButton', label: 'Resume message' }))
+  assert.equal(paused.find({ type: 'IconButton', label: 'Pause message' }), null)
 })
 
 test('the progress bar toggles Pause and Resume next to Stop', async () => {
@@ -138,6 +143,7 @@ test('layout details: Try this voice under Voice, Read before its hint, filters 
     host: hostWith(),
     persisted: { plugin: { view: { voiceOpen: true, optionsOpen: false, who: 'all', workspace: 'all' } } }
   })
+  await view.press(view.findAll({ type: 'ListItem' }).find((item) => item.text.startsWith('History'))!)
   const tree = JSON.stringify(view.tree())
   const at = (l: string) => tree.indexOf(l)
   assert.ok(at('Try this voice') >= 0)
@@ -150,6 +156,7 @@ test('layout details: Try this voice under Voice, Read before its hint, filters 
 
 test('history follows the worker without a refresh, and the voice note names the engine', async () => {
   const view = await mount(panel, { host: hostWith() })
+  await view.press(view.findAll({ type: 'ListItem' }).find((item) => item.text.startsWith('History'))!)
   assert.ok(view.find({ text: /Posting of Vol. 2/ }))
   const edge = await mount(panel, {
     host: mockHost({ settings: { ...settings, voice: 'en-US-AndrewMultilingualNeural' }, storage: { voiceActivity: activity() } }),
@@ -224,10 +231,10 @@ test('Voice, History and Options fold away when their whole title line is presse
   const header = (title: string) => view.findAll({ type: 'ListItem' }).find((e) => e.text.startsWith(title))!
   assert.ok(view.find({ type: 'List', label: 'Voice' }))
   assert.ok(view.find({ type: 'List', label: 'Options' }))
-  assert.ok(view.find({ text: /Posting of Vol. 2/ }))
-  assert.ok(header('History').text.endsWith('−'))
-  assert.ok(header('Voice').text.endsWith('+'))
-  await view.press(header('History'))
+  for (const title of ['Voice', 'History', 'Options']) assert.ok(header(title).text.endsWith('+'))
+  assert.ok(header('Voice').text.includes('Lessac'))
+  await view.press(header('Voice'))
+  assert.equal(header('Voice').text.includes('Lessac'), false)
   assert.equal(view.find({ text: /Posting of Vol. 2/ }), null)
   assert.ok(header('History').text.endsWith('+'))
   assert.equal(view.find({ label: 'Who' }), null)
@@ -249,4 +256,10 @@ test('setup errors stay visible once when Voice is folded or open', async () => 
   assert.equal(view.findAll({ type: 'Text', text: 'Download failed.' }).length, 1)
   await view.press(view.findAll({ type: 'ListItem' })[0])
   assert.equal(view.findAll({ type: 'Text', text: 'Download failed.' }).length, 1)
+})
+
+test('folded Voice identifies online voices', async () => {
+  const host = mockHost({ settings: { ...settings, voice: 'en-US-AndrewMultilingualNeural' } })
+  const view = await mount(panel, { host })
+  assert.ok(view.find({ type: 'Text', text: 'Andrew • Edge' }))
 })
