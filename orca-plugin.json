@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-voice",
   "name": "AgentVoice",
-  "version": "1.25.21",
+  "version": "1.25.22",
   "icon": "images/icon.png",
   "license": "MIT",
   "description": "Hear your coding agents' replies read aloud while you keep working, in natural voices that run offline or online. Follow along word by word, click any sentence to jump there, and replay anything from History.",
@@ -313,33 +313,33 @@
   "publisher": "janvier-s",
   "cover": {
     "path": "images/cover.png",
-    "alt": "The AgentVoice panel reading a reply aloud, the current sentence lit up and the spoken word marked, beside the headline Hear what your agents say"
+    "alt": "Hear your agents: a close-up of the AgentVoice player with a big pause button and the spoken word highlighted, beside the robot logo"
   },
   "screenshots": [
     {
       "path": "images/screenshot-1-player.png",
-      "alt": "Close-up of the transcript with the sentence being read highlighted and the current word marked, above the round play button and player controls",
-      "caption": "Follow along word by word"
+      "alt": "Follow every word: a close-up of the transcript with the spoken word highlighted above the player",
+      "caption": "Follow every word"
     },
     {
       "path": "images/screenshot-2-controls.png",
-      "alt": "Two light theme panels, one with the speed popup open and one with the voice popup showing engine, language and voice",
-      "caption": "Speed, volume and voice popups"
+      "alt": "Change voice live: a close-up of the voice popup with engine, language, voice and favourites",
+      "caption": "Change voice while it reads"
     },
     {
       "path": "images/screenshot-3-history.png",
-      "alt": "History page listing recent agent replies and prompts from several workspaces, each with a play button",
+      "alt": "Replay any reply: a close-up of the History page with recent replies and prompts",
       "caption": "Replay any reply from History"
     },
     {
       "path": "images/screenshot-4-voices.png",
-      "alt": "Settings page with the voice picker and options such as current workspace only and skip background runs",
-      "caption": "Pick a voice and set it up your way"
+      "alt": "Voices, even offline: a close-up of the voice picker on the Settings page",
+      "caption": "Pick a voice, even offline"
     },
     {
       "path": "images/screenshot-5-themes.png",
-      "alt": "The same panel side by side in a light theme and a dark theme",
-      "caption": "Matches light and dark themes"
+      "alt": "Fits your theme: the panel in a light theme beside the same panel in a dark theme",
+      "caption": "Fits light and dark themes"
     }
   ]
 }

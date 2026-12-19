@@ -2,6 +2,18 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.25.22
+
+- New cover and screenshots: much bigger text and close-ups of the panel.
+
+## 1.25.21
+
+- Panel icons: new ones for the skip and verse buttons, and an icon that shows whether Auto-read is on.
+
+## 1.25.20
+
+- Panel icons: new ones for the Player tab and Read selection.
+
 ## 1.25.19
 
 - Status bar tooltips are one short line: the state, and what a click does.

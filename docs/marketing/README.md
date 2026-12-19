@@ -6,12 +6,12 @@ sample data. No real history, workspace names or paths appear in them.
 | File | What it shows |
 | --- | --- |
 | `images/icon.png` | Plugin icon, from `logo/bot-waves-no-ear-app.svg` |
-| `images/cover.png` | Hero: the panel reading a reply, word highlighted |
-| `images/screenshot-1-player.png` | Close-up of the transcript and player |
-| `images/screenshot-2-controls.png` | Speed and voice popups, light theme |
-| `images/screenshot-3-history.png` | History page |
-| `images/screenshot-4-voices.png` | Settings page with the voice picker |
-| `images/screenshot-5-themes.png` | Light and dark side by side |
+| `images/cover.png` | "Hear your agents.": the player up close, light panel on a dark canvas |
+| `images/screenshot-1-player.png` | "Follow every word.": transcript and player up close |
+| `images/screenshot-2-controls.png` | "Change voice live.": voice popup, light theme |
+| `images/screenshot-3-history.png` | "Replay any reply.": History page |
+| `images/screenshot-4-voices.png` | "Voices, even offline.": voice picker, light theme |
+| `images/screenshot-5-themes.png` | "Fits your theme.": light and dark side by side |
 
 All are 1600 x 1000 lossless PNG (icon 512 x 512), within Orca's limits: cover 1024 KB,
 screenshots 1536 KB each and 8 MB together, icon 256 KB.
@@ -43,12 +43,12 @@ The tooling lives outside the plugin, in
 - `serve.py`: static server on `127.0.0.1:8765` with caching off.
 - `shoot.sh <pageId> <scene> <theme> <out>`: renders a scene (`idle`, `reading`, `history`,
   `settings`) at 2x in Orca's built-in browser and saves it to `shots/`.
-- `compose.html` and `compose.sh <pageId>`: lays the shots on 1600 x 1000 canvases with a
-  headline (`cover`, `s1` to `s5`) and saves them to `out/`.
+- `compose.html` and `compose.sh <pageId>`: lays out the 1600 x 1000 canvases (`cover`, `s1` to
+  `s5`) and saves them to `out/`. Each has a huge headline of two or three words and a window on the live
+  harness, scaled up so it stays sharp. Check the cover at 320 px wide: it must read instantly.
 - `logo5/make.py` writes the logo SVGs; `logo5/render.sh` renders an SVG with a transparent background (shot on black and white,
   alpha recovered by `matte.py`); `logo5/sheet2.py` makes the legibility sheet.
 
 Steps: `./build.sh`, `python3 serve.py &`, open a tab with
-`orca tab create --url http://127.0.0.1:8765/harness/index.html --json`, run `shoot.sh` for each
-scene and theme, then `compose.sh`, then copy `out/*.raw.png` into `images/` with
+`orca tab create --url http://127.0.0.1:8765/compose.html --json`, then `compose.sh`, then copy `out/*.raw.png` into `images/` with
 `magick <in> -strip -define png:compression-level=9 <out>`.

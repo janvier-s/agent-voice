@@ -2,7 +2,7 @@
 
 **Hear what your agents say.** AgentVoice reads every Claude Code, Codex, OpenCode and Antigravity reply aloud in Orca, so you can look away from the screen and still know what happened.
 
-![The AgentVoice panel reading a reply aloud, the current sentence lit up and the spoken word marked](images/cover.png)
+![Hear your agents: the AgentVoice player up close, with the spoken word highlighted](images/cover.png)
 
 ## Highlights
 
@@ -16,10 +16,10 @@
 
 | | |
 | --- | --- |
-| ![Close-up of the transcript with the current word marked above the player](images/screenshot-1-player.png) | ![Speed and voice popups in a light theme](images/screenshot-2-controls.png) |
-| ![History page with recent replies and prompts](images/screenshot-3-history.png) | ![Settings page with the voice picker and options](images/screenshot-4-voices.png) |
+| ![Follow every word: the transcript with the spoken word highlighted](images/screenshot-1-player.png) | ![Change voice live: the voice popup](images/screenshot-2-controls.png) |
+| ![Replay any reply: the History page](images/screenshot-3-history.png) | ![Voices, even offline: the voice picker](images/screenshot-4-voices.png) |
 
-![The same panel in a light theme and a dark theme](images/screenshot-5-themes.png)
+![Fits your theme: the panel in a light and a dark theme](images/screenshot-5-themes.png)
 
 ## Requirements
 
