@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.28.2
+
+- Removed the Previous button and the separate Skip button. Next now skips to the next waiting reply (with the waiting count) and is off when none is waiting. Sentence stepping stays on the keys and global shortcuts.
+
 ## 1.28.1
 
 - Open agent also shows while a reply is read live or queued, not only after it finishes.

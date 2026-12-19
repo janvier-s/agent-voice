@@ -368,7 +368,7 @@ test('every action and the protocol requests are wired in the frame', () => {
     assert.ok(ts.includes(`'${name}'`), name)
   }
   const html = read('panel/index.html')
-  for (const id of ['auto-read', 'last-reply', 'last-prompt', 'read-selection', 'transcript', 'open-agent', 'jump', 'play', 'prev', 'next', 'stop', 'speed-pop', 'volume-pop', 'voice-pop', 'record-history', 'clear-history', 'workspace-filter', 'verse', 'cleanup']) {
+  for (const id of ['auto-read', 'last-reply', 'last-prompt', 'read-selection', 'transcript', 'open-agent', 'jump', 'play', 'next', 'stop', 'speed-pop', 'volume-pop', 'voice-pop', 'record-history', 'clear-history', 'workspace-filter', 'verse', 'cleanup']) {
     assert.ok(html.includes(`id="${id}"`), id)
   }
   for (const key of ['recordHistory', 'readLinksAndIds', 'focusedWorkspaceOnly', 'muteBackground', 'opencodeIntegration']) {
@@ -442,7 +442,7 @@ test('announceWorkspace is a setting, on by default, with a Settings switch', ()
   const html = read('panel/index.html')
   assert.ok(html.includes('data-setting="announceWorkspace"'))
   assert.ok(html.includes('Say the workspace name before a reply from another workspace'))
-  for (const id of ['skip', 'queue-badge', 'up-next', 'up-next-list', 'clear-queue']) assert.ok(html.includes(`id="${id}"`), id)
+  for (const id of ['next', 'queue-badge', 'up-next', 'up-next-list', 'clear-queue']) assert.ok(html.includes(`id="${id}"`), id)
   const ts = read('panel/panel.ts')
   assert.ok(ts.includes("queueCommand('voice.skip')") && ts.includes("queueCommand('voice.clearQueue')"))
 })
@@ -484,7 +484,7 @@ test('held replies are marked, and Skip counts only the ones it can start', () =
   assert.deepEqual([onlyHeld.count, onlyHeld.ready], [1, 0])
   assert.equal(M.queueView(activity({ phase: 'playing', queued: 2 })).ready, 2)
   const ts = read('panel/panel.ts')
-  assert.ok(ts.includes('skip.hidden = q.ready === 0'), 'Skip hides when only held replies wait')
+  assert.ok(ts.includes('skip.disabled = q.ready === 0'), 'Skip is disabled when only held replies wait')
   assert.ok(ts.includes('M.badgeText(q.ready)'))
 })
 

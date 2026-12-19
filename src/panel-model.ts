@@ -470,7 +470,7 @@ export function playerView(activity: Activity, history: readonly HistoryEntry[],
       description: `${playback.paused ? 'Paused' : 'Reading'} ${title}, sentence ${sentencePosition(playback)}`,
       progress: total ? Math.min(1, Math.max(0, (at - 1) / total)) : null,
       canPrevious: true,
-      canNext: !!playback.estimated || !total || at < total || (playback.queued ?? playback.queue?.length ?? 0) > 0,
+      canNext: !!playback.estimated || !total || at < total ,
       canStop: true
     }
   }

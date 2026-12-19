@@ -471,8 +471,6 @@ function renderPlayer(): void {
   paintProgress()
   once('tooltips', platform(), drawTooltips)
   renderQueue()
-  $<HTMLButtonElement>('prev').disabled = !p.canPrevious
-  $<HTMLButtonElement>('next').disabled = !p.canNext
   $<HTMLButtonElement>('stop').disabled = !p.canStop
 
   const speed = M.speedLabel(config.rate)
@@ -877,8 +875,8 @@ function historyRow(entry: HistoryEntry, state: M.EntryState, when: string): HTM
 
 function renderQueue(): void {
   const q = M.queueView(activity)
-  const skip = $<HTMLButtonElement>('skip')
-  skip.hidden = q.ready === 0
+  const skip = $<HTMLButtonElement>('next')
+  skip.disabled = q.ready === 0
   $('queue-badge').textContent = q.ready ? M.badgeText(q.ready) : ''
   const label = `Skip to the next reply, ${q.ready} waiting`
   skip.setAttribute('aria-label', label)
@@ -934,8 +932,6 @@ const chord = (command: string) => K.globalChord(command, platform())
 /** Tooltips name the keys: panel keys and the global hotkey. */
 function drawTooltips(): void {
   const tips: [string, string, (string | null)[]][] = [
-    ['prev', 'Previous sentence', ['Left', chord('agent-voice.previous')]],
-    ['next', 'Next sentence (next reply when one is waiting)', ['Right', chord('agent-voice.next')]],
     ['stop', 'Stop', [chord('agent-voice.stop')]],
     ['last-reply', 'Read the last reply in this workspace', []],
     ['last-prompt', 'Read my last prompt', [chord('agent-voice.read-last-user')]],
@@ -1304,15 +1300,8 @@ function bind(): void {
 
   // Player bar
   $('play').addEventListener('click', onPlay)
-  $('prev').addEventListener('click', () => void command('voice.previous'))
-  // With a reply waiting, the Next button moves to it; the arrow keys keep stepping by sentence.
-  $('next').addEventListener('click', () => {
-    const pb = activity.playback
-    if ((pb.queued ?? pb.queue?.length ?? 0) > 0) void queueCommand('voice.skip')
-    else void command('voice.next')
-  })
+  $('next').addEventListener('click', () => void queueCommand('voice.skip'))
   $('stop').addEventListener('click', () => void stop())
-  $('skip').addEventListener('click', () => void queueCommand('voice.skip'))
   $('clear-queue').addEventListener('click', () => void queueCommand('voice.clearQueue'))
   for (const name of POPS) {
     $(`${name}-btn`).addEventListener('click', () => openPopover(popover === name ? null : name))

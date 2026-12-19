@@ -49,8 +49,8 @@ export function parsePiperCatalog(value: unknown): PiperCatalogVoice[] {
     const configPath = `${modelPath}.json`
     const cardPath = `${prefix}MODEL_CARD`
     const model = modelPath ? files[modelPath] as Record<string, unknown> : null
-    const english = language.name_english
-    const country = language.country_english
+    const english = language?.name_english
+    const country = language?.country_english
     if (!(modelPath in files) || !(configPath in files) || !(cardPath in files)
       || !model || typeof model.size_bytes !== 'number' || !Number.isSafeInteger(model.size_bytes) || model.size_bytes <= 0
       || typeof english !== 'string' || !english
