@@ -1,9 +1,9 @@
 // File and Python I/O shared by the worker. `.voice-state` in the voice folder is the single
 // source of truth; every write goes through speak_response.py so it shares the hook's lock.
 import { spawn } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { HistoryEntry, PlaybackStatus, SetupStatus, VoiceStatus } from './protocol'
 import { DEFAULT_VOICE } from './voices'
@@ -217,7 +217,9 @@ export async function toggleVoiceState(voiceDir: string, key: ToggleKey): Promis
 
 /** Stops playback and cancels queued replies. Resolves true when a clip was playing. */
 export async function stopPlayback(voiceDir: string, reason: string): Promise<boolean> {
-  return (await runChecked(voiceDir, ['--stop', '--reason', reason])) === 'stopped'
+  const reply = await runChecked(voiceDir, ['--stop', '--reason', reason])
+  if (reply !== 'stopped' && reply !== 'idle') throw new Error('Playback stop was not confirmed')
+  return reply === 'stopped'
 }
 
 // --- Files the worker keeps in sync ---------------------------------------------------------
@@ -258,6 +260,42 @@ export function openCodePluginsDir(env: Record<string, string | undefined> = pro
   return join(configHome, 'opencode', 'plugins')
 }
 
+function openCodePair(voiceDir: string, pluginsDir: string) {
+  return [
+    { path: join(pluginsDir, 'agent-voice.js'), bytes: readFileSync(BUNDLED_OPENCODE_PLUGIN) },
+    { path: join(pluginsDir, 'agent-voice.config.json'), bytes: Buffer.from(`${JSON.stringify({ enabled: true, voiceDir }, null, 2)}\n`) }
+  ]
+}
+
+type IntegrationFile = ReturnType<typeof openCodePair>[number]
+
+function checkDirectory(dir: string): void {
+  if (!isAbsolute(dir) || dir.split(sep).includes('..')) throw new Error('Ambiguous directory')
+  for (let path = dir; ; path = dirname(path)) {
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (stat && (!stat.isDirectory() || stat.isSymbolicLink())) throw new Error('Linked or invalid directory')
+    if (dirname(path) === path) break
+  }
+}
+
+function matchesInstalledFile({ path, bytes }: IntegrationFile): boolean {
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (!stat) return false
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
+      (process.getuid && stat.uid !== process.getuid()) || stat.size !== bytes.length ||
+      !readFileSync(path).equals(bytes)) {
+    throw new Error('Modified, linked or foreign OpenCode file')
+  }
+  return true
+}
+
+function installedPair(pair: IntegrationFile[]): boolean {
+  checkDirectory(dirname(pair[0].path))
+  const [script, config] = pair.map(matchesInstalledFile)
+  if (script !== config) throw new Error('Incomplete OpenCode installation')
+  return script
+}
+
 export function syncOpenCodeIntegration(
   voiceDir: string,
   enabled = true,
@@ -265,12 +303,37 @@ export function syncOpenCodeIntegration(
 ): { installed: boolean; enabled: boolean; pluginPath: string; configPath: string } {
   const pluginPath = join(pluginsDir, 'agent-voice.js')
   const configPath = join(pluginsDir, 'agent-voice.config.json')
-  // Disabling is stored in .voice-state; never touch global files on this path.
   if (enabled) {
-    writeFileIfChanged(pluginPath, readFileSync(BUNDLED_OPENCODE_PLUGIN, 'utf8'))
-    writeFileIfChanged(configPath, `${JSON.stringify({ enabled, voiceDir }, null, 2)}\n`)
+    // Never turn a modified or foreign pair into a cleanup candidate on startup.
+    const pair = openCodePair(voiceDir, pluginsDir)
+    if (!installedPair(pair)) {
+      mkdirSync(pluginsDir, { recursive: true })
+      checkDirectory(pluginsDir)
+      for (const file of pair) writeFileSync(file.path, file.bytes, { flag: 'wx' })
+    }
   }
   return { installed: existsSync(pluginPath), enabled, pluginPath, configPath }
+}
+
+export function removeOpenCodeIntegration(voiceDir: string, pluginsDir = openCodePluginsDir()) {
+  let removed = 0
+  try {
+    const pair = openCodePair(voiceDir, pluginsDir)
+    if (!installedPair(pair)) return { ok: true, message: 'No OpenCode files found.' }
+    checkDirectory(voiceDir)
+    for (const file of pair) {
+      checkDirectory(pluginsDir)
+      if (!matchesInstalledFile(file)) throw new Error('File changed during cleanup')
+      unlinkSync(file.path)
+      removed++
+    }
+    return { ok: true, message: 'Removed both AgentVoice files from OpenCode.' }
+  } catch {
+    const reason = removed
+      ? 'Partial cleanup. Removed agent-voice.js but could not remove agent-voice.config.json.'
+      : 'Skipped OpenCode cleanup. The files are modified, linked, inaccessible or ownership is uncertain.'
+    return { ok: false, message: `${reason} Review ${pluginsDir} manually.` }
+  }
 }
 
 export function readHistory(voiceDir: string): HistoryEntry[] {

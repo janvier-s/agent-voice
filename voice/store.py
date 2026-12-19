@@ -323,7 +323,10 @@ def record_history(user_text="", assistant_text="", source="", session_id="", cw
     if not user_text and not assistant_text:
         return
     with state_lock():
-        if not load_state().get("record_history", True):
+        state = load_state()
+        if source == "opencode" and not state.get("opencode_integration", True):
+            return
+        if not state.get("record_history", True):
             return
         entries = load_history()
         if (

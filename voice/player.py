@@ -152,7 +152,7 @@ def clear_pidfile(pid):
         pass
 
 
-def stop_previous(reason="stop"):
+def stop_previous(reason="stop", strict=False):
     """Cancel the current clip and every queued worker from older generations."""
     killed = False
     store.set_paused(None)
@@ -163,7 +163,8 @@ def stop_previous(reason="stop"):
             tmp.write_text(str(generation), encoding="utf-8")
             os.replace(tmp, store.STOP_GENERATION)
         except Exception:
-            pass
+            if strict:
+                raise
         try:
             pid = int(store.PIDFILE.read_text(encoding="utf-8").strip())
         except Exception:
@@ -172,15 +173,18 @@ def stop_previous(reason="stop"):
             try:
                 if os.name == "nt":
                     subprocess.run(
-                        ["taskkill", "/F", "/PID", str(pid)],
+                        ["taskkill", "/F", "/PID", str(pid)], check=strict,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
                 else:
                     os.kill(pid, signal.SIGKILL)
                 killed = True
-            except Exception:
+            except ProcessLookupError:
                 pass
+            except Exception:
+                if strict:
+                    raise
         # A newer worker may publish only after this lock is released. Never
         # erase its PID while cleaning up the process stopped above.
         clear_pidfile(pid)

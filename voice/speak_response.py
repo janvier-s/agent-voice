@@ -270,7 +270,7 @@ def main():
         elif args.toggle_state:
             toggle_state_mode()
         elif args.stop:
-            print("stopped" if player.stop_previous(args.reason) else "idle")
+            print("stopped" if player.stop_previous(args.reason, strict=True) else "idle")
         elif args.speak_entry:
             _report(speak_history_entry(args.speak_entry))
         elif args.speak_history:
@@ -322,7 +322,7 @@ def main():
     except Exception as exc:
         store.log_error(f"speak_response {' '.join(sys.argv[1:2]) or 'hook'} failed", exc)
         # State writes must report failure to the Orca worker; hooks must never fail.
-        sys.exit(1 if args.jump or args.clear_history or args.seek or args.write_state or args.toggle_state else 0)
+        sys.exit(1 if args.stop or args.jump or args.clear_history or args.seek or args.write_state or args.toggle_state else 0)
     sys.exit(0)
 
 

@@ -360,6 +360,7 @@ class SpeakResponseTests(unittest.TestCase):
                 mock.patch.object(sr.sys, "stdin", new=io.StringIO(payload)):
             sr.hook_mode()
         spawn.assert_not_called()
+        self.assertEqual(store.load_history(), [])
 
     def test_worker_state_patch_preserves_latest_reply_hash(self):
         with tempfile.TemporaryDirectory() as dir, \

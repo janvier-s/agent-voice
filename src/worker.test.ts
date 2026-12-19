@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdtempSync, realpathSync, renameSync, symlinkSync, unlinkSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -199,7 +199,7 @@ test('syncs bundled voice scripts into a custom voice folder without touching st
 })
 
 test('installs and updates the OpenCode plugin without rewriting it when disabled', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agent-voice-opencode-install-'))
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'agent-voice-opencode-install-'))
   try {
     const voiceDir = join(dir, 'voice')
     const pluginsDir = join(dir, 'config', 'opencode', 'plugins')
@@ -235,7 +235,7 @@ function stateDir(prefix: string, state?: Record<string, unknown>): string {
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
 test('on startup an existing .voice-state wins over stale Orca settings', async () => {
-  const dir = stateDir('agent-voice-startup-', { ...main.DEFAULT_STATE, voice: 'fr-FR-DeniseNeural', volume: 40 })
+  const dir = stateDir('agent-voice-startup-', { ...main.DEFAULT_STATE, opencode_integration: false, voice: 'fr-FR-DeniseNeural', volume: 40 })
   try {
     const host = mockHost({ settings: { voice: 'en-US-AndrewNeural', volume: 100, opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
     const worker = await mountWorker(main, { host })
@@ -353,4 +353,87 @@ test('voice and speed are named the way the panel names them', () => {
   assert.equal(main.voiceDisplayName('en-GB-UnknownNeural'), 'Unknown')
   assert.equal(main.speedLabel('+32%'), '1.32x')
   assert.equal(main.speedLabel('+7%'), '+7%')
+})
+
+test('cleanup and startup preserve ambiguous OpenCode pairs', () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'agent-voice-ownership-'))
+  try {
+    for (const scenario of ['script', 'config', 'foreign', 'missing', 'hardlink', 'symlink', 'parent']) {
+      const dir = join(root, scenario)
+      const { pluginPath, configPath } = main.syncOpenCodeIntegration(root, true, dir)
+      const target = join(root, scenario + '-target')
+      if (scenario === 'script') writeFileSync(pluginPath, 'modified')
+      if (scenario === 'config') writeFileSync(configPath, readFileSync(configPath, 'utf8') + ' ')
+      if (scenario === 'foreign') writeFileSync(configPath, JSON.stringify({ enabled: true, voiceDir: target }, null, 2) + '\n')
+      if (scenario === 'missing') unlinkSync(configPath)
+      if (scenario === 'hardlink') linkSync(pluginPath, target)
+      if (scenario === 'symlink') {
+        renameSync(configPath, target)
+        symlinkSync(target, configPath)
+      }
+      if (scenario === 'parent') {
+        renameSync(dir, target)
+        symlinkSync(target, dir, 'dir')
+      }
+      const snapshot = () => [pluginPath, configPath].map(path => existsSync(path) ? readFileSync(path, 'utf8') : null)
+      const before = snapshot()
+      assert.throws(() => main.syncOpenCodeIntegration(root, true, dir))
+      assert.equal(main.removeOpenCodeIntegration(root, dir).ok, false, scenario)
+      assert.deepEqual(snapshot(), before)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('confirmed uninstall cleanup persists both switches, stops playback and preserves custom data', async () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'agent-voice-uninstall-'))
+  const previous = process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR
+  process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR = root
+  try {
+    const plugins = join(root, 'plugins')
+    assert.equal(main.openCodePluginsDir(), plugins)
+    const voiceDir = join(root, 'custom')
+    const host = mockHost({ settings: {
+      voiceDir, enabled: true, opencodeIntegration: true, voice: 'system:Fixture', focusedWorkspaceOnly: false
+    } })
+    const worker = await mountWorker(main, { host })
+    try {
+      const script = join(plugins, 'agent-voice.js')
+      const config = join(plugins, 'agent-voice.config.json')
+      const other = join(plugins, 'other.js')
+      writeFileSync(other, 'keep')
+      writeFileSync(main.historyPath(voiceDir), '[]')
+      const denied = await worker.request('voice.prepareUninstall', { confirm: false } as never)
+      assert.equal(denied.ok, false)
+      assert.equal(main.readVoiceState(voiceDir).enabled, true)
+      assert.ok(existsSync(script) && existsSync(config))
+      const result = await worker.request('voice.prepareUninstall', { confirm: true })
+      assert.equal(result.ok, true, result.message)
+      assert.match(result.message, /Restart OpenCode/)
+      await sleep(350)
+      assert.equal(host.data().settings.enabled, false)
+      assert.equal(host.data().settings.opencodeIntegration, false)
+      assert.equal(main.readVoiceState(voiceDir).enabled, false)
+      assert.equal(main.readVoiceState(voiceDir).opencode_integration, false)
+      assert.ok(existsSync(join(voiceDir, '.voice-stop-generation')))
+      assert.ok(!existsSync(script) && !existsSync(config))
+      assert.equal(readFileSync(other, 'utf8'), 'keep')
+      assert.equal(readFileSync(main.historyPath(voiceDir), 'utf8'), '[]')
+      assert.equal((await worker.request('voice.prepareUninstall', { confirm: true })).ok, true)
+      main.syncOpenCodeIntegration(voiceDir, true, plugins)
+      writeFileSync(script, 'local changes')
+      const skipped = await worker.request('voice.prepareUninstall', { confirm: true })
+      assert.equal(skipped.ok, false)
+      assert.match(skipped.message, /Skipped OpenCode cleanup.*Restart OpenCode/)
+      assert.equal(readFileSync(script, 'utf8'), 'local changes')
+      assert.ok(existsSync(config))
+    } finally {
+      await worker.deactivate()
+    }
+  } finally {
+    if (previous === undefined) delete process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR
+    else process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR = previous
+    rmSync(root, { recursive: true, force: true, maxRetries: 10 })
+  }
 })

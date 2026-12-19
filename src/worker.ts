@@ -21,6 +21,7 @@ import {
   runSpeakScript,
   statePath,
   stopPlayback,
+  removeOpenCodeIntegration,
   syncOpenCodeIntegration,
   syncVoiceScripts,
   toggleVoiceState,
@@ -140,6 +141,45 @@ class StateSync {
   schedule(): Promise<void> {
     const run = this.queue.then(() => this.reconcile())
     this.queue = run.catch((err) => this.orca.log(`settings sync error: ${String(err)}`))
+    return run
+  }
+
+  prepareUninstall(): Promise<SpeakResult> {
+    const run = this.queue.then(async () => {
+      const restart = 'Restart OpenCode to unload the integration.'
+      const dir = this.dir
+      if (dir !== await getVoiceDir(this.orca)) {
+        return { ok: false, message: 'The voice folder changed. Retry cleanup after settings sync.' }
+      }
+      const failures: string[] = []
+      const disabled = { enabled: false, opencode_integration: false }
+      try {
+        await writeVoiceState(dir, disabled)
+        const state = readVoiceState(dir)
+        if (state.enabled || state.opencode_integration) throw new Error('Settings did not persist')
+      } catch {
+        failures.push('Could not disable readback and OpenCode in the voice folder.')
+      }
+      for (const key of ['enabled', 'opencodeIntegration']) {
+        try {
+          await this.orca.settings.set(key, false)
+          if (await this.orca.settings.get(key) !== false) throw new Error('Setting did not persist')
+        } catch {
+          failures.push(`Could not turn off ${key} in Orca.`)
+        }
+      }
+      try {
+        await stopPlayback(dir, 'uninstall cleanup')
+      } catch {
+        failures.push('Could not confirm playback stopped.')
+      }
+      if (failures.length) {
+        return { ok: false, message: `Partial cleanup. ${failures.join(' ')} OpenCode files retained. Retry cleanup. ${restart}` }
+      }
+      const result = removeOpenCodeIntegration(dir)
+      return { ok: result.ok, message: `Automatic readback and OpenCode integration disabled. ${result.message} ${restart}` }
+    })
+    this.queue = run.catch(err => this.orca.log(`Cleanup failed: ${String(err)}`))
     return run
   }
 
@@ -486,6 +526,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const testVoice = () =>
     tracked(null, async () => startTestVoice(sync.dir))
 
+  orca.panels.handle('voice.prepareUninstall', async (input) => {
+    if (input?.confirm !== true) return { ok: false, message: 'Confirm cleanup before uninstalling.' }
+    return sync.prepareUninstall()
+  })
   orca.panels.handle('voice.test', testVoice)
   orca.panels.handle('voice.stop', () => stop('panel Stop button'))
   orca.panels.handle('voice.status', async () => readVoiceStatus(sync.dir))
