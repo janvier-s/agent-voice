@@ -206,11 +206,11 @@ async function stopVoice(): Promise<void> {
   const current = read(panelState)
   set(panelState, { ...current, busy: 'stop', error: null })
   try {
-    const answer = await plugin.request('voice.stop')
+    await plugin.request('voice.stop')
     set(panelState, {
       ...read(panelState),
       busy: null,
-      notice: answer.stopped ? answer.message : 'Nothing is playing right now.',
+      notice: null,
       error: null
     })
   } catch (err) {
@@ -303,7 +303,7 @@ type ViewState = {
 }
 
 /** Which sections are open and how the history is filtered, kept across panel reloads. */
-const VIEW_DEFAULTS: ViewState = { voiceOpen: false, historyOpen: false, optionsOpen: false, who: 'all', workspace: 'all', edgeVoices: false }
+const VIEW_DEFAULTS: ViewState = { voiceOpen: true, historyOpen: false, optionsOpen: false, who: 'all', workspace: 'all', edgeVoices: false }
 
 const viewState = atom<ViewState>('view', VIEW_DEFAULTS, {
   persist: 'plugin',
@@ -347,6 +347,8 @@ export function setup(ctx: PanelContext): void {
   void reloadFromSettings()
 }
 
+const PANEL_RATES = new Set(['-25%', '+0%', '+32%', '+50%', '+64%', '+100%'])
+
 export default function Panel() {
   const s = read(panelState)
   const history = read(historyState)
@@ -361,7 +363,8 @@ export default function Panel() {
   }))
   const listed = voiceOptions(lang, edge)
   const voiceChoices = listed.length ? listed : [{ value: s.voice, label: s.voice }]
-  const rateOptions = RATES.map((r) => ({ value: r.value, label: r.label }))
+  // Keep an existing speed visible even when it comes from the longer Settings list.
+  const rateOptions = RATES.filter((r) => PANEL_RATES.has(r.value) || r.value === s.rate)
   const workspaces = [...new Set(history.entries.map((e) => e.workspace).filter((w): w is string => !!w))].sort()
   const workspace = view.workspace === 'all' || workspaces.includes(view.workspace) ? view.workspace : 'all'
   const shown = history.entries.filter(

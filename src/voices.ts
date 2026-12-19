@@ -149,6 +149,7 @@ export const RATES: readonly { value: string; label: string }[] = [
   { value: '-25%', label: '0.75x' },
   { value: '-15%', label: '0.85x' },
   { value: '-5%', label: '0.95x' },
+  { value: '+0%', label: '1x' },
   { value: '+5%', label: '1.05x' },
   { value: '+15%', label: '1.15x' },
   { value: '+25%', label: '1.25x' },
@@ -156,7 +157,7 @@ export const RATES: readonly { value: string; label: string }[] = [
   { value: '+50%', label: '1.5x' },
   { value: '+64%', label: '1.64x' },
   { value: '+75%', label: '1.75x' },
-  { value: '+100%', label: '2.0x' },
+  { value: '+100%', label: '2x' },
   { value: '+153%', label: '2.53x' },
 ]
 

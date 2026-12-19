@@ -231,10 +231,11 @@ test('Voice, History and Options fold away when their whole title line is presse
   const header = (title: string) => view.findAll({ type: 'ListItem' }).find((e) => e.text.startsWith(title))!
   assert.ok(view.find({ type: 'List', label: 'Voice' }))
   assert.ok(view.find({ type: 'List', label: 'Options' }))
-  for (const title of ['Voice', 'History', 'Options']) assert.ok(header(title).text.endsWith('+'))
-  assert.ok(header('Voice').text.includes('Lessac'))
-  await view.press(header('Voice'))
+  for (const title of ['History', 'Options']) assert.ok(header(title).text.endsWith('+'))
+  assert.ok(header('Voice').text.endsWith('−'))
   assert.equal(header('Voice').text.includes('Lessac'), false)
+  await view.press(header('Voice'))
+  assert.ok(header('Voice').text.includes('Lessac'))
   assert.equal(view.find({ text: /Posting of Vol. 2/ }), null)
   assert.ok(header('History').text.endsWith('+'))
   assert.equal(view.find({ label: 'Who' }), null)
@@ -261,5 +262,20 @@ test('setup errors stay visible once when Voice is folded or open', async () => 
 test('folded Voice identifies online voices', async () => {
   const host = mockHost({ settings: { ...settings, voice: 'en-US-AndrewMultilingualNeural' } })
   const view = await mount(panel, { host })
+  await view.press(view.findAll({ type: 'ListItem' })[0])
   assert.ok(view.find({ type: 'Text', text: 'Andrew • Edge' }))
+})
+
+test('Speed keeps the saved rate until a preset is selected', async () => {
+  const host = hostWith()
+  const view = await mount(panel, { host })
+  assert.ok(JSON.stringify(view.tree()).includes('1.25x'))
+  for (const rate of ['+0%', '+32%', '+64%']) {
+    await view.select({ type: 'Select', label: 'Speed' }, rate)
+    assert.equal(host.data().settings.rate, rate)
+  }
+  const tree = JSON.stringify(view.tree())
+  for (const label of ['0.75x', '1x', '1.32x', '1.5x', '1.64x', '2x']) assert.ok(tree.includes(label))
+  assert.equal(tree.includes('1.25x'), false)
+  assert.equal(tree.includes('2.53x'), false)
 })

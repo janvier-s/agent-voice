@@ -20,6 +20,7 @@ test('keeps only the curated speed choices', () => {
     ['0.75x', '-25%'],
     ['0.85x', '-15%'],
     ['0.95x', '-5%'],
+    ['1x', '+0%'],
     ['1.05x', '+5%'],
     ['1.15x', '+15%'],
     ['1.25x', '+25%'],
@@ -27,7 +28,7 @@ test('keeps only the curated speed choices', () => {
     ['1.5x', '+50%'],
     ['1.64x', '+64%'],
     ['1.75x', '+75%'],
-    ['2.0x', '+100%'],
+    ['2x', '+100%'],
     ['2.53x', '+153%']
   ])
   assert.equal(RATES.length, expected.size)
