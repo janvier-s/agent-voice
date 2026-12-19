@@ -1,7 +1,7 @@
 {
-  "version": "1.25.11",
-  "commit": "960503564a715fcc0a12355c4894c1efe8e2b874",
-  "contentHash": "61d936938bade80ab983ea8fc45f2817411e5e1fd0a3154853f237fb52676ed8",
+  "version": "1.25.18",
+  "commit": "7f3240465dfe596672eae5b9707b9b98329d641a",
+  "contentHash": "32afa310db07c406a0a00d7e03bf3240064d864335c753112d90511fb7507ef7",
   "execution": "trusted-worker",
   "minimumOrca": "1.4.300",
   "name": "AgentVoice",
@@ -17,6 +17,10 @@
     {
       "kind": "commands",
       "name": "AgentVoice: Stop Speaking Now"
+    },
+    {
+      "kind": "commands",
+      "name": "AgentVoice: Status Bar Action (pause, resume or toggle auto-read)"
     },
     {
       "kind": "commands",
@@ -47,6 +51,14 @@
       "name": "AgentVoice: Next Sentence"
     },
     {
+      "kind": "commands",
+      "name": "AgentVoice: Skip to the Next Queued Reply"
+    },
+    {
+      "kind": "commands",
+      "name": "AgentVoice: Clear the Reply Queue"
+    },
+    {
       "kind": "events",
       "name": "workspace.changed"
     },
@@ -72,6 +84,11 @@
     },
     {
       "kind": "keybindings",
+      "name": "Mod+Alt+Shift+Period",
+      "detail": "agent-voice.skip"
+    },
+    {
+      "kind": "keybindings",
       "name": "Mod+Alt+Shift+R",
       "detail": "agent-voice.read-last-reply"
     },
@@ -92,11 +109,11 @@
     },
     {
       "kind": "statusBarItems",
-      "name": "Voice: ON"
+      "name": "agent-voice-toggle"
     },
     {
       "kind": "statusBarItems",
-      "name": "Stop TTS"
+      "name": "agent-voice-stop"
     }
   ],
   "capabilities": [
@@ -108,14 +125,14 @@
     "icon": {
       "path": "images/icon.png",
       "alt": "AgentVoice",
-      "sha256": "392f60cc6bcca86386a54be9b36c4d07e9451f8f4c42ccf1e37f7797afe8c9fa",
+      "sha256": "6a1a0458f1c9c6429ded86a7b3533bd476f2f4639b354b9594ee03d32650e152",
       "width": 512,
       "height": 512
     },
     "cover": {
       "path": "images/cover.png",
       "alt": "The AgentVoice panel reading a reply aloud, the current sentence lit up and the spoken word marked, beside the headline Hear what your agents say",
-      "sha256": "4a5c7094447f074c5334a014d474c158cc0926a7c170dfefddc4b27ccfd2b45d",
+      "sha256": "87d5858b19b6cb52d99e0ae9f099d4b595b1ee6719d57bb2fa068b7c1bc61120",
       "width": 1600,
       "height": 1000
     },
@@ -123,35 +140,35 @@
       {
         "path": "images/screenshot-1-player.png",
         "alt": "Close-up of the transcript with the sentence being read highlighted and the current word marked, above the round play button and player controls",
-        "sha256": "7e734a292c16b8bd479edd989f77eef1233eab2a799be2f9af1079cc69b31d6c",
+        "sha256": "1e202c299b130433be579025c1bda13957f0186b9f19c71bbf73089dd428e26d",
         "width": 1600,
         "height": 1000
       },
       {
         "path": "images/screenshot-2-controls.png",
         "alt": "Two light theme panels, one with the speed popup open and one with the voice popup showing engine, language and voice",
-        "sha256": "c281738d4e188041733033f82834bb3bd5bf77ee65a06515b816b5640de2e7a6",
+        "sha256": "cba4c9bc65290516e2d9f955db4f39d2753313c874a795b8ee10d7f4f1a87016",
         "width": 1600,
         "height": 1000
       },
       {
         "path": "images/screenshot-3-history.png",
         "alt": "History page listing recent agent replies and prompts from several workspaces, each with a play button",
-        "sha256": "bf9c5ef8604c2cf114b76d8ee9b8b88da3d127fbc24ecb67aa20cdae2507fe73",
+        "sha256": "c585cef547a4cc48338b42a0c7d396a93349f731f43b6a70aa2c0be3d03e755d",
         "width": 1600,
         "height": 1000
       },
       {
         "path": "images/screenshot-4-voices.png",
         "alt": "Settings page with the voice picker and options such as current workspace only and skip background runs",
-        "sha256": "c335cd68ec1ab809f919278fd2c113e4bb9d5f03995097f32cefd5f2efb73de3",
+        "sha256": "e8e10312ff1ed2cfdbb067477c9807f359e8828abff0965ca36845578b258cc8",
         "width": 1600,
         "height": 1000
       },
       {
         "path": "images/screenshot-5-themes.png",
         "alt": "The same panel side by side in a light theme and a dark theme",
-        "sha256": "a818918128f09f8205942eb93d17a0a4044ccd336d84e0cbafa8fb0dc383f5af",
+        "sha256": "ab9389ae8a535c39fc8ede776cffa784535a26cf3a96f8c2ed976e383f97dede",
         "width": 1600,
         "height": 1000
       }
