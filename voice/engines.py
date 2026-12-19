@@ -525,8 +525,7 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
             end = _offset_bytes(starts[emitted[0] + 1])
             if decoder.length() < end:
                 break
-            begin = _offset_bytes(starts[emitted[0]]) if emitted[0] else 0
-            speech.put(decoder.slice(begin, end))
+            speech.put(decoder.slice(_offset_bytes(starts[emitted[0]]), end))
             emitted[0] += 1
 
     async def stream():
@@ -556,7 +555,6 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
     if not audio:
         raise RuntimeError("Edge TTS sent no audio")
     emit_ready()
-    begin = _offset_bytes(starts[emitted[0]]) if emitted[0] else 0
-    speech.put(decoder.slice(begin))  # the last sentence runs to the end of the audio
+    speech.put(decoder.slice(_offset_bytes(starts[emitted[0]])))  # the last sentence runs to the end of the audio
     _save_cache(mp3_path, meta_path, audio, starts)
     return True

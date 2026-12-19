@@ -143,13 +143,7 @@ def claim_response(data, prose, background=None):
         background = transcripts.is_background_run(data)
     with store.state_lock():
         state = store.load_state()
-        if not state.get("enabled", True):
-            return None
-        if data.get("source") == "opencode" and not state.get("opencode_integration", True):
-            return None
-        if state.get("mute_background", True) and background:
-            return None
-        if state.get("focused_workspace_only", True) and not store.is_focused_workspace(data):
+        if not player.playback_allowed(str(data.get("source") or ""), background, state, data):
             return None
         h = response_hash(prose, data.get("messageID") or data.get("message_id"))
         if h == state.get("last_hash"):
@@ -254,9 +248,7 @@ def _parser():
     parser.add_argument("--cwd", default="")
     parser.add_argument("--workspace-id", default="")
     parser.add_argument("--entry", default="")
-    # Accepted from workers queued by older versions; voice and speed now come from state.
-    parser.add_argument("--voice", help=argparse.SUPPRESS)
-    parser.add_argument("--rate", help=argparse.SUPPRESS)
+    # Flags from workers queued by older versions (--voice, --rate) are ignored by parse_known_args.
     return parser
 
 

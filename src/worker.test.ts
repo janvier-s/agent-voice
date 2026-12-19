@@ -292,17 +292,35 @@ test('pause and resume reach the playing worker, and activity reports the platfo
 test('publishes history to the panel whenever the file changes', async () => {
   const dir = stateDir('agent-voice-hist-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
   try {
-    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const host = mockHost({
+      settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir },
+      results: {
+        'workspace.list': {
+          workspaces: [{ id: 'w1', kind: 'worktree', name: 'Scratch', project: null, projectId: null, path: dir, branch: 'main', hostId: 'local' }],
+          truncated: false
+        }
+      }
+    })
     const worker = await mountWorker(main, { host })
     const reply = { id: 'r1', role: 'assistant', text: 'Fresh reply.', cwd: dir }
     writeFileSync(main.historyPath(dir), JSON.stringify([reply]), 'utf8')
     const entries = () => (host.data().storage.voiceHistory as { entries?: { id: string; workspace?: string }[] } | undefined)?.entries ?? []
     for (let i = 0; i < 60 && !entries().some((e) => e.id === 'r1'); i++) await sleep(100)
-    assert.ok(entries().some((e) => e.id === 'r1'))
+    assert.equal(entries().find((e) => e.id === 'r1')?.workspace, 'Scratch')
     await worker.deactivate()
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
+})
+
+test('names the deepest workspace that contains a folder', () => {
+  const list = [
+    { path: join(tmpdir(), 'a'), name: 'A' },
+    { path: join(tmpdir(), 'a', 'b'), name: 'B' }
+  ]
+  assert.equal(main.workspaceName(join(tmpdir(), 'a', 'b', 'src'), list), 'B')
+  assert.equal(main.workspaceName(join(tmpdir(), 'a', 'x'), list), 'A')
+  assert.equal(main.workspaceName(join(tmpdir(), 'ab'), list), 'ab')
 })
 
 test('keeps state outside the versioned install folder', () => {

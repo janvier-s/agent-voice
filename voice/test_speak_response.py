@@ -1033,6 +1033,16 @@ class SpeakResponseTests(unittest.TestCase):
             log = store._playback_log().read_text(encoding="utf-8")
             self.assertIn("stop (panel Stop button): nothing was playing", log)
 
+    def test_log_trimming_never_keeps_a_cut_off_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = pathlib.Path(tmp) / "x.log"
+            for n in range(30):
+                store._append_log(log, f"line {n}", 200)
+            lines = log.read_text(encoding="utf-8").splitlines()
+            self.assertLessEqual(len(log.read_text(encoding="utf-8")), 200)
+            self.assertTrue(lines and all("] line " in line for line in lines))
+            self.assertTrue(lines[-1].endswith("line 29"))
+
     def test_rate_multiplier_and_atempo_chain(self):
         self.assertAlmostEqual(player.rate_multiplier("-5%"), 0.95)
         self.assertAlmostEqual(player.rate_multiplier("+32%"), 1.32)

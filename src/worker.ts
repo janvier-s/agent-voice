@@ -1,11 +1,10 @@
 import { spawn } from 'node:child_process'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type SpeakResult } from './protocol'
 import { PIPER_PREFIX, RATES, VOICES, isLocal } from './voices'
 import {
-  BUNDLED_VOICE_DIR,
   SETTING_KEYS,
   defaultVoiceDir,
   SYNCED_KEYS,
@@ -16,7 +15,6 @@ import {
   readHistory,
   readVoiceState,
   claudeSessionCwd,
-  listWorkspaces,
   readVoiceStatus,
   type Workspace,
   workspaceName,
@@ -353,7 +351,7 @@ class ActivityFeed {
     if (stamp === this.historyStamp) return
     this.historyBusy = true
     try {
-      await this.orca.storage.set(HISTORY_KEY, { entries: await labelledHistory(this.dir()) })
+      await this.orca.storage.set(HISTORY_KEY, { entries: await labelledHistory(this.orca, this.dir()) })
       this.historyStamp = stamp
     } catch (err) {
       this.orca.log(`History publish error: ${String(err)}`)
@@ -399,10 +397,18 @@ const WORKSPACES_TTL_MS = 60_000
 let workspaces: { at: number; list: Workspace[] } | null = null
 
 /** Recent history, newest first, each entry labelled with the Orca workspace it came from. */
-async function labelledHistory(voiceDir: string): Promise<HistoryEntry[]> {
+async function labelledHistory(orca: OrcaWorkerApi, voiceDir: string): Promise<HistoryEntry[]> {
   const entries = readHistory(voiceDir).slice(-12).reverse()
   if (!workspaces || Date.now() - workspaces.at > WORKSPACES_TTL_MS) {
-    workspaces = { at: Date.now(), list: await listWorkspaces() }
+    try {
+      const result = await orca.host.call('workspace.list', { includeStatus: false })
+      workspaces = {
+        at: Date.now(),
+        list: result.workspaces.filter((w) => w.path && w.name).map((w) => ({ path: resolve(w.path), name: w.name }))
+      }
+    } catch {
+      workspaces = { at: Date.now(), list: [] }
+    }
   }
   const list = workspaces.list
   return entries.map((entry) => {
@@ -457,7 +463,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('voice.test', testVoice)
   orca.panels.handle('voice.stop', () => stop('panel Stop button'))
   orca.panels.handle('voice.status', async () => readVoiceStatus(sync.dir))
-  orca.panels.handle('voice.history', async () => ({ entries: await labelledHistory(sync.dir) }))
+  orca.panels.handle('voice.history', async () => ({ entries: await labelledHistory(orca, sync.dir) }))
   orca.panels.handle('voice.speakEntry', async (input) => {
     const id = typeof input?.id === 'string' ? input.id.trim() : ''
     if (!id) return { ok: false, message: 'No message selected.' }
@@ -485,4 +491,5 @@ export function deactivate(): void {
   active = null
   feed?.dispose()
   feed = null
+  workspaces = null
 }

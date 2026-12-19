@@ -180,7 +180,7 @@ test('section titles share one style and there are no divider lines', async () =
     assert.ok(node, title)
   }
   assert.equal(view.findAll({ type: 'Separator' }).length, 0)
-  assert.equal(view.findAll({ type: 'Heading' }).length, 1)
+  assert.deepEqual(view.findAll({ type: 'Heading' }).map((h) => h.text).filter((t) => t !== '+' && t !== '−'), ['AgentVoice'])
 })
 
 test('emoji flags are an option, off by default', async () => {

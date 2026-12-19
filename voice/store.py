@@ -357,7 +357,11 @@ def _append_log(path, message, limit):
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{os.getpid()}] {message}\n"
     try:
         old = path.read_text(encoding="utf-8") if path.exists() else ""
-        path.write_text((old + line)[-limit:], encoding="utf-8")
+        text = old + line
+        if len(text) > limit:
+            text = text[-limit:]
+            text = text[text.find("\n") + 1:]  # never keep a cut-off first line
+        path.write_text(text, encoding="utf-8")
     except OSError:
         pass
 

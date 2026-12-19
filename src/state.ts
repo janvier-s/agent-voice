@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { HistoryEntry, PlaybackStatus, SetupStatus, VoiceStatus } from './protocol'
 import { DEFAULT_VOICE } from './voices'
@@ -301,45 +301,13 @@ export function isMachineText(text: string): boolean {
 
 export type Workspace = { path: string; name: string }
 
-/** Orca workspace folders and names, from `orca worktree list --json`. */
-export function listWorkspaces(timeoutMs = 5000): Promise<Workspace[]> {
-  const cli = process.env.ORCA_CLI_COMMAND || 'orca'
-  return new Promise((done) => {
-    let out = ''
-    let child
-    try {
-      child = spawn(cli, ['worktree', 'list', '--json'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
-    } catch {
-      done([])
-      return
-    }
-    const timer = setTimeout(() => child.kill(), timeoutMs)
-    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
-    child.on('error', () => done([]))
-    child.on('close', () => {
-      clearTimeout(timer)
-      try {
-        const list = (JSON.parse(out) as { result?: { worktrees?: { path?: unknown; displayName?: unknown }[] } })
-          .result?.worktrees ?? []
-        done(
-          list
-            .filter((w) => typeof w.path === 'string' && typeof w.displayName === 'string' && w.displayName)
-            .map((w) => ({ path: resolve(w.path as string), name: w.displayName as string }))
-        )
-      } catch {
-        done([])
-      }
-    })
-  })
-}
-
 /** Name of the deepest workspace containing `cwd`, else the folder's own name. */
 export function workspaceName(cwd: string, workspaces: Workspace[]): string {
   if (!cwd) return ''
   const dir = resolve(cwd)
   let best: Workspace | null = null
   for (const w of workspaces) {
-    if ((dir === w.path || dir.startsWith(w.path.endsWith('/') ? w.path : `${w.path}/`)) && (!best || w.path.length > best.path.length)) best = w
+    if ((dir === w.path || dir.startsWith(w.path.endsWith(sep) ? w.path : w.path + sep)) && (!best || w.path.length > best.path.length)) best = w
   }
   return best?.name ?? basename(dir)
 }

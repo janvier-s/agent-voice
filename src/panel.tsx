@@ -77,7 +77,6 @@ const panelState = atom<PanelState>({
   error: null
 })
 
-
 type HistoryState = { entries: HistoryEntry[] }
 
 /** Live progress, published by the worker to plugin storage and kept current here. */
@@ -98,19 +97,6 @@ function voiceName(voiceId: string | undefined): string {
 
 /** Recent prompts and replies, published by the worker whenever the history file changes. */
 const historyState = atom<HistoryState>(HISTORY_KEY, { entries: [] }, { persist: 'storage' })
-
-function readConfig(): Config {
-  const s = read(panelState)
-  return {
-    enabled: s.enabled,
-    voice: s.voice,
-    rate: s.rate,
-    volume: s.volume,
-    muteBackground: s.muteBackground,
-    opencodeIntegration: s.opencodeIntegration,
-    focusedWorkspaceOnly: s.focusedWorkspaceOnly
-  }
-}
 
 function asString(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim() ? value : fallback
@@ -154,18 +140,11 @@ function previewText(text: string): string {
 }
 
 
-async function speakRequest(
-  name: 'voice.speakEntry' | 'voice.speakSelection' | 'voice.speakLast',
-  input: unknown | undefined,
-  fallback: string
-): Promise<void> {
+type Answer = { ok?: boolean; message?: string }
+
+async function speakRequest(run: () => Promise<Answer>, fallback: string): Promise<void> {
   try {
-    const answer = (input === undefined
-      ? await plugin.request(name as 'voice.speakSelection')
-      : await plugin.request(name as 'voice.speakEntry', input as { id: string })) as {
-      ok?: boolean
-      message?: string
-    }
+    const answer = await run()
     set(panelState, {
       ...read(panelState),
       notice: answer?.message || fallback,
@@ -178,19 +157,18 @@ async function speakRequest(
 
 function speakEntry(id: string): Promise<void> {
   markReadRequested(id)
-  return speakRequest('voice.speakEntry', { id }, 'Reading the selected message aloud.')
+  return speakRequest(() => plugin.request('voice.speakEntry', { id }), 'Reading the selected message aloud.')
 }
 
 function speakSelection(): Promise<void> {
   markReadRequested()
-  return speakRequest('voice.speakSelection', undefined, 'Reading the selected text aloud.')
+  return speakRequest(() => plugin.request('voice.speakSelection'), 'Reading the selected text aloud.')
 }
 
 function speakLast(role: 'user' | 'assistant'): Promise<void> {
   markReadRequested()
   return speakRequest(
-    'voice.speakLast',
-    { role },
+    () => plugin.request('voice.speakLast', { role }),
     role === 'user' ? 'Reading the last prompt aloud.' : 'Reading the last reply aloud.'
   )
 }
@@ -627,9 +605,7 @@ function Section(props: { title: string; open: boolean; onToggle: (open: boolean
         <ListItem onPress={() => props.onToggle(!props.open)}>
           <Row justify="between" align="center">
             <SectionTitle>{props.title}</SectionTitle>
-            <Text muted size="sm">
-              {props.open ? '−' : '+'}
-            </Text>
+            <Heading level={2}>{props.open ? '−' : '+'}</Heading>
           </Row>
         </ListItem>
       </List>

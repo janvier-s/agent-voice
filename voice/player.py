@@ -101,6 +101,14 @@ def spawn_worker(prose, source="hook", background=False, generation=None, cwd=""
         store.log_error("Could not start the playback worker", exc)
 
 
+def clear_pidfile(pid):
+    try:
+        if store.PIDFILE.exists() and store.PIDFILE.read_text(encoding="utf-8").strip() == str(pid):
+            store.PIDFILE.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 def stop_previous(reason="stop"):
     """Cancel the current clip and every queued worker from older generations."""
     killed = False
@@ -132,11 +140,7 @@ def stop_previous(reason="stop"):
                 pass
         # A newer worker may publish only after this lock is released. Never
         # erase its PID while cleaning up the process stopped above.
-        try:
-            if store.PIDFILE.exists() and store.PIDFILE.read_text(encoding="utf-8").strip() == str(pid):
-                store.PIDFILE.unlink(missing_ok=True)
-        except Exception:
-            pass
+        clear_pidfile(pid)
     store.log_event(f"stop ({reason}): {'killed the player' if killed else 'nothing was playing'}")
     return killed
 
@@ -174,14 +178,6 @@ def atempo_filters(tempo):
     if abs(remaining - 1.0) >= 0.005:
         filters.append(f"atempo={remaining:.5f}")
     return filters
-
-
-def clear_pidfile(pid):
-    try:
-        if store.PIDFILE.exists() and store.PIDFILE.read_text(encoding="utf-8").strip() == str(pid):
-            store.PIDFILE.unlink(missing_ok=True)
-    except Exception:
-        pass
 
 
 BLOCK_SECONDS = 0.1  # PCM is written, and settings rechecked, in blocks this long
