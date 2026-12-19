@@ -1,4 +1,4 @@
-"""A paused read never blocks or swallows a new reply, and is never resumed by one."""
+"""A paused read is never resumed by a new reply and holds the queue back for 20 s at most."""
 import io
 import json
 import os
@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 import player
+import playqueue
 import speak_response as sr
 import store
 
@@ -57,17 +58,49 @@ class PausedReadTests(unittest.TestCase):
         self.assertEqual(call.args[0], text.strip())
         self.assertEqual(call.kwargs["generation"], store.read_stop_generation())  # live, not queued behind the old read
 
-    def test_reply_from_another_session_replaces_the_paused_read(self):
-        second = "Another agent finished and this reply must be heard right away. " * 2
-        self.reply(second, "orca-session-b", "b:1")
-        self.assert_old_read_ended()
-        self.assert_new_read_started(second)
+    def assert_queued_behind_the_pause(self, text):
+        self.assertEqual(self.spawn.call_count, 1)
+        queue_id = self.spawn.call_args.kwargs["queue_id"]
+        self.assertEqual([e["id"] for e in playqueue.waiting()], [queue_id])
+        self.assertEqual(self.spawn.call_args.args[0], text.strip())
+        # The paused read is not interrupted at once...
+        self.assertEqual(store.paused_pid(), os.getpid())
+        self.assertTrue(self.old.live())
+        # ...but once paused for the grace period it is shelved, so the queue moves on.
+        clock = [1000.0]
+        with mock.patch.object(player.time, "monotonic", side_effect=lambda: clock[0]):
+            out = mock.Mock()
+            out.silence.side_effect = lambda _s: clock.__setitem__(0, clock[0] + 1.0)
+            reason = player._hold_while_paused(out, self.old, None)
+        self.assertIn("shelved", reason)
+        self.assertGreaterEqual(out.silence.call_count, playqueue.PAUSE_GRACE - 1)
+        self.assertIsNone(store.paused_pid())
 
-    def test_second_reply_from_the_same_session_replaces_it_too(self):
+    def test_reply_from_another_session_waits_then_the_paused_read_is_shelved(self):
+        second = "Another agent finished and this reply must be heard soon. " * 2
+        self.reply(second, "orca-session-b", "b:1")
+        self.assert_queued_behind_the_pause(second)
+
+    def test_second_reply_from_the_same_session_waits_too(self):
         second = "The same agent answered the follow up question with something new. " * 2
         self.reply(second, "orca-session-a", "a:2")
-        self.assert_old_read_ended()
-        self.assert_new_read_started(second)
+        self.assert_queued_behind_the_pause(second)
+
+    def test_a_paused_read_with_nothing_waiting_stays_paused(self):
+        clock = [1000.0]
+        out = mock.Mock()
+        polls = [0]
+
+        def silence(_seconds):
+            clock[0] += 5.0
+            polls[0] += 1
+            if polls[0] == 12:  # a minute later the user resumes
+                store.set_paused(None)
+
+        out.silence.side_effect = silence
+        with mock.patch.object(player.time, "monotonic", side_effect=lambda: clock[0]):
+            self.assertIsNone(player._hold_while_paused(out, self.old, None))
+        self.assertTrue(self.old.live())
 
     def test_a_muted_or_duplicate_reply_leaves_the_paused_read_alone(self):
         store.update_state({"enabled": False})

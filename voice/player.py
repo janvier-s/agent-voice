@@ -1,6 +1,7 @@
 """Play replies with ffplay, one clip at a time, from Piper or Edge TTS (see engines.py)."""
 import glob
 import os
+import re
 import pathlib
 import queue
 import shutil
@@ -11,6 +12,7 @@ import tempfile
 import time
 
 import engines
+import playqueue
 import store
 import timing
 
@@ -95,7 +97,8 @@ def resume():
     return True
 
 
-def spawn_worker(prose, source="hook", background=False, generation=None, cwd="", workspaceId="", entry="", label="", start=1):
+def spawn_worker(prose, source="hook", background=False, generation=None, cwd="", workspaceId="", entry="", label="", start=1,
+                 queue_id="", workspace="", agent=""):
     """Start a detached `--worker` process that waits its turn and plays `prose`.
 
     Voice and speed are read when the clip plays, so changes made while a reply waits in
@@ -128,6 +131,12 @@ def spawn_worker(prose, source="hook", background=False, generation=None, cwd=""
         cmd.append(f"--label={label}")
     if start and start > 1:
         cmd.append(f"--start={int(start)}")
+    if queue_id:
+        cmd.append(f"--queue-id={queue_id}")
+    if workspace:
+        cmd.append(f"--workspace-name={workspace}")
+    if agent:
+        cmd.append(f"--agent={agent}")
 
     if os.name == "nt":
         detached, new_group, no_window = 0x00000008, 0x00000200, 0x08000000
@@ -194,8 +203,36 @@ def stop_previous(reason="stop", strict=False):
         # A newer worker may publish only after this lock is released. Never
         # erase its PID while cleaning up the process stopped above.
         clear_pidfile(pid)
-    store.log_event(f"stop ({reason}): {'killed the player' if killed else 'nothing was playing'}")
+    cleared = playqueue.clear(everything=True)
+    store.log_event(f"stop ({reason}): {'killed the player' if killed else 'nothing was playing'}"
+                    + (f", {cleared} queued cleared" if cleared else ""))
     return killed
+
+
+def skip(reason="skip"):
+    """End the read that is playing (or paused) and let the next queued reply start. The queue
+    and the stop generation stay as they are. True if something was playing."""
+    current = playqueue.playing()
+    status = store.read_status("playback")
+    pid = ((current or {}).get("pid") or (status.get("pid") if status.get("phase") in ("loading", "playing") else None)
+           or store.paused_pid())
+    if not pid:
+        return False
+    store.set_skipped(pid)
+    if store.paused_pid() == pid:
+        store.set_paused(None)
+    try:
+        player_pid = int(store.PIDFILE.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        player_pid = 0
+    if player_pid > 0 and os.name != "nt":
+        try:
+            os.kill(player_pid, signal.SIGKILL)
+        except OSError:
+            pass
+    clear_pidfile(player_pid)
+    store.log_event(f"skip ({reason}): ended the current read")
+    return True
 
 
 def playback_allowed(source, background, state, data=None):
@@ -248,7 +285,8 @@ class _Clip:
         self.focus = focus
 
     def current(self):
-        return self.generation == store.read_stop_generation()
+        """False once Stop was pressed, or this worker was skipped or replaced by a manual read."""
+        return self.generation == store.read_stop_generation() and store.skipped_pid() != os.getpid()
 
     def live(self, state=None):
         """False once Stop was pressed or the current settings mute this reply."""
@@ -317,6 +355,80 @@ def _tempo_and_volume(state, synth_rate):
     return round(tempo, 3), store.state_volume(state)
 
 
+def chime(sample_rate, level=0.1):
+    """A soft rising two-note chime as 16-bit mono PCM, made here (no asset files)."""
+    import math
+    from array import array
+
+    samples = array("h")
+    for freq, seconds in ((660.0, 0.09), (880.0, 0.14)):
+        count = int(seconds * sample_rate)
+        for i in range(count):
+            t = i / sample_rate
+            envelope = min(1.0, t / 0.006) * math.exp(-5.0 * t / seconds)
+            samples.append(int(32767 * level * envelope * math.sin(2 * math.pi * freq * t)))
+        samples.extend([0] * int(0.025 * sample_rate))
+    samples.extend([0] * int(0.1 * sample_rate))
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples.tobytes()
+
+
+def speakable_workspace(name):
+    """A workspace name as it is said: no path, dashes and underscores as spaces ("02 scratch")."""
+    name = re.split(r"[\\/]", str(name or "").strip().rstrip("/\\"))[-1]
+    return " ".join(re.sub(r"[-_]+", " ", name).split())
+
+
+def _agent_name(agent):
+    names = {"claude": "Claude", "codex": "Codex", "opencode": "OpenCode", "antigravity": "Antigravity", "gemini": "Gemini"}
+    agent = str(agent or "").strip()
+    return names.get(agent.lower(), agent[:1].upper() + agent[1:])
+
+
+INTRO_AFTER = 120  # seconds since the last read from the same workspace before it is named again
+AUTOMATIC = ("hook", "orca", "opencode")
+
+
+def intro_text(state, source, workspace, workspace_key, agent, focus, now=None):
+    """The short intro naming where a reply comes from, or "" when none is needed: the setting is
+    off, the read was asked for, the workspace is unknown or focused, or the last read came from
+    the same workspace less than two minutes ago."""
+    if not state.get("announce_workspace", True) or source not in AUTOMATIC:
+        return ""
+    name = speakable_workspace(workspace)
+    if not name or store.is_focused_workspace(focus):
+        return ""
+    last = state.get("last_read") or {}
+    now = time.time() if now is None else now
+    if last.get("workspace") == workspace_key and now - float(last.get("time") or 0) <= INTRO_AFTER:
+        return ""
+    agent = _agent_name(agent)
+    return f"From {name}, {agent}." if agent else f"From {name}."
+
+
+def _intro_audio(text, voice, rate, clip, ffmpeg):
+    """PCM of the intro in the reading voice (with the chime before it), or None."""
+    try:
+        speech = engines.start(text, voice, rate, clip, ffmpeg)
+        parts = []
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            try:
+                chunk = speech.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if chunk is None:
+                break
+            parts.append(chunk)
+        if not parts or not speech.sample_rate:
+            return None
+        return speech.sample_rate, chime(speech.sample_rate) + b"".join(parts)
+    except Exception as exc:
+        store.log_error("Could not make the workspace intro", exc)
+        return None
+
+
 def _end_reason(clip):
     if not clip.current():
         return "stopped (Stop pressed or replaced by a newer read)"
@@ -357,16 +469,21 @@ def _hold_while_paused(out, clip, on_pause):
     """While this worker is paused, keep ffplay fed with silence. Returns an end reason
     if playback was stopped meanwhile, else None (resumed, or never paused)."""
     paused = False
+    since = time.monotonic()
     while store.paused_pid() == os.getpid():
         move = _take_seek()
         if move:
             return move
         if not paused:
             paused = True
+            since = time.monotonic()
             if on_pause:
                 on_pause(True)
         if not clip.live():
             return _end_reason(clip)
+        if time.monotonic() - since >= playqueue.PAUSE_GRACE and playqueue.waiting():
+            store.set_paused(None)
+            return "shelved: paused while other replies waited (Read again resumes it from History)"
         out.silence(BLOCK_SECONDS)
     if not clip.live():
         # The pause ended because this read was stopped or replaced, not resumed: never
@@ -499,7 +616,7 @@ def _wait_for_exit(proc, clip):
         time.sleep(0.05)
 
 
-def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1):
+def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=None):
     """Play `speech` sentence by sentence through one ffplay. Returns why playback ended."""
     out = None
     cache = []
@@ -639,7 +756,16 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1):
                 pending[0] = False
                 report(store.paused_pid() == os.getpid())
             sought = False
-            reason = _hold_while_paused(out, clip, paused_changed)
+            reason = None
+            if intro is not None:
+                # The intro plays before the first sentence; it is not a transcript line and
+                # shifts no sentence numbers or word timing (its audio is simply heard first).
+                intro_rate, intro_pcm = intro
+                intro = None
+                if intro_rate == rate:
+                    reason = _speak_sentence(out, ffmpeg, clip, intro_pcm, synth_rate, paused_changed)
+            if not reason:
+                reason = _hold_while_paused(out, clip, paused_changed)
             if not reason:
                 reason = _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, paused_changed, position_changed)
             if pending[0] and not isinstance(reason, int):
@@ -683,7 +809,8 @@ def _read_and_delete(textfile):
             pass
 
 
-def worker_mode(textfile, source="hook", background=False, generation=None, cwd="", workspaceId="", entry="", label="", start=1):
+def worker_mode(textfile, source="hook", background=False, generation=None, cwd="", workspaceId="", entry="", label="", start=1,
+                queue_id="", workspace="", agent=""):
     """Wait for the playback queue, then synthesize the reply and play it sentence by sentence."""
     prose = _read_and_delete(textfile).strip()
     if not prose:
@@ -697,6 +824,33 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
     if generation is None:
         generation = store.read_stop_generation()
     clip = _Clip(source, background, generation, {"cwd": cwd, "workspaceId": workspaceId})
+    try:
+        if queue_id and not _wait_for_turn(queue_id, clip, source):
+            return
+        _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entry, label, start, workspace, agent)
+    finally:
+        if store.skipped_pid() == os.getpid():
+            store.skip_path().unlink(missing_ok=True)
+        if queue_id:
+            playqueue.finish(queue_id)
+
+
+def _wait_for_turn(queue_id, clip, source):
+    """Wait in the queue until this reply is at its head and nothing else plays."""
+    while True:
+        verdict = playqueue.claim(queue_id, os.getpid())
+        if verdict == "go":
+            return True
+        if verdict == "gone":
+            store.log_event(f"skip {source}: removed from the queue")
+            return False
+        if not clip.current():
+            store.log_event(f"skip {source}: {_end_reason(clip)}")
+            return False
+        time.sleep(BLOCK_SECONDS)
+
+
+def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entry, label, start, workspace, agent):
     with store.playback_lock():
         # Checked again after waiting, so cancelled or muted replies never leave the queue.
         with store.state_lock():
@@ -708,7 +862,12 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
             voice = state.get("voice") or store.DEFAULT_VOICE
             voice = store.VOICE_ALIASES.get(voice, voice)
             rate = state.get("rate") or store.DEFAULT_RATE
-        store.log_event(f"play {source}: {len(prose)} chars, {voice} @ {rate}")
+            workspace_key = workspaceId or cwd or workspace
+            said = intro_text(state, source, workspace or cwd, workspace_key, agent, clip.focus)
+            if source in AUTOMATIC and workspace_key:
+                state["last_read"] = {"workspace": workspace_key, "time": time.time()}
+                store.save_state(state)
+        store.log_event(f"play {source}: {len(prose)} chars, {voice} @ {rate}" + (" with a workspace intro" if said else ""))
         status = {"source": source, "voice": voice, "preview": " ".join(prose.split())[:90] if state.get("record_history", True) else "", "entry": entry or None}
         if label:
             status["label"] = label
@@ -718,7 +877,8 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
         try:
             speech = engines.start(prose, voice, rate, clip, ffmpeg)
             synth_rate = "+0%" if voice.startswith("system:") else rate
-            reason = _play(ffplay, ffmpeg, clip, speech, synth_rate, status, start)
+            intro = _intro_audio(said, voice, rate, clip, ffmpeg) if said and start <= 1 else None
+            reason = _play(ffplay, ffmpeg, clip, speech, synth_rate, status, start, intro)
         finally:
             if store.paused_pid() == os.getpid():
                 store.set_paused(None)

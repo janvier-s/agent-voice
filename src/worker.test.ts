@@ -651,3 +651,49 @@ test('play-pause, previous and next commands act on the current read', async () 
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
+
+test('the reply queue reaches status and activity, with skip and clear-queue', async () => {
+  const dir = stateDir('agent-voice-queue-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  try {
+    assert.equal(main.DEFAULT_STATE.announce_workspace, true)
+    assert.equal(main.SETTING_KEYS.announce_workspace, 'announceWorkspace')
+    const now = Date.now() / 1000
+    writeFileSync(join(dir, '.voice-queue.json'), JSON.stringify({ entries: [
+      { id: 'playing', pid: process.pid, playing: true, preview: 'Now', time: now },
+      { id: 'q1', pid: process.pid, session: 's1', workspace: 'Scratch', agent: 'codex', preview: 'First waiting', time: now },
+      { id: 'q2', pid: null, session: 's2', workspace: '', agent: '', preview: 'Second waiting', time: now },
+      { id: 'dead', pid: 999999, preview: 'Gone', time: now },
+      { id: 'stale', pid: null, preview: 'Never started', time: now - 600 }
+    ] }), 'utf8')
+    const expected = [
+      { id: 'q1', workspace: 'Scratch', agent: 'codex', preview: 'First waiting' },
+      { id: 'q2', preview: 'Second waiting' }
+    ]
+    assert.deepEqual(main.readVoiceStatus(dir).playback.queue, expected)
+    assert.equal(main.readVoiceStatus(dir).playback.queued, 2)
+    assert.deepEqual(main.readQueue(dir, false).map(q => q.preview), ['', ''])
+
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    assert.equal(host.data().settings.announceWorkspace, true)
+    const playback = () => (host.data().storage.voiceActivity as { playback?: { queue?: unknown; queued?: number } } | undefined)?.playback
+    for (let i = 0; i < 60 && playback()?.queued !== 2; i++) await sleep(50)
+    assert.deepEqual(playback()?.queue, expected)
+
+    writeFileSync(join(dir, 'speak_response.py'), [
+      'import json, sys',
+      'open(sys.argv[0] + ".calls", "a").write(json.dumps(sys.argv[1:]) + "\\n")',
+      'print({"--skip": "Skipped.", "--clear-queue": "Cleared 2 waiting replies."}.get(sys.argv[1], ""))'
+    ].join('\n'), 'utf8')
+    assert.equal((await worker.request('voice.skip')).message, 'Skipped.')
+    assert.equal((await worker.request('voice.clearQueue')).message, 'Cleared 2 waiting replies.')
+    assert.equal(await worker.command('agent-voice.skip'), 'Skipped.')
+    assert.equal(await worker.command('agent-voice.clear-queue'), 'Cleared 2 waiting replies.')
+    const calls = readFileSync(join(dir, 'speak_response.py.calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[])
+      .filter(call => !['--prepare', '--voices'].includes(call[0]))
+    assert.deepEqual(calls, [['--skip'], ['--clear-queue'], ['--skip'], ['--clear-queue']])
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})

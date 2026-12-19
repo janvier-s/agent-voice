@@ -14,6 +14,7 @@ from unittest import mock
 
 import engines
 import player
+import playqueue
 import speak_response as sr
 import store
 import transcripts
@@ -911,11 +912,10 @@ class SpeakResponseTests(unittest.TestCase):
                 with mock.patch.object(player.subprocess, "Popen"):
                     player.spawn_worker("Hello", source="manual")
                 self.assertEqual(store.paused_pid(), 4242)  # spawning alone never resumes a paused read
-                before = store.read_stop_generation()
                 with mock.patch.object(player.subprocess, "Popen"):
-                    self.assertTrue(sr.speak_manual("Hello"))  # a new read stops it instead
+                    self.assertTrue(sr.speak_manual("Hello"))  # a new read skips it instead
                 self.assertIsNone(store.paused_pid())
-                self.assertEqual(store.read_stop_generation(), before + 1)
+                self.assertEqual(store.skipped_pid(), 4242)
                 store.write_status("playback", {"phase": "playing"})
                 self.assertTrue(player.pause())
                 self.assertEqual(store.paused_pid(), os.getpid())
@@ -1119,7 +1119,7 @@ class SpeakResponseTests(unittest.TestCase):
             self.assertEqual(entries[-1]["text"], "Second reply")
 
             with mock.patch.object(player, "spawn_worker") as spawn, \
-                    mock.patch.object(player, "stop_previous") as stop:
+                    mock.patch.object(player, "skip") as stop:
                 ok, message = sr.speak_history_entry(entries[0]["id"])
                 stop.assert_called_once()
                 self.assertTrue(ok)
@@ -1145,9 +1145,12 @@ class SpeakResponseTests(unittest.TestCase):
                 mock.patch.object(store, "STOP_GENERATION", pathlib.Path(dir) / ".voice-stop-generation"), \
                 mock.patch.object(store, "PIDFILE", pathlib.Path(dir) / ".voice-play.pid"), \
                 mock.patch.object(player, "spawn_worker") as spawn:
-            before = store.read_stop_generation()
-            self.assertTrue(sr.speak_manual("Read this again."))
-            self.assertEqual(spawn.call_args.kwargs["generation"], before + 1)
+            with mock.patch.object(store, "HERE", pathlib.Path(dir)), mock.patch.object(player, "skip") as skip:
+                self.assertTrue(sr.speak_manual("Read this again."))
+            skip.assert_called_once()  # the current read ends at once; waiting replies stay queued
+            queue_id = spawn.call_args.kwargs["queue_id"]
+            with mock.patch.object(store, "HERE", pathlib.Path(dir)):
+                self.assertEqual([(e["id"], e["front"]) for e in playqueue.entries()], [(queue_id, True)])
 
     def test_selection_reads_platform_clipboard_and_manual_bypasses_muting(self):
         with tempfile.TemporaryDirectory() as dir, \

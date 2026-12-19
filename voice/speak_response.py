@@ -15,6 +15,8 @@ Modes:
   --toggle-state         Toggle a boolean from stdin ({"key": ...}) and print the state.
   --stop                 Cancel current playback and queued replies; prints stopped|idle.
   --speak-entry ID       Replay one history entry (--start N begins at sentence N).
+  --skip                 End the current read; the next queued reply starts.
+  --clear-queue          Drop the replies waiting in the queue.
   --transcript ID        Print the sentence rows a replay of that entry would show, as JSON.
   --speak-history ROLE   Replay the latest "user" prompt or "assistant" reply.
   --speak-selection      Read the clipboard (or primary selection) aloud.
@@ -31,9 +33,11 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 
 import engines
 import player
+import playqueue
 import store
 import transcripts
 
@@ -94,10 +98,14 @@ def speak_manual(prose, source="manual", entry="", clean=True, label="", start=1
     text = _cleaned(prose, keep_code=source == "selection") if clean else str(prose or "").strip()
     if len(text.strip()) < 1:
         return False
-    # An explicit request replaces whatever is playing or queued instead of waiting behind it.
-    player.stop_previous(f"new {source} read")
+    # An explicit request replaces what is playing (or paused) at once; replies waiting in the
+    # queue stay and follow it.
+    queue_id = uuid.uuid4().hex[:12]
+    private = not store.load_state().get("record_history", True)
+    playqueue.add(queue_id, preview="" if private else " ".join(text.split())[:90], front=True)
+    player.skip(f"new {source} read")
     player.spawn_worker(text, source=source, generation=store.read_stop_generation(), entry=entry, label=label,
-                        start=start)
+                        start=start, queue_id=queue_id)
     return True
 
 
@@ -323,19 +331,28 @@ def hook_mode():
         generation = claim_response(data, prose, background)
         if generation is None:
             return
-        # A new reply is always heard: it replaces what is playing or paused, and that read
-        # (and anything queued behind it) is stopped for good, never resumed.
-        player.stop_previous(f"new {data.get('source') or 'hook'} reply")
-        generation = store.read_stop_generation()
+        # A new reply never interrupts what is playing: it waits its turn in the queue. A newer
+        # turn of the same session replaces that session's reply still waiting.
+        cwd = str(data.get("cwd") or "")
+        workspace = str(data.get("workspace") or "") or (os.path.basename(cwd.rstrip("/\\")) if cwd else "")
+        agent = str(data.get("agent") or "")
+        session = str(data.get("sessionID") or data.get("session_id") or data.get("conversationId") or "")
+        queue_id = uuid.uuid4().hex[:12]
+        private = not store.load_state().get("record_history", True)
+        playqueue.add(queue_id, session=session, workspace=workspace, agent=agent,
+                      preview="" if private else " ".join(prose.split())[:90])
         player.spawn_worker(
             prose,
             source=str(data.get("source") or "hook"),
             background=background,
             generation=generation,
-            cwd=str(data.get("cwd") or ""),
+            cwd=cwd,
             workspaceId=str(
                 data.get("workspaceId") or data.get("worktreeId") or os.environ.get("ORCA_WORKTREE_ID") or ""
             ),
+            queue_id=queue_id,
+            workspace=workspace,
+            agent=agent,
         )
     finally:
         if is_agy:
@@ -355,6 +372,8 @@ def _parser():
     mode.add_argument("--stop", action="store_true")
     mode.add_argument("--speak-entry", metavar="ID")
     mode.add_argument("--transcript", metavar="ID")
+    mode.add_argument("--skip", action="store_true")
+    mode.add_argument("--clear-queue", action="store_true")
     mode.add_argument("--speak-history", choices=("user", "assistant"))
     mode.add_argument("--speak-selection", action="store_true")
     mode.add_argument("--speak-text", action="store_true")
@@ -375,6 +394,9 @@ def _parser():
     parser.add_argument("--entry", default="")
     parser.add_argument("--label", default="")
     parser.add_argument("--start", type=int, default=1)
+    parser.add_argument("--queue-id", default="")
+    parser.add_argument("--workspace-name", default="")
+    parser.add_argument("--agent", default="")
     # Flags from workers queued by older versions (--voice, --rate) are ignored by parse_known_args.
     return parser
 
@@ -396,6 +418,11 @@ def main():
             print("stopped" if player.stop_previous(args.reason, strict=True) else "idle")
         elif args.speak_entry:
             _report(speak_history_entry(args.speak_entry, args.start))
+        elif args.skip:
+            _report((True, "Skipped.") if player.skip("Skip") else (False, "Nothing is playing."))
+        elif args.clear_queue:
+            count = playqueue.clear()
+            _report((True, f"Cleared {count} waiting repl{'y' if count == 1 else 'ies'}." if count else "The queue is empty."))
         elif args.transcript:
             print(json.dumps(entry_transcript(args.transcript), ensure_ascii=False))
         elif args.speak_history:
@@ -443,6 +470,9 @@ def main():
                 entry=args.entry,
                 label=args.label,
                 start=args.start,
+                queue_id=args.queue_id,
+                workspace=args.workspace_name,
+                agent=args.agent,
             )
         else:
             hook_mode()

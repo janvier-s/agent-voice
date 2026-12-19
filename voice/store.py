@@ -65,6 +65,7 @@ DEFAULT_STATE = {
     "opencode_integration": True,
     "focused_workspace_only": True,
     "read_links_and_ids": False,
+    "announce_workspace": True,
     "last_hash": "",
 }
 
@@ -131,6 +132,26 @@ def set_paused(pid):
             PAUSE.write_text(str(int(pid)), encoding="utf-8")
     except OSError:
         pass
+
+
+def skip_path():
+    """Holds the pid of the playback worker told to end (skipped, or replaced by a manual read)."""
+    return HERE / ".voice-skip"
+
+
+def set_skipped(pid):
+    """Tell playback worker `pid` to end, leaving the queue and other workers alone."""
+    try:
+        skip_path().write_text(str(int(pid)), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def skipped_pid():
+    try:
+        return int(skip_path().read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
 
 
 def paused_pid():

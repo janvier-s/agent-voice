@@ -20,3 +20,6 @@ voice/.voice-cache/
 voice/.voice-status.json
 voice/.voice-setup.json
 voice/*.tmp
+voice/.voice-queue.json
+voice/.voice-queue.json.*.tmp
+voice/.voice-skip

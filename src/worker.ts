@@ -295,7 +295,9 @@ class StateSync {
         this.orca.log(`OpenCode integration sync error: ${String(err)}`)
       }
     }
-    if (next.focused_workspace_only && !previous?.focused_workspace_only) {
+    // The focused workspace mutes other workspaces, and spares it the spoken workspace intro.
+    const focusNeeded = (state: SyncedState | null | undefined) => !!state && (state.focused_workspace_only || state.announce_workspace)
+    if (focusNeeded(next) && !focusNeeded(previous)) {
       await refreshFocusedWorkspace(this.orca, this.voiceDir).catch((err) =>
         this.orca.log(`Focused workspace sync error: ${String(err)}`)
       )
@@ -305,7 +307,7 @@ class StateSync {
 
 /** Backup check; file-change events do the real work (and the grace periods below end on it). */
 const TICK_MS = 2000
-const WATCHED = new Set(['.voice-status.json', '.voice-setup.json', '.voice-history.json'])
+const WATCHED = new Set(['.voice-status.json', '.voice-setup.json', '.voice-history.json', '.voice-queue.json'])
 const REQUEST_GRACE_MS = 6000
 const PICK_GRACE_MS = 5000
 
@@ -549,7 +551,9 @@ function watchAgents(orca: OrcaWorkerApi, sync: StateSync) {
           background: turn.dispatched,
           botTurn: turn.bot === true,
           cwd: workspace?.path || path || '',
-          workspaceId: workspace?.id || agent.worktreeId
+          workspaceId: workspace?.id || agent.worktreeId,
+          workspace: workspace?.name || '',
+          agent: openCode ? 'opencode' : agent.agent === 'worker' ? '' : agent.agent
         })
         const result = await runSpeakScript(dir, ['--capture'], { input })
         if (result.code !== 0) throw new Error('Capture failed')
@@ -601,7 +605,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.settings.onDidChange(() => void sync.schedule())
 
   orca.events.on('workspace.changed', () => {
-    if (!sync.current?.focused_workspace_only) return
+    if (!sync.current?.focused_workspace_only && !sync.current?.announce_workspace) return
     void refreshFocusedWorkspace(orca, sync.dir).catch((err) =>
       orca.log(`Focused workspace sync error: ${String(err)}`)
     )
@@ -669,6 +673,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
   orca.panels.handle('voice.previous', () => speak(sync.dir, ['--seek', '-1'], 'Previous sentence.'))
   orca.panels.handle('voice.next', () => speak(sync.dir, ['--seek', '1'], 'Next sentence.'))
+  const skip = () => speak(sync.dir, ['--skip'], 'Skipped.')
+  const clearQueue = () => speak(sync.dir, ['--clear-queue'], 'Queue cleared.')
+  orca.panels.handle('voice.skip', skip)
+  orca.panels.handle('voice.clearQueue', clearQueue)
   orca.panels.handle('voice.clearHistory', async () => {
     const result = await speak(sync.dir, ['--clear-history'], 'History cleared.')
     if (result.ok) await activity.refreshHistory()
@@ -705,6 +713,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       : 'Nothing is playing.'
   orca.commands.register('agent-voice.previous', () => step('-1', 'Previous sentence.'))
   orca.commands.register('agent-voice.next', () => step('1', 'Next sentence.'))
+  orca.commands.register('agent-voice.skip', async () => (await skip()).message)
+  orca.commands.register('agent-voice.clear-queue', async () => (await clearQueue()).message)
 }
 
 export function deactivate(): void {

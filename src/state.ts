@@ -6,7 +6,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rea
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { HistoryEntry, PlaybackStatus, SetupStatus, VoiceStatus } from './protocol'
+import type { HistoryEntry, PlaybackStatus, QueuedReply, SetupStatus, VoiceStatus } from './protocol'
 import { DEFAULT_VOICE } from './voices'
 
 export type VoiceState = {
@@ -20,6 +20,8 @@ export type VoiceState = {
   focused_workspace_only: boolean
   /** Read links' addresses, commit hashes and IDs instead of leaving them out. */
   read_links_and_ids: boolean
+  /** Say "From <workspace>." (after a short chime) before a reply from another workspace. */
+  announce_workspace: boolean
   last_hash: string
 }
 
@@ -37,7 +39,8 @@ export const SETTING_KEYS: { [K in keyof SyncedState]: string } = {
   mute_background: 'muteBackground',
   opencode_integration: 'opencodeIntegration',
   focused_workspace_only: 'focusedWorkspaceOnly',
-  read_links_and_ids: 'readLinksAndIds'
+  read_links_and_ids: 'readLinksAndIds',
+  announce_workspace: 'announceWorkspace'
 }
 export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 
@@ -45,7 +48,7 @@ export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
 const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
-const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py', 'timing.py']
+const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py', 'timing.py', 'playqueue.py']
 
 export const ALLOWED_RATES = new Set([
   '-25%', '-15%', '-5%', '+0%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
@@ -60,6 +63,7 @@ export const DEFAULT_STATE: VoiceState = {
   opencode_integration: true,
   focused_workspace_only: true,
   read_links_and_ids: false,
+  announce_workspace: true,
   last_hash: ''
 }
 
@@ -106,14 +110,39 @@ function settled(status: Record<string, unknown>): Record<string, unknown> {
   return BUSY_PHASES.has(String(status.phase)) && !processAlive(status.pid) ? { phase: 'idle' } : status
 }
 
+/** Replies waiting their turn (`.voice-queue.json`), oldest first; previews only with Save history on. */
+export function readQueue(voiceDir: string, withPreviews: boolean, now = Date.now()): QueuedReply[] {
+  let entries: unknown = []
+  try {
+    entries = (JSON.parse(readFileSync(join(voiceDir, '.voice-queue.json'), 'utf8')) as { entries?: unknown }).entries
+  } catch {
+    return []
+  }
+  if (!Array.isArray(entries)) return []
+  const queue: QueuedReply[] = []
+  for (const raw of entries as Record<string, unknown>[]) {
+    if (!raw || typeof raw !== 'object' || raw.playing || typeof raw.id !== 'string') continue
+    // The same pruning as the Python side: a dead worker, or one that never started.
+    if (raw.pid != null ? !processAlive(raw.pid) : now / 1000 - Number(raw.time ?? 0) > 60) continue
+    const entry: QueuedReply = { id: raw.id, preview: withPreviews && typeof raw.preview === 'string' ? raw.preview : '' }
+    if (typeof raw.workspace === 'string' && raw.workspace) entry.workspace = raw.workspace
+    if (typeof raw.agent === 'string' && raw.agent) entry.agent = raw.agent
+    queue.push(entry)
+  }
+  return queue
+}
+
 /** Current playback and Piper setup progress, as published by the Python side. */
 export function readVoiceStatus(voiceDir: string): VoiceStatus {
   const playback = settled(readStatusFile(join(voiceDir, '.voice-status.json'))) as PlaybackStatus
-  if (!readVoiceState(voiceDir).record_history) {
+  const privateMode = !readVoiceState(voiceDir).record_history
+  if (privateMode) {
     delete playback.wordIndex
     delete playback.lines
     delete playback.preview
   }
+  playback.queue = readQueue(voiceDir, !privateMode)
+  playback.queued = playback.queue.length
   return {
     playback,
     setup: settled(readStatusFile(join(voiceDir, '.voice-setup.json'))) as SetupStatus

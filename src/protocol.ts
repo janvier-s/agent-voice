@@ -14,6 +14,17 @@ export type HistoryEntry = {
 
 export type SpeakResult = { ok: boolean; message: string }
 
+/** A reply waiting its turn behind the current read. */
+export type QueuedReply = {
+  id: string
+  /** Orca workspace name (or folder name) the reply came from. */
+  workspace?: string
+  /** Agent that wrote it, e.g. `claude`, `codex`. */
+  agent?: string
+  /** Start of the spoken text; empty while Save history is off. */
+  preview: string
+}
+
 /** Progress published by the Python side (`.voice-status.json`, `.voice-setup.json`). */
 export type PlaybackStatus = {
   phase: 'idle' | 'loading' | 'playing'
@@ -57,6 +68,10 @@ export type PlaybackStatus = {
   elapsedMs?: number
   /** Audio length of the whole read at 1x audio time; absent until every sentence has been made. */
   durationMs?: number
+  /** Replies waiting their turn, oldest first (at most 8); also set while idle. */
+  queue?: QueuedReply[]
+  /** `queue.length`. */
+  queued?: number
 }
 export type SetupStatus = {
   phase: 'idle' | 'installing' | 'downloading' | 'ready' | 'error'
@@ -87,6 +102,10 @@ declare module 'orca' {
   interface PluginRequests {
     'voice.seek': { input: { pid: number; sentence: number }; output: SpeakResult }
     'voice.previous': { output: SpeakResult }
+    /** Ends the current read (playing or paused); the next queued reply starts. */
+    'voice.skip': { output: SpeakResult }
+    /** Drops the replies waiting in the queue; the current read goes on. */
+    'voice.clearQueue': { output: SpeakResult }
     'voice.next': { output: SpeakResult }
     'voice.prepareUninstall': { input: { confirm: true }; output: SpeakResult }
     'voice.clearHistory': { output: SpeakResult }

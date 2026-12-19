@@ -80,6 +80,16 @@
         "id": "agent-voice.next",
         "title": "AgentVoice: Next Sentence",
         "when": "global"
+      },
+      {
+        "id": "agent-voice.skip",
+        "title": "AgentVoice: Skip to the Next Queued Reply",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.clear-queue",
+        "title": "AgentVoice: Clear the Reply Queue",
+        "when": "global"
       }
     ],
     "keybindings": [
@@ -239,6 +249,13 @@
         "description": "Read link addresses, commit hashes and IDs aloud instead of leaving them out.",
         "type": "boolean",
         "default": false
+      },
+      {
+        "key": "announceWorkspace",
+        "title": "Say which workspace a reply is from",
+        "description": "Before a reply from another workspace than the last one read (and not the focused one), play a short chime and say its name.",
+        "type": "boolean",
+        "default": true
       },
       {
         "key": "voiceDir",
