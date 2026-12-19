@@ -1,6 +1,4 @@
 """Play replies with ffplay, one clip at a time, from Piper or Edge TTS (see engines.py)."""
-import atexit
-import threading
 import glob
 import hashlib
 import os
@@ -354,70 +352,11 @@ class _Output:
         )
         self._started = None
         self._written = 0.0  # seconds of audio written
-        self._frozen_at = None  # when ffplay was stopped for a pause
 
     def ahead(self):
         if self._started is None:
             return 0.0
-        now = self._frozen_at if self._frozen_at is not None else time.monotonic()
-        return self._written - (now - self._started)
-
-    def freeze(self):
-        """Pause: stop ffplay itself, so audio halts at once at its exact position, and stop
-        the clock that `ahead()` measures with."""
-        if self._frozen_at is not None:
-            return
-        self._frozen_at = time.monotonic()
-        try:
-            self.proc.send_signal(signal.SIGSTOP)
-        except (OSError, ValueError):
-            return
-        self._guard()
-
-    def _guard(self):
-        """A stopped ffplay never sees its pipe close, so if this worker is terminated or
-        exits while paused, end ffplay with it rather than leave it stopped."""
-        proc = self.proc
-
-        def end_ffplay():
-            if self._frozen_at is not None:
-                _kill(proc)
-
-        atexit.register(end_ffplay)
-        if threading.current_thread() is not threading.main_thread():
-            return
-        for number in (signal.SIGTERM, signal.SIGHUP):
-            previous = signal.getsignal(number)
-
-            def handler(received, frame, previous=previous):
-                end_ffplay()
-                if callable(previous):
-                    previous(received, frame)
-                else:
-                    signal.signal(received, signal.SIG_DFL)
-                    os.kill(os.getpid(), received)
-
-            try:
-                signal.signal(number, handler)
-            except (OSError, ValueError):
-                pass
-
-    def release(self):
-        """Resume ffplay, and move the clock on by the time spent paused."""
-        if self._frozen_at is None:
-            return
-        paused_for = time.monotonic() - self._frozen_at
-        self._frozen_at = None
-        if self._started is not None:
-            self._started += paused_for
-        try:
-            self.proc.send_signal(signal.SIGCONT)
-        except (OSError, ValueError):
-            pass
-
-    def hold(self, seconds):
-        """Wait while paused; nothing is written to the stopped ffplay."""
-        time.sleep(seconds)
+        return self._written - (time.monotonic() - self._started)
 
     def write(self, pcm):
         """Write PCM, waiting while more than LEAD_SECONDS is already queued. Raises OSError
@@ -563,29 +502,25 @@ def _render(ffmpeg, pcm, sample_rate, tempo, volume):
 
 
 def _hold_while_paused(out, clip, on_pause):
-    """While this worker is paused, ffplay is stopped (SIGSTOP). Returns an end reason
+    """While this worker is paused, keep ffplay fed with silence. Returns an end reason
     if playback was stopped meanwhile, else None (resumed, or never paused)."""
     paused = False
     since = time.monotonic()
-    try:
-        while store.paused_pid() == os.getpid():
-            move = _take_seek()
-            if move:
-                return move
-            if not paused:
-                paused = True
-                since = time.monotonic()
-                out.freeze()
-                if on_pause:
-                    on_pause(True)
-            if not clip.live():
-                return _end_reason(clip)
-            if time.monotonic() - since >= playqueue.PAUSE_GRACE and playqueue.ready(hidden_pause(store.load_state())):
-                store.set_paused(None)
-                return "shelved: paused while other replies waited (Read again resumes it from History)"
-            out.hold(BLOCK_SECONDS)
-    finally:
-        out.release()
+    while store.paused_pid() == os.getpid():
+        move = _take_seek()
+        if move:
+            return move
+        if not paused:
+            paused = True
+            since = time.monotonic()
+            if on_pause:
+                on_pause(True)
+        if not clip.live():
+            return _end_reason(clip)
+        if time.monotonic() - since >= playqueue.PAUSE_GRACE and playqueue.ready(hidden_pause(store.load_state())):
+            store.set_paused(None)
+            return "shelved: paused while other replies waited (Read again resumes it from History)"
+        out.silence(BLOCK_SECONDS)
     if not clip.live():
         # The pause ended because this read was stopped or replaced, not resumed: never
         # publish it as playing again, so the panel shows the new read.
@@ -846,8 +781,9 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=
 
             def paused_changed(paused):
                 pending[0] = False
-                # ffplay is stopped while paused, so `ahead()` is frozen at the exact heard position.
-                ahead = out.ahead()
+                # Pausing lets what ffplay already holds play out, then holds: the position
+                # freezes at everything written so far, measured at the moment of pausing.
+                ahead = 0.0 if paused else out.ahead()
                 ahead = ahead if isinstance(ahead, (int, float)) else 0.0
                 _stamp(progress, _heard_seconds(heard_at["position"], heard_at["sent"], heard_at["tempo"], ahead, rate),
                        heard_at["tempo"], earlier, length, speech)

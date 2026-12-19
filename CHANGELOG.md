@@ -2,9 +2,9 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
-## 1.29.4
+## 1.29.5
 
-- Pause is instant: it now stops the audio player itself instead of letting about a second of queued audio play out.
+- Pause behaves as before (an attempt to stop the audio player outright caused repeated, crackling audio, and was reverted).
 - The speed, volume and voice panels open above their buttons instead of above the player card.
 
 ## 1.29.3

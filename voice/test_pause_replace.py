@@ -70,10 +70,10 @@ class PausedReadTests(unittest.TestCase):
         clock = [1000.0]
         with mock.patch.object(player.time, "monotonic", side_effect=lambda: clock[0]):
             out = mock.Mock()
-            out.hold.side_effect = lambda _s: clock.__setitem__(0, clock[0] + 1.0)
+            out.silence.side_effect = lambda _s: clock.__setitem__(0, clock[0] + 1.0)
             reason = player._hold_while_paused(out, self.old, None)
         self.assertIn("shelved", reason)
-        self.assertGreaterEqual(out.hold.call_count, playqueue.PAUSE_GRACE - 1)
+        self.assertGreaterEqual(out.silence.call_count, playqueue.PAUSE_GRACE - 1)
         self.assertIsNone(store.paused_pid())
 
     def test_reply_from_another_session_waits_then_the_paused_read_is_shelved(self):
@@ -91,13 +91,13 @@ class PausedReadTests(unittest.TestCase):
         out = mock.Mock()
         polls = [0]
 
-        def hold(_seconds):
+        def silence(_seconds):
             clock[0] += 5.0
             polls[0] += 1
             if polls[0] == 12:  # a minute later the user resumes
                 store.set_paused(None)
 
-        out.hold.side_effect = hold
+        out.silence.side_effect = silence
         with mock.patch.object(player.time, "monotonic", side_effect=lambda: clock[0]):
             self.assertIsNone(player._hold_while_paused(out, self.old, None))
         self.assertTrue(self.old.live())
