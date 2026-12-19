@@ -685,7 +685,6 @@ kbd {
 .player-controls { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .transport, .extras { display: flex; align-items: center; gap: 2px; }
 .transport svg, .extras svg { width: 18px; height: 18px; }
-#stop svg { width: 15px; height: 15px; }
 
 .popover {
   position: absolute;

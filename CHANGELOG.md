@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.29.1
+
+- Stop and Next icons are the same size, so they line up.
+
 ## 1.29.0
 
 - Settings has its own section tabs: Voices, Reading and General.
