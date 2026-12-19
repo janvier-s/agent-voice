@@ -155,7 +155,7 @@ MIT
 
 Panel icons are from [Lucide](https://lucide.dev) (ISC License, Copyright (c) Lucide Contributors), inlined in `panel/icons.ts`.
 
-The plugin icon is derived from the Lucide [bot](https://lucide.dev/icons/bot) and [speech](https://lucide.dev/icons/speech) icons (ISC License, Copyright (c) 2026 Lucide Icons and Contributors); see `docs/marketing/logo/LICENSE-lucide.txt`.
+The plugin icon is derived from the Lucide [bot](https://lucide.dev/icons/bot) icon, with an added waveform speech bubble (ISC License, Copyright (c) 2026 Lucide Icons and Contributors); see `docs/marketing/logo/LICENSE-lucide.txt`.
 
 ## Uninstall
 

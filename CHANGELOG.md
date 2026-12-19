@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## Unreleased
+
+- New plugin icon: the Lucide bot (ISC) with a speech bubble that holds a waveform. Cover and screenshots updated, and they now show the current settings page.
+
 ## 1.25.15
 
 - Auto-read pauses while the AgentVoice panel is hidden (sidebar collapsed or another sidebar tab). The reply being read finishes its sentence, the queue is cleared, and new replies go to History without being read. Your Auto-read choice is kept, and the status bar shows when it is paused.
