@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.28.0
+
+- Open the Orca workspace for a displayed agent reply directly from the transcript, even when it is not being read.
+
 ## 1.27.0
 
 - A different voice for each workspace (off by default), so you know which agent is talking. Voices are picked from the current engine and language, downloaded ones first, and stay the same. The first workspace keeps your main voice. Change each one in Settings. Replays from History use their workspace's voice.
