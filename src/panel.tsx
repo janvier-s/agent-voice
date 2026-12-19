@@ -16,6 +16,8 @@ import {
   Spinner,
   Stack,
   Switch,
+  Tab,
+  Tabs,
   Text,
   plugin,
   read,
@@ -37,6 +39,7 @@ import {
   DIVIDER,
   voicesForLanguage
 } from './voices'
+import { pickVerse, verseSpeech, type Verse } from './verses'
 import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type PlaybackStatus, type SetupStatus } from './protocol'
 
 type Config = {
@@ -48,6 +51,7 @@ type Config = {
   muteBackground: boolean
   opencodeIntegration: boolean
   focusedWorkspaceOnly: boolean
+  readLinksAndIds: boolean
 }
 
 const DEFAULTS: Config = {
@@ -58,7 +62,8 @@ const DEFAULTS: Config = {
   volume: 100,
   muteBackground: true,
   opencodeIntegration: true,
-  focusedWorkspaceOnly: true
+  focusedWorkspaceOnly: true,
+  readLinksAndIds: false
 }
 
 type PanelState = Config & {
@@ -125,7 +130,8 @@ function applySettings(values: Record<string, unknown>): void {
     volume: Math.max(0, Math.min(100, Math.round(asNumber(values.volume, current.volume)))),
     muteBackground: asBoolean(values.muteBackground, current.muteBackground),
     opencodeIntegration: asBoolean(values.opencodeIntegration, current.opencodeIntegration),
-    focusedWorkspaceOnly: asBoolean(values.focusedWorkspaceOnly, current.focusedWorkspaceOnly)
+    focusedWorkspaceOnly: asBoolean(values.focusedWorkspaceOnly, current.focusedWorkspaceOnly),
+    readLinksAndIds: asBoolean(values.readLinksAndIds, current.readLinksAndIds)
   })
 }
 
@@ -166,6 +172,15 @@ function speakEntry(id: string): Promise<void> {
 
 function speakSelection(): Promise<void> {
   return speakRequest(() => plugin.request('voice.speakSelection'))
+}
+
+let lastVerse: string | undefined
+
+/** Easter egg: the cross button reads a random verse. */
+function speakVerse(): Promise<void> {
+  const verse: Verse = pickVerse(Math.random, lastVerse)
+  lastVerse = verse.ref
+  return speakRequest(() => plugin.request('voice.speakText', { text: verseSpeech(verse), label: verse.ref }))
 }
 
 function speakLast(role: 'user' | 'assistant'): Promise<void> {
@@ -284,7 +299,6 @@ function PlaybackView({ activity, busy }: { activity: Activity; busy: boolean })
 }
 
 const page = atom<string>('Player')
-const expandedClip = atom<number | null>(null)
 
 function navigate(next: string) {
   if (read(cleanup).phase === 'confirm') set(cleanup, { phase: 'idle' })
@@ -295,34 +309,23 @@ function Transcript({ playback }: { playback: PlaybackStatus }) {
   const { lines, pid, wordIndex } = playback
   if (!lines?.length || !pid) return playback.preview ? <Text>{playback.preview}</Text> : null
   const at = (playback.sentence ?? 1) - 1
-  const all = read(expandedClip) === pid
-  const start = all || lines.length <= 6 ? 0 : Math.max(0, at - 1)
-  const visible = all || lines.length <= 6 ? lines : lines.slice(start, at + 5)
   return (
     <Stack gap="sm">
-      <Row align="center" justify="between">
-        <SectionTitle>{playback.paused ? 'Paused' : 'Now reading'}</SectionTitle>
-        {lines.length > 6 ? (
-          <Button size="sm" variant="ghost" onPress={() => set(expandedClip, all ? null : pid)}>
-            {all ? 'Follow speech' : 'Full transcript'}
-          </Button>
-        ) : null}
-      </Row>
+      <SectionTitle>{playback.label ?? (playback.paused ? 'Paused' : 'Now reading')}</SectionTitle>
       <List label="Transcript">
-        {visible.map((line, offset) => {
-          const index = start + offset
+        {lines.map((line, index) => {
           const current = index === at
           const words = line.trim().split(/\s+/)
+          // Real word timing only; engines without it get the sentence cue alone.
           const highlight = current && wordIndex !== undefined && wordIndex >= 0 && wordIndex < words.length
           return (
             <ListItem key={index} current={current} onPress={() => void seekSentence(pid, index + 1)}>
               {highlight ? (
                 <Row wrap gap="xs" align="center">
-                  {words.map((word, i) => <Text key={i} size="sm" tone={i === wordIndex ? 'accent' : 'neutral'}
-                    weight={i === wordIndex ? 'semibold' : 'regular'}>{word}</Text>)}
+                  {words.map((word, i) => <Text key={i} size="sm" tone={i === wordIndex ? 'accent' : 'neutral'}>{word}</Text>)}
                 </Row>
               ) : (
-                <Text size="sm" muted={!current} weight={current ? 'semibold' : 'regular'}>{line}</Text>
+                <Text size="sm" muted={!current}>{line}</Text>
               )}
             </ListItem>
           )
@@ -512,12 +515,11 @@ export default function Panel() {
           </ListItem>
         </List>
       </Row>
-      <Row gap="xs" wrap>
-        {['Player', 'History', 'Settings'].map(name => (
-          <Button key={name} size="sm" variant={screen === name ? 'solid' : 'ghost'}
-            onPress={() => navigate(name)}>{name}</Button>
-        ))}
-      </Row>
+      <Tabs label="Pages" value={screen} onChange={navigate}>
+        <Tab value="Player" label="Player" icon="play" />
+        <Tab value="History" label="History" icon="book" />
+        <Tab value="Settings" label="Settings" icon="settings" />
+      </Tabs>
       <Box grow minHeight={0} scroll="y" gap="md" key={screen}>
       {s.notice ? (
         <Text size="xs" tone="success">
@@ -544,7 +546,7 @@ export default function Panel() {
               <Text tone="accent" weight="semibold" truncate>{engines.find(e => e.value === engine)?.label}</Text>
               <Text muted size="xs" truncate>{languageOptionLabel(lang, view.flags === true)}</Text>
             </Box>
-            <Button icon="filter" variant="ghost" size="sm" onPress={() => set(browsing, !browse)}>{browse ? 'Done' : 'Browse'}</Button>
+            <Button variant="ghost" size="sm" onPress={() => set(browsing, !browse)}>{browse ? 'Done' : 'Browse'}</Button>
           </Row>
           {browse ? <Stack gap="sm">
             <Row wrap gap="xs">
@@ -634,6 +636,12 @@ export default function Panel() {
             onChange={(checked) => updateView({ flags: checked })}
           />
           <OptionSwitch
+            label="Read links and IDs"
+            hint="Otherwise links, commit hashes and IDs are left out."
+            checked={s.readLinksAndIds}
+            onChange={(checked) => void savePatch({ readLinksAndIds: checked })}
+          />
+          <OptionSwitch
             label="Include OpenCode"
             hint="Installs a small AgentVoice add-on in OpenCode."
             checked={s.opencodeIntegration}
@@ -643,6 +651,9 @@ export default function Panel() {
             Changes save automatically.
           </Text>
           <CleanupAction />
+          <Row justify="center">
+            <Button variant="ghost" size="sm" tooltip="A verse" onPress={() => void speakVerse()}>✝</Button>
+          </Row>
         </Stack>
       </Section>
       </Stack> : screen === 'History' ? <Stack gap="sm">
@@ -753,10 +764,6 @@ export default function Panel() {
       </Box>
       <Box shrink={false} background="accent" radius="lg" padding="md" gap="sm">
         <Row gap="sm" align="center">
-          <IconButton icon="filter" label="Voice settings" variant="ghost" onPress={() => {
-            updateView({ voiceOpen: true })
-            navigate('Settings')
-          }} />
           <Box grow minWidth={0}>
             <Text weight="semibold" truncate>{displayName(s.voice)}</Text>
             <Text size="xs" muted truncate>{activity.playback.phase === 'playing'

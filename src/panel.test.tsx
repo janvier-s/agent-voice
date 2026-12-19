@@ -38,7 +38,7 @@ test('a pressed Read turns into a spinner, and labels show the workspace', async
     }
   })
   const view = await mount(panel, { host })
-  await view.press({ type: 'Button', text: 'History' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'History')
   assert.ok(view.find({ text: 'Work' }))
   assert.equal(view.find({ type: 'Spinner' }), null)
   await view.press({ type: 'IconButton', label: 'Read message' })
@@ -81,10 +81,10 @@ test('player shows the latest saved reply with separate history and settings pag
   assert.ok(view.find({ text: /Posting of Vol. 2/ }))
   assert.equal(view.find({ label: 'Workspace' }), null)
   assert.equal(view.find({ label: 'Volume' }), null)
-  await view.press({ type: 'Button', text: 'History' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'History')
   assert.ok(view.find({ label: 'Workspace' }))
   assert.equal(view.find({ text: 'Read again' }), null)
-  await view.press({ type: 'Button', text: 'Settings' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
   assert.ok(view.find({ label: 'Volume' }))
   assert.equal(view.find({ label: 'Workspace' }), null)
   assert.equal(JSON.stringify(view.tree()).includes('\u2014'), false)
@@ -99,7 +99,7 @@ test('the primary-selection note only shows on Linux', async () => {
 
 test('history filters by speaker and workspace', async () => {
   const view = await mount(panel, { host: hostWith() })
-  await view.press({ type: 'Button', text: 'History' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'History')
   await view.select({ label: 'Who' }, 'user')
   assert.equal(view.find({ text: /Posting of Vol. 2/ }), null)
   assert.ok(view.find({ text: /Ship it/ }))
@@ -113,12 +113,12 @@ test('history filters by speaker and workspace', async () => {
 
 test('the entry being read shows Pause, then Resume while paused', async () => {
   const playing = await mount(panel, { host: hostWith({ playback: { phase: 'playing', entry: 'a', sentence: 1 } }) })
-  await playing.press({ type: 'Button', text: 'History' })
+  await playing.select({ type: 'Tabs', label: 'Pages' }, 'History')
   assert.ok(playing.find({ type: 'IconButton', label: 'Pause message' }))
   await playing.press({ type: 'IconButton', label: 'Pause message' })
   assert.equal(playing.host.callsOf('plugin.request').some((c) => JSON.stringify(c).includes('voice.pause')), true)
   const paused = await mount(panel, { host: hostWith({ playback: { phase: 'playing', entry: 'a', paused: true } }) })
-  await paused.press({ type: 'Button', text: 'History' })
+  await paused.select({ type: 'Tabs', label: 'Pages' }, 'History')
   assert.ok(paused.find({ type: 'IconButton', label: 'Resume message' }))
   assert.equal(paused.find({ type: 'IconButton', label: 'Pause message' }), null)
 })
@@ -141,20 +141,20 @@ test('the progress bar toggles Pause and Resume next to Stop', async () => {
 test('playback speed remains available on every page', async () => {
   const view = await mount(panel, { host: hostWith() })
   for (const text of ['Player', 'History', 'Settings']) {
-    await view.press({ type: 'Button', text })
+    await view.select({ type: 'Tabs', label: 'Pages' }, text)
     assert.ok(view.find({ type: 'Select', label: 'Speed' }))
   }
 })
 
 test('history follows the worker without a refresh, and the voice note names the engine', async () => {
   const view = await mount(panel, { host: hostWith() })
-  await view.press({ type: 'Button', text: 'History' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'History')
   assert.ok(view.find({ text: /Posting of Vol. 2/ }))
   const edge = await mount(panel, {
     host: mockHost({ settings: { ...settings, voice: 'en-US-AndrewMultilingualNeural' }, storage: { voiceActivity: activity() } }),
     persisted: { plugin: { view: { voiceOpen: true, optionsOpen: false, who: 'all', workspace: 'all' } } }
   })
-  await edge.press({ type: 'Button', text: 'Settings' })
+  await edge.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
   assert.ok(edge.find({ text: /Microsoft's free online service/ }))
   assert.ok(JSON.stringify(edge.tree()).includes('Andrew · English (US)'))
   // The notice can be closed, and comes back for a different Edge voice.
@@ -186,7 +186,7 @@ test('section titles share one style and there are no divider lines', async () =
 test('emoji flags are an option, off by default', async () => {
   const persisted = (flags: boolean) => ({ plugin: { view: stored({ voiceOpen: true, optionsOpen: true, who: 'all', workspace: 'all', flags, edgeVoices: true }, 2) } })
   const plain = await mount(panel, { host: hostWith(), persisted: persisted(false) })
-  await plain.press({ type: 'Button', text: 'Settings' })
+  await plain.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
   await plain.press({ type: 'Button', text: 'Browse' })
   assert.equal(JSON.stringify(plain.tree()).includes('🇺🇸'), false)
   assert.ok(JSON.stringify(plain.tree()).includes('English (US)'))
@@ -200,7 +200,7 @@ test('Edge voices are off by default; turning them off moves an Edge voice to Pi
   let tree = JSON.stringify(view.tree())
   assert.equal(tree.includes('• Edge'), false)
   assert.equal(tree.includes('Multilingual'), false)
-  await view.press({ type: 'Button', text: 'Settings' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
   await view.press({ type: 'Button', text: 'Browse' })
   await view.press({ type: 'Button', text: 'Microsoft Edge (online)' })
   tree = JSON.stringify(view.tree())
@@ -209,7 +209,7 @@ test('Edge voices are off by default; turning them off moves an Edge voice to Pi
 
   const host = mockHost({ settings: { ...settings, voice: 'en-US-AvaMultilingualNeural' }, storage: { voiceActivity: activity() } })
   const edgeView = await mount(panel, { host, persisted })
-  await edgeView.press({ type: 'Button', text: 'Settings' })
+  await edgeView.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
   await edgeView.press({ type: 'Button', text: 'Browse' })
   await edgeView.press({ type: 'Button', text: 'Piper' })
   for (let i = 0; i < 20 && host.data().settings.voice !== 'piper:en_US-hfc_male-medium'; i++) await new Promise((r) => setTimeout(r, 10))
@@ -227,7 +227,7 @@ test('an older saved panel view starts with Edge voices off', async () => {
 
 test('Voice and Options fold on the Settings page', async () => {
   const view = await mount(panel, { host: hostWith() })
-  await view.press({ type: 'Button', text: 'Settings' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
   const header = (title: string) => view.findAll({ type: 'ListItem' }).find((e) => e.text.startsWith(title))!
   assert.ok(view.find({ type: 'List', label: 'Voice' }))
   assert.ok(view.find({ type: 'List', label: 'Options' }))
@@ -238,7 +238,7 @@ test('Voice and Options fold on the Settings page', async () => {
   assert.ok(header('Voice').text.includes('Lessac'))
   assert.equal(view.find({ text: /Posting of Vol. 2/ }), null)
   assert.equal(view.find({ label: 'Who' }), null)
-  await view.press({ type: 'Button', text: 'History' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'History')
   assert.ok(view.find({ text: /Posting of Vol. 2/ }))
 })
 
@@ -254,7 +254,7 @@ test('setup errors stay visible once when Voice is folded or open', async () => 
   const host = hostWith({ setup: { phase: 'error', voice: settings.voice, message: 'Download failed.' } })
   const view = await mount(panel, { host })
   assert.equal(view.findAll({ type: 'Text', text: 'Download failed.' }).length, 1)
-  await view.press({ type: 'Button', text: 'Settings' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
   await view.press(view.findAll({ type: 'ListItem' }).find(item => item.text.startsWith('Voice'))!)
   assert.equal(view.findAll({ type: 'Text', text: 'Download failed.' }).length, 1)
 })
@@ -262,7 +262,7 @@ test('setup errors stay visible once when Voice is folded or open', async () => 
 test('folded Voice identifies online voices', async () => {
   const host = mockHost({ settings: { ...settings, voice: 'en-US-AndrewMultilingualNeural' } })
   const view = await mount(panel, { host })
-  await view.press({ type: 'Button', text: 'Settings' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
   await view.press(view.findAll({ type: 'ListItem' }).find(item => item.text.startsWith('Voice'))!)
   assert.ok(view.find({ type: 'Text', text: 'Andrew • Edge' }))
 })
@@ -291,7 +291,7 @@ test('header, favourites and sentence transport work during playback', async () 
   await view.press({ type: 'ListItem', text: 'OFF' })
   assert.equal(host.data().settings.enabled, true)
   assert.ok(view.find({ type: 'ListItem', text: 'ON' }))
-  await view.press({ type: 'Button', text: 'Settings' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
   await view.press({ type: 'IconButton', label: 'Add favourite' })
   assert.ok(view.find({ type: 'Button', text: /Lessac/ }))
   await view.press({ type: 'IconButton', label: 'Next sentence' })
@@ -314,7 +314,7 @@ test('engine selection isolates Kokoro and installed system voices from Edge', a
     { engine: 'system', id: 'system:Samantha', label: 'Samantha', lang: 'en-US' }
   ] })
   const view = await mount(panel, { host })
-  await view.press({ type: 'Button', text: 'Settings' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
   await view.press({ type: 'Button', text: 'Browse' })
   await view.press({ type: 'Button', text: 'Kokoro' })
   assert.equal(host.data().settings.voice, 'kokoro:af_heart')
@@ -328,7 +328,7 @@ test('engine selection isolates Kokoro and installed system voices from Edge', a
 test('uninstall preparation requires explicit confirmation and reports the result', async () => {
   const host = hostWith({}, { 'voice.prepareUninstall': { ok: true, message: 'Integration removed.' } })
   const view = await mount(panel, { host })
-  await view.press({ type: 'Button', text: 'Settings' })
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
   await view.press(view.findAll({ type: 'ListItem' }).find(item => item.text.startsWith('Options'))!)
   const open = () => view.press({ type: 'Button', text: 'Clean up before uninstall' })
   await open()
@@ -345,15 +345,23 @@ test('Kokoro setup names the right engine', async () => {
   assert.ok(view.find({ type: 'Spinner', label: 'Installing Kokoro…' }))
 })
 
-test('player follows the current sentence and highlights its estimated word', async () => {
+test('player shows the whole transcript with a quiet sentence cue and real word timing only', async () => {
   const lines = Array.from({ length: 10 }, (_, i) => 'Line ' + i)
-  const host = hostWith({ playback: { phase: 'playing', pid: 82, sentence: 8, lines, wordIndex: 1 } })
+  const timed = await mount(panel, { host: hostWith({ playback: { phase: 'playing', pid: 82, sentence: 2, lines: ['One two three', 'Four five six'], wordIndex: 1 } }) })
+  assert.ok(timed.find({ type: 'Text', text: 'five' }))
+  const plain = await mount(panel, { host: hostWith({ playback: { phase: 'playing', pid: 82, sentence: 8, lines } }) })
+  assert.ok(plain.find({ type: 'Text', text: 'Line 0' }))
+  assert.ok(plain.find({ type: 'Text', text: 'Line 9' }))
+  assert.equal(plain.find({ type: 'Button', text: 'Full transcript' }), null)
+  assert.equal(plain.find({ type: 'Button', text: 'Voice settings' }), null)
+})
+
+test('the cross button reads a verse and the links switch saves', async () => {
+  const host = hostWith({}, { 'voice.speakText': { ok: true, message: 'Reading.' } })
   const view = await mount(panel, { host })
-  assert.equal(view.find({ type: 'Text', text: 'Line 0' }), null)
-  assert.ok(view.find({ type: 'Text', text: '7' }))
-  assert.equal(view.find({ text: 'Read again' }), null)
-  await view.press({ type: 'Button', text: 'Full transcript' })
-  assert.ok(view.find({ type: 'Text', text: 'Line 0' }))
-  await view.press({ type: 'Button', text: 'Follow speech' })
-  assert.equal(view.find({ type: 'Text', text: 'Line 0' }), null)
+  await view.select({ type: 'Tabs', label: 'Pages' }, 'Settings')
+  await view.press(view.findAll({ type: 'ListItem' }).find((e) => e.text.startsWith('Options'))!)
+  await view.press({ type: 'Button', text: '✝' })
+  assert.ok(JSON.stringify(host.callsOf('plugin.request')).includes('voice.speakText'))
+  assert.ok(view.find({ type: 'Switch', label: 'Read links and IDs' }))
 })
