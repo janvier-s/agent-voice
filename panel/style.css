@@ -653,3 +653,18 @@ h2 { margin: 0; }
   .icon-btn { width: 36px; height: 36px; }
   .player-main { gap: 10px; }
 }
+
+/* Themed scrollbars: a slim thumb tinted from the Orca theme, no track. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--fg) 28%, transparent) transparent;
+}
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fg) 24%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--fg) 42%, transparent); background-clip: content-box; }
