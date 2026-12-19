@@ -41,6 +41,22 @@ export type PlaybackStatus = {
   entry?: string | null
   /** Label given to `voice.speakText`, e.g. a verse reference. */
   label?: string
+  /**
+   * Milliseconds of the current sentence (`lines[sentence - 1]`) actually heard, from the PCM
+   * ffplay has played, at 1x audio time. Never decreases within a sentence; restarts at the
+   * new sentence's heard position after a seek or sentence change; frozen while paused.
+   */
+  positionMs?: number
+  /** Length of the current sentence's audio in milliseconds at 1x audio time. */
+  sentenceMs?: number
+  /** Speed multiplier the player applies (1 for 1x), so wall time = audio time / tempo. */
+  tempo?: number
+  /** Epoch milliseconds when `positionMs` and `elapsedMs` were measured (while paused: the moment of pausing). */
+  measuredAt?: number
+  /** Milliseconds of the whole read heard so far at 1x audio time (earlier sentences plus `positionMs`). */
+  elapsedMs?: number
+  /** Audio length of the whole read at 1x audio time; absent until every sentence has been made. */
+  durationMs?: number
 }
 export type SetupStatus = {
   phase: 'idle' | 'installing' | 'downloading' | 'ready' | 'error'

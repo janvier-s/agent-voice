@@ -587,3 +587,21 @@ test('voice.transcript returns the Python rows and voice.speakEntry passes start
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
+
+test('heard position fields reach the voiceActivity storage key unchanged', async () => {
+  const dir = stateDir('agent-voice-position-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  try {
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    const timing = { positionMs: 1234, sentenceMs: 4000, tempo: 1.5, measuredAt: 1797670000000, elapsedMs: 9234, durationMs: 60000 }
+    writeFileSync(join(dir, '.voice-status.json'), JSON.stringify({ phase: 'playing', pid: process.pid, sentence: 3, sentences: 9, ...timing }), 'utf8')
+    const playback = () => (host.data().storage.voiceActivity as { playback?: Record<string, unknown> } | undefined)?.playback
+    for (let i = 0; i < 60 && playback()?.positionMs !== 1234; i++) await sleep(50)
+    const published = playback() ?? {}
+    for (const [key, value] of Object.entries(timing)) assert.equal(published[key], value, key)
+    assert.deepEqual((await worker.request('voice.status')).playback.positionMs, 1234)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})

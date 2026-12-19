@@ -378,6 +378,26 @@ def _hold_while_paused(out, clip, on_pause):
 
 
 WORD_INTERVAL = 0.12  # at most this often a new word index is published
+POSITION_INTERVAL = 0.25  # at most this often the heard position alone is published
+
+
+def _clock_ms():
+    return int(time.time() * 1000)
+
+
+def _stamp(view, heard_seconds, tempo, earlier, length, speech):
+    """Put the heard position into a status view: positionMs within the sentence (never
+    backwards), the whole read so far, and the total once every sentence has been made."""
+    position = int(round(min(max(0.0, heard_seconds), length) * 1000))
+    view["positionMs"] = max(position, view.get("positionMs", 0))
+    view["sentenceMs"] = int(round(length * 1000))
+    view["tempo"] = round(float(tempo), 3)
+    view["elapsedMs"] = int(round(earlier * 1000)) + view["positionMs"]
+    view["measuredAt"] = _clock_ms()
+    if speech.finished and not view.get("estimated"):
+        view["durationMs"] = int(round(speech.seconds * 1000))
+    else:
+        view.pop("durationMs", None)
 
 
 def _heard_seconds(position, sent, tempo, ahead, rate):
@@ -547,6 +567,12 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1):
                     starts = None
             if starts:
                 progress["wordIndex"] = 0
+            rate = speech.sample_rate
+            length = len(pcm) / 2 / rate
+            earlier = played_seconds
+            speed = _tempo_and_volume(store.load_state(), synth_rate)[0]
+            _stamp(progress, 0.0, speed, earlier, length, speech)
+            heard_at = {"position": 0, "sent": 0, "tempo": speed}  # last PCM written, for pausing
 
             def report(paused=False, view=progress):
                 if status is not None:
@@ -560,36 +586,53 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1):
             lead = out.ahead()
             previous = shown if isinstance(lead, (int, float)) and lead > BLOCK_SECONDS and not sought else None
             pending = [previous is not None]
-            last_update = time.monotonic()
+            last_update = time.monotonic()  # last word index published
+            last_report = last_update  # last status published
 
             def position_changed(position, sent, tempo, ahead):
-                nonlocal last_update
+                nonlocal last_update, last_report
                 if not isinstance(ahead, (int, float)):
                     return
-                rate = speech.sample_rate
+                heard_at.update(position=position, sent=sent, tempo=tempo)
                 heard = position + (sent - max(0.0, ahead) * rate * 2) * tempo  # bytes into this sentence
                 now = time.monotonic()
                 if pending[0]:
                     if heard < 0:
-                        before, before_starts, length = previous
-                        word = timing.word_at(before_starts, length + heard / 2 / rate)
-                        if word is not None and word > before.get("wordIndex", 0) and now - last_update >= WORD_INTERVAL:
+                        before, before_starts, before_length, before_earlier = previous
+                        at = before_length + heard / 2 / rate
+                        word = timing.word_at(before_starts, at)
+                        word_due = word is not None and word > before.get("wordIndex", 0) and now - last_update >= WORD_INTERVAL
+                        if word_due:
                             before["wordIndex"] = word
                             last_update = now
+                        if word_due or now - last_report >= POSITION_INTERVAL:
+                            _stamp(before, at, tempo, before_earlier, before_length, speech)
+                            last_report = now
                             report(view=before)
                         return
                     pending[0] = False
-                    last_update = now
+                    last_update = last_report = now
+                    _stamp(progress, heard / 2 / rate, tempo, earlier, length, speech)
                     report()
                     return
                 word = timing.word_at(starts, _heard_seconds(position, sent, tempo, ahead, rate))
-                if word is not None and word > progress["wordIndex"] and now - last_update >= WORD_INTERVAL:
+                word_due = word is not None and word > progress["wordIndex"] and now - last_update >= WORD_INTERVAL
+                if word_due:
                     progress["wordIndex"] = word
                     last_update = now
+                if word_due or now - last_report >= POSITION_INTERVAL:
+                    _stamp(progress, _heard_seconds(position, sent, tempo, ahead, rate), tempo, earlier, length, speech)
+                    last_report = now
                     report()
 
             def paused_changed(paused):
                 pending[0] = False
+                # Pausing lets what ffplay already holds play out, then holds: the position
+                # freezes at everything written so far, measured at the moment of pausing.
+                ahead = 0.0 if paused else out.ahead()
+                ahead = ahead if isinstance(ahead, (int, float)) else 0.0
+                _stamp(progress, _heard_seconds(heard_at["position"], heard_at["sent"], heard_at["tempo"], ahead, rate),
+                       heard_at["tempo"], earlier, length, speech)
                 report(paused)
 
             if not pending[0] or store.paused_pid() == os.getpid():
@@ -601,7 +644,7 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1):
                 reason = _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, paused_changed, position_changed)
             if pending[0] and not isinstance(reason, int):
                 report()  # a sentence shorter than the lead: show it before moving on
-            shown = (progress, starts, len(pcm) / 2 / speech.sample_rate)
+            shown = (progress, starts, length, earlier)
             if isinstance(reason, int):
                 played = reason - 1
                 played_seconds = -1
