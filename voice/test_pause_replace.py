@@ -124,5 +124,154 @@ class PausedReadTests(unittest.TestCase):
         self.assertEqual(self.spawn.call_args.kwargs["generation"], store.read_stop_generation())
 
 
+class FakeFfplay:
+    """Stands in for one ffplay: records what is written; stderr is at EOF at once."""
+    started = []
+
+    def __init__(self, args, **_kwargs):
+        self.args = args
+        self.pid = 40000 + len(FakeFfplay.started)
+        self.written = bytearray()
+        self.returncode = None
+        read, write = os.pipe()
+        os.close(write)
+        self.stderr = os.fdopen(read, "rb")
+        self.stdin = self
+        self.closed = False
+        FakeFfplay.started.append(self)
+
+    def write(self, data):
+        if self.returncode is not None or self.closed:
+            raise BrokenPipeError
+        self.written += data
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.returncode = -9
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+class InstantPauseTests(unittest.TestCase):
+    """Pause kills ffplay at once and keeps what was not heard; resume plays it on a new one."""
+    RATE = 1000
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = pathlib.Path(folder.name)
+        for name, value in (("HERE", root), ("STATE", root / ".voice-state"), ("STATE_LOCK", root / ".voice-state.lock"),
+                            ("STOP_GENERATION", root / ".voice-stop"), ("PIDFILE", root / ".voice-play.pid"),
+                            ("PAUSE", root / ".voice-pause")):
+            patcher = mock.patch.object(store, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        FakeFfplay.started = []
+        for target, value in ((player.subprocess, "Popen"), (player.time, "sleep")):
+            patcher = mock.patch.object(target, value, FakeFfplay if value == "Popen" else self.sleep)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.clock = [100.0]
+        patcher = mock.patch.object(player.time, "monotonic", side_effect=lambda: self.clock[0])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.clip = mock.Mock()
+        self.clip.live.return_value = True
+        self.audio = bytes(range(1, 201)) * 20  # 2 s at 1000 Hz, no zero bytes
+        self.on_sleep = None
+
+    def sleep(self, seconds):
+        self.clock[0] += seconds
+        if self.on_sleep:
+            self.on_sleep()
+
+    def heard(self, out, seconds):
+        """ffplay's status line says `seconds` are heard now."""
+        out._clock = (seconds, self.clock[0])
+
+    def test_status_line_gives_the_heard_position(self):
+        self.assertEqual(float(player._CLOCK.match(b"   12.34 M-A:  0.000 fd=   0 aq=    3KB vq=    0KB sq=    0B ").group(1)), 12.34)
+        self.assertEqual(float(player._CLOCK.match(b"  -0.03 M-A:  0.000 fd=   0").group(1)), -0.03)
+        self.assertIsNone(player._CLOCK.match(b"    nan M-A:    nan fd=   0 aq=    3KB"))
+
+    def test_pause_drops_the_queue_at_once_and_resume_goes_on_from_the_heard_sample(self):
+        out = player._Output("ffplay", self.RATE, self.clip)
+        first = FakeFfplay.started[0]
+        self.assertIn("-stats", first.args)
+        block = 200  # 0.1 s
+        for i in range(10):  # 1 s written
+            out.write(self.audio[i * block:(i + 1) * block])
+        self.heard(out, 0.6)  # ffplay started late: 0.4 s still queued
+        self.assertAlmostEqual(out.ahead(), 0.4)
+        store.set_paused(os.getpid())
+        out.write(self.audio[10 * block:11 * block])  # sees the pause before writing
+        self.assertEqual(first.returncode, -9)  # silent now, not after the queue plays out
+        self.assertEqual(len(FakeFfplay.started), 1)  # and no ffplay while paused
+        self.assertFalse(store.PIDFILE.exists())
+        self.assertAlmostEqual(out.ahead(), 0.5)  # 0.4 s unheard + the block held
+        store.set_paused(None)
+        self.assertTrue(out.resume(self.clip))
+        second = FakeFfplay.started[1]
+        self.assertEqual(store.PIDFILE.read_text(), str(second.pid))
+        out.write(self.audio[11 * block:12 * block])
+        heard = first.written[:int(0.6 * self.RATE) * 2]
+        self.assertEqual(bytes(heard + second.written), self.audio[:12 * block])  # nothing skipped or repeated
+
+    def test_a_pause_while_waiting_on_the_lead_suspends_at_once(self):
+        out = player._Output("ffplay", self.RATE, self.clip)
+        for i in range(6):
+            out.write(self.audio[i * 200:(i + 1) * 200])
+        self.heard(out, 0.0)
+        self.on_sleep = lambda: store.set_paused(os.getpid())  # pressed during the first wait
+        out.write(self.audio[1200:1400])
+        self.assertTrue(out.suspended)
+        self.assertEqual(FakeFfplay.started[0].returncode, -9)
+        self.assertAlmostEqual(out.ahead(), 0.68)  # 0.02 s was heard during the wait
+
+    def test_resume_after_stop_starts_nothing(self):
+        out = player._Output("ffplay", self.RATE, self.clip)
+        out.write(self.audio[:200])
+        store.set_paused(os.getpid())
+        out.write(self.audio[200:400])
+        self.clip.live.return_value = False
+        store.set_paused(None)
+        self.assertFalse(out.resume(self.clip))
+        self.assertEqual(len(FakeFfplay.started), 1)
+
+    def test_nothing_held_waits_for_real_audio_before_starting_ffplay(self):
+        out = player._Output("ffplay", self.RATE, self.clip)
+        out.write(self.audio[:200])
+        self.heard(out, 0.2)
+        out.suspend()
+        out.discard()  # e.g. a seek while paused
+        self.assertTrue(out.resume(self.clip))
+        out.silence(0.1)  # filler never starts an ffplay that would idle (and skip audio later)
+        self.assertEqual(len(FakeFfplay.started), 1)
+        out.write(self.audio[200:400])
+        self.assertEqual(len(FakeFfplay.started), 2)
+        self.assertEqual(bytes(FakeFfplay.started[1].written), self.audio[200:400])
+
+    def test_hold_while_paused_suspends_waits_and_resumes(self):
+        out = mock.Mock()
+        clip = mock.Mock()
+        clip.live.return_value = True
+        store.set_paused(os.getpid())
+        calls = []
+        out.silence.side_effect = lambda _s: (calls.append("wait"), store.set_paused(None))
+        with mock.patch.object(player, "_take_seek", return_value=None):
+            self.assertIsNone(player._hold_while_paused(out, clip, calls.append))
+        self.assertEqual([c[0] for c in out.method_calls[:3]], ["suspend", "silence", "resume"])
+        self.assertEqual(calls, [True, "wait", False])
+
+
 if __name__ == "__main__":
     unittest.main()

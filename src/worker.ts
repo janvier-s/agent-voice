@@ -31,6 +31,7 @@ import {
   workspaceFor,
   workspaceName,
   runSpeakScript,
+  setPlaybackPaused,
   statePath,
   stopPlayback,
   removeOpenCodeIntegration,
@@ -948,7 +949,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const toggleSameRead = (source: string, entry: string | null): Promise<SpeakResult> | null => {
     const playback = readVoiceStatus(sync.dir).playback
     if (playback.phase === 'idle' || playback.source !== source || (playback.entry ?? null) !== entry) return null
-    return speak(sync.dir, playback.paused ? ['--resume'] : ['--pause'], playback.paused ? 'Resumed.' : 'Paused.')
+    return Promise.resolve(setPlaybackPaused(sync.dir, !playback.paused))
   }
   const speakSelection = async (toggleCurrent = false) => {
     // Python compares the clipboard with what is being read: the same text pauses or resumes,
@@ -1184,8 +1185,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (result.ok) await activity.refreshHistory()
     return result
   })
-  orca.panels.handle('voice.pause', () => speak(sync.dir, ['--pause'], 'Paused.'))
-  orca.panels.handle('voice.resume', () => speak(sync.dir, ['--resume'], 'Resumed.'))
+  orca.panels.handle('voice.pause', () => setPlaybackPaused(sync.dir, true))
+  orca.panels.handle('voice.resume', () => setPlaybackPaused(sync.dir, false))
   orca.panels.handle('voice.speakLast', async (input) =>
     speakLast(input?.role === 'user' ? 'user' : 'assistant', input?.workspaceOnly === true, input?.toggleCurrent === true))
 
@@ -1206,8 +1207,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (playback.phase === 'loading') return 'Preparing.'
     if (playback.phase === 'playing') {
       return playback.paused
-        ? (await speak(sync.dir, ['--resume'], 'Resumed.')).message
-        : (await speak(sync.dir, ['--pause'], 'Paused.')).message
+        ? setPlaybackPaused(sync.dir, false).message
+        : setPlaybackPaused(sync.dir, true).message
     }
     return (await speakLast('assistant')).message
   })
@@ -1231,8 +1232,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (playback.phase === 'loading') return 'Preparing.'
     if (playback.phase === 'playing') {
       return playback.paused
-        ? (await speak(sync.dir, ['--resume'], 'Resumed.')).message
-        : (await speak(sync.dir, ['--pause'], 'Paused.')).message
+        ? setPlaybackPaused(sync.dir, false).message
+        : setPlaybackPaused(sync.dir, true).message
     }
     if (isQuiet(readVoiceState(sync.dir).quiet_until, Date.now())) return (await setQuiet('off')).message
     return toggle()

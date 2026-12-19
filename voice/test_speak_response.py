@@ -864,18 +864,32 @@ class SpeakResponseTests(unittest.TestCase):
         speech.finished = True
         self.assertEqual(player._progress(speech, 3), {"sentence": 3, "sentences": 3, "estimated": False})
 
-    def test_pause_feeds_silence_and_resumes_at_the_same_sample(self):
+    def test_pause_suspends_the_player_and_resumes_at_the_same_sample(self):
         sentence = bytes(range(1, 256)) * 400  # no zero bytes, so silence is easy to tell apart
         writes = []
 
         class Out:
             sample_rate = 24000
+            held = False
 
             def write(self, pcm):
                 writes.append(bytes(pcm))
 
             def silence(self, seconds):
                 writes.append(b"\0\0" * int(seconds * self.sample_rate))
+
+            def suspend(self):
+                writes.append("suspend")
+                self.held = True
+
+            def resume(self, clip=None):
+                if self.held:
+                    writes.append("resume")
+                    self.held = False
+                return True
+
+            def discard(self):
+                pass
 
         class Clip:
             def live(self, state=None):
@@ -892,11 +906,13 @@ class SpeakResponseTests(unittest.TestCase):
                 mock.patch.object(player, "_render", side_effect=lambda _f, pcm, *_a: pcm):
             reason = player._speak_sentence(Out(), None, Clip(), sentence, "+0%", reports.append)
         self.assertIsNone(reason)
-        speech = b"".join(w for w in writes if w.strip(b"\0"))
+        speech = b"".join(w for w in writes if isinstance(w, bytes) and w.strip(b"\0"))
         self.assertEqual(speech, sentence)
-        silent = [i for i, w in enumerate(writes) if not w.strip(b"\0")]
-        self.assertEqual(len(silent), 3)
-        self.assertEqual(silent, [2, 3, 4])
+        # The player is suspended at once, waits out three checks, then resumes, all between
+        # the second and third blocks: nothing is skipped or repeated.
+        self.assertEqual(writes[2], "suspend")
+        self.assertEqual(writes[6], "resume")
+        self.assertTrue(all(isinstance(w, bytes) and not w.strip(b"\0") for w in writes[3:6]))
         self.assertEqual(reports, [True, False])
 
     def test_stop_and_new_reads_clear_pause(self):

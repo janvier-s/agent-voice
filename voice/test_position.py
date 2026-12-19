@@ -104,12 +104,13 @@ class PositionTests(unittest.TestCase):
         rows = self.play(self.speech(), on_write=pause_at, on_silence=silence)
         paused = [r for r in rows if r.get("paused")]
         self.assertEqual(len(paused), 1)
-        # Everything written so far (8 blocks of 0.1 s) is heard before the pause holds.
-        self.assertEqual(paused[0]["positionMs"], 800)
-        self.assertEqual(paused[0]["elapsedMs"], 800)
+        # Pausing is instant: of 8 blocks of 0.1 s written, the 0.3 s still queued is held
+        # back (never heard), so the position freezes at what was actually heard.
+        self.assertEqual(paused[0]["positionMs"], 500)
+        self.assertEqual(paused[0]["elapsedMs"], 500)
         after = [r for r in rows if r["sentence"] == 1 and not r.get("paused")]
         index = rows.index(paused[0])
-        self.assertTrue(all(r["positionMs"] >= 800 for r in rows[index + 1:] if r["sentence"] == 1))
+        self.assertTrue(all(r["positionMs"] >= 500 for r in rows[index + 1:] if r["sentence"] == 1))
         self.assertTrue(after)
 
     def test_position_restarts_after_a_seek(self):

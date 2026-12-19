@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.29.6
+
+- Pause is near-instant (about 20 ms instead of about 1 s): the player stops at once and resumes from the same spot. The heard position and word highlighting now follow the audio clock.
+
 ## 1.29.5
 
 - Pause behaves as before (an attempt to stop the audio player outright caused repeated, crackling audio, and was reverted).

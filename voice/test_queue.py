@@ -410,7 +410,7 @@ class HiddenPanelTests(unittest.TestCase):
         self.assertEqual(self.clip.resume_at, 2)
         self.assertIn(b"\1\0" * 1000, audio)  # the whole first sentence
         self.assertNotIn(b"\2\0", audio)
-        output.proc.stdin.close.assert_called_once()  # ended by draining ffplay, not by a kill mid-sentence
+        output.close.assert_called_once()  # ended by draining ffplay, not by a kill mid-sentence
 
     def test_a_manual_read_goes_on_while_hidden(self):
         reason, audio, _ = self.play("manual", hidden_after=1)

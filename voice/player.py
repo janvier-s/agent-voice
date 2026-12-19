@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import engines
@@ -331,46 +332,211 @@ class _Clip:
         return playback_allowed(self.source, self.background, state or store.load_state(), self.focus)
 
 
+POLL_SECONDS = 0.02  # how often a write waiting on the lead, or a paused read, looks at the pause flag
+HISTORY_SECONDS = 3.0  # audio kept after writing it: always more than ffplay can still hold unplayed
+CLOCK_GRACE_SECONDS = 1.5  # an ffplay that reports no clock this long after the first write: use wall time
+CLOCK_STALE_SECONDS = 0.1  # never extrapolate ffplay's clock further than this past its last report
+# ffplay's status line ("  12.34 M-A: ..."): the first number is the audio clock, i.e. what is heard.
+_CLOCK = re.compile(rb"^\s*(-?\d+(?:\.\d+)?)\s+M-A:")
+
+
+def _pause_requested():
+    return store.paused_pid() == os.getpid()
+
+
 class _Output:
-    """One ffplay playing raw PCM from stdin for the whole reply.
+    """ffplay playing raw PCM from stdin, one process for the whole reply except across pauses.
 
     PCM is written at real-time pace, a little ahead of playback, and silence fills any wait
     for the next sentence, so ffplay never runs dry. A player that runs dry mid-stream is what
     made words go missing or the audio go silent.
+
+    What is heard comes from ffplay's own audio clock (its -stats line), not from when PCM was
+    written: ffplay takes ~0.2-0.3 s to start, so wall time alone runs ahead of the listener.
+
+    Pause is instant: `suspend` kills ffplay, dropping everything it had queued, and keeps the
+    unheard PCM (from a short history of what was written). `resume` starts a new ffplay and
+    writes that PCM first, so playback goes on from the exact sample that was last heard and
+    `ahead()` stays consistent for position tracking across the restart. No ffplay exists while
+    paused, so none can be left behind stopped.
     """
 
-    def __init__(self, ffplay, sample_rate):
+    def __init__(self, ffplay, sample_rate, clip=None):
+        self.ffplay = ffplay
         self.sample_rate = sample_rate
+        self.clip = clip
+        self._history = bytearray()  # the last HISTORY_SECONDS of PCM written to ffplay
+        self._held = None  # while suspended: the unheard PCM to play first on resume
+        self._spawn()
+
+    def _spawn(self):
         self.proc = subprocess.Popen(
             [
-                ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet",
-                "-f", "s16le", "-ar", str(sample_rate), "-ch_layout", "mono", "-i", "pipe:0",
+                self.ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet", "-stats",
+                # Start playing as soon as data arrives: raw PCM needs no probing.
+                "-fflags", "nobuffer", "-probesize", "32", "-analyzeduration", "0",
+                "-f", "s16le", "-ar", str(self.sample_rate), "-ch_layout", "mono", "-i", "pipe:0",
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
-        self._started = None
-        self._written = 0.0  # seconds of audio written
+        self._started = None  # monotonic time of the first write to this ffplay
+        self._written = 0.0  # seconds of audio written to this ffplay
+        self._clock = None  # (ffplay audio clock, monotonic time it was read)
+        threading.Thread(target=self._read_clock, args=(self.proc,), daemon=True).start()
 
-    def ahead(self):
+    def _read_clock(self, proc):
+        """Follow ffplay's status line (stderr must be drained anyway, or ffplay blocks)."""
+        stream = proc.stderr
+        rest = b""
+        try:
+            while True:
+                chunk = os.read(stream.fileno(), 4096)
+                if not chunk:
+                    break
+                lines = re.split(rb"[\r\n]", rest + chunk)
+                rest = lines.pop()[-256:]
+                for line in reversed(lines):
+                    found = _CLOCK.match(line)
+                    if found:
+                        if proc is self.proc:
+                            self._clock = (float(found.group(1)), time.monotonic())
+                        break
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    @property
+    def suspended(self):
+        return self._held is not None
+
+    def heard(self):
+        """Seconds of this ffplay's audio heard so far."""
         if self._started is None:
             return 0.0
-        return self._written - (time.monotonic() - self._started)
+        now = time.monotonic()
+        clock = self._clock
+        if clock is None:
+            # Not started yet, or an ffplay that prints no clock: fall back to wall time.
+            elapsed = now - self._started
+            return elapsed if elapsed > CLOCK_GRACE_SECONDS else 0.0
+        position, at = clock
+        return min(self._written, max(0.0, position + min(now - at, CLOCK_STALE_SECONDS)))
 
-    def write(self, pcm):
-        """Write PCM, waiting while more than LEAD_SECONDS is already queued. Raises OSError
-        or ValueError once ffplay is gone (stopped or crashed)."""
+    def ahead(self):
+        """Seconds written but not heard yet (held, while suspended)."""
+        if self._held is not None:
+            return len(self._held) / 2 / self.sample_rate
         if self._started is None:
-            self._started = time.monotonic()
-        while self.ahead() > LEAD_SECONDS:
-            time.sleep(0.02)
-        self.proc.stdin.write(pcm)
-        self.proc.stdin.flush()
-        self._written += len(pcm) / 2 / self.sample_rate
+            return 0.0
+        return self._written - self.heard()
+
+    def write(self, pcm, filler=False):
+        """Write PCM, waiting while more than LEAD_SECONDS is already queued. A pause request
+        seen meanwhile suspends at once and the PCM is held for the resume (`filler` silence
+        is dropped instead). Raises OSError or ValueError once ffplay is gone (stopped)."""
+        if self._held is not None and not _pause_requested():
+            # Suspended but no longer paused (resumed with nothing held, or after a seek):
+            # start ffplay now, with its first audio, never idle (see `resume`).
+            if filler and not self._held:
+                time.sleep(len(pcm) / 2 / self.sample_rate)
+                return
+            held = bytes(self._held)
+            if not self._restart():
+                if not filler:
+                    self._held += pcm
+                return
+            pcm = held + pcm
+        while self._held is None:
+            if _pause_requested():
+                self.suspend()
+                break
+            if self._started is not None and self.ahead() > LEAD_SECONDS:
+                time.sleep(POLL_SECONDS)
+                continue
+            if self._started is None:
+                self._started = time.monotonic()
+            self.proc.stdin.write(pcm)
+            self.proc.stdin.flush()
+            self._written += len(pcm) / 2 / self.sample_rate
+            self._history += pcm
+            excess = len(self._history) - int(HISTORY_SECONDS * self.sample_rate) * 2
+            if excess > 0:
+                del self._history[:excess]
+            return
+        if filler:
+            return
+        self._held += pcm
 
     def silence(self, seconds):
-        self.write(b"\0\0" * int(seconds * self.sample_rate))
+        """Keep ffplay fed for `seconds`; while suspended, just wait that long."""
+        if self._held is not None:
+            time.sleep(seconds)
+            return
+        self.write(b"\0\0" * int(seconds * self.sample_rate), filler=True)
+
+    def close(self):
+        """No more audio: ffplay exits (-autoexit) once it has played what it holds."""
+        if self._held is None:
+            self.proc.stdin.close()
+
+    def suspend(self):
+        """Silence playback now: kill ffplay and keep the PCM it had not played yet."""
+        if self._held is not None:
+            return
+        unheard = min(len(self._history), int(round(max(0.0, self.ahead()) * self.sample_rate)) * 2)
+        _kill(self.proc)
+        try:
+            self.proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+        clear_pidfile(self.proc.pid)
+        self._held = bytearray(self._history[len(self._history) - unheard:]) if unheard else bytearray()
+        self._history.clear()
+
+    def discard(self):
+        """Drop held PCM (a seek while paused: resume at the new sentence, not the old one)."""
+        if self._held is not None:
+            self._held.clear()
+
+    def _restart(self, clip=None):
+        """Start a new ffplay (the caller writes to it at once). False if the read was
+        stopped meanwhile: checked under the state lock, so Stop never misses a player."""
+        clip = clip or self.clip
+        with store.state_lock():
+            if clip is not None and not clip.live():
+                return False
+            self._spawn()
+            self._held = None
+            try:
+                store.PIDFILE.write_text(str(self.proc.pid), encoding="utf-8")
+            except OSError:
+                pass
+        return True
+
+    def resume(self, clip=None):
+        """Go on after a pause: a new ffplay gets the held PCM at once. False (still
+        suspended) if the read was stopped meanwhile.
+
+        ffplay is started only together with its first audio, never ahead of it: one that
+        idles before its first data plays the next ~idle-time of audio at once (measured: 3 s
+        of PCM ends 2 s early after a 2 s idle), so a warm standby would swallow the start of
+        the resumed audio. With nothing held, the next write starts it."""
+        if self._held is None:
+            return True
+        clip = clip or self.clip
+        if not self._held:
+            return clip is None or clip.live()
+        held = bytes(self._held)
+        if not self._restart(clip):
+            return False
+        self.write(held)
+        return True
 
 
 def _kill(proc):
@@ -502,15 +668,19 @@ def _render(ffmpeg, pcm, sample_rate, tempo, volume):
 
 
 def _hold_while_paused(out, clip, on_pause):
-    """While this worker is paused, keep ffplay fed with silence. Returns an end reason
-    if playback was stopped meanwhile, else None (resumed, or never paused)."""
+    """While this worker is paused, hold playback: ffplay is killed at once (see
+    `_Output.suspend`) and restarted with the unheard audio on resume. Returns an end reason
+    if playback was stopped meanwhile, a sentence number for a seek, else None (resumed, or
+    never paused)."""
     paused = False
     since = time.monotonic()
     while store.paused_pid() == os.getpid():
         move = _take_seek()
         if move:
+            out.discard()
             return move
         if not paused:
+            out.suspend()
             paused = True
             since = time.monotonic()
             if on_pause:
@@ -520,10 +690,12 @@ def _hold_while_paused(out, clip, on_pause):
         if time.monotonic() - since >= playqueue.PAUSE_GRACE and playqueue.ready(hidden_pause(store.load_state())):
             store.set_paused(None)
             return "shelved: paused while other replies waited (Read again resumes it from History)"
-        out.silence(BLOCK_SECONDS)
+        out.silence(POLL_SECONDS)  # suspended: just waits
     if not clip.live():
         # The pause ended because this read was stopped or replaced, not resumed: never
         # publish it as playing again, so the panel shows the new read.
+        return _end_reason(clip)
+    if not out.resume(clip):  # no-op unless suspended (also by a write that saw the pause first)
         return _end_reason(clip)
     if paused and on_pause:
         on_pause(False)
@@ -642,14 +814,29 @@ def _progress(speech, sentence):
     return {"sentence": sentence, "sentences": max(speech.expected, speech.count, len(speech.lines), sentence), "estimated": True}
 
 
-def _wait_for_exit(proc, clip):
+def _wait_for_exit(out, clip, on_pause=None):
+    """Wait while ffplay plays the end of the read. A pause still holds it (ffplay restarts
+    with the unheard rest on resume); a seek returns the sentence number to go on from."""
     while True:
-        code = proc.poll()
+        move = _take_seek()
+        if move:
+            out.suspend()  # its input is closed: the next write starts a new ffplay
+            out.discard()
+            return move
+        if _pause_requested():
+            reason = _hold_while_paused(out, clip, on_pause)
+            if reason:
+                return reason
+            if out.suspended:
+                return "finished"  # nothing was left unheard: no new ffplay needed
+            out.close()  # the new ffplay has the rest: let it end too
+            continue
+        code = out.proc.poll()
         if code is not None:
             return "finished" if code == 0 else f"ffplay exited with code {code}"
         if not clip.live():
             return _end_reason(clip)
-        time.sleep(0.05)
+        time.sleep(POLL_SECONDS)
 
 
 def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=None):
@@ -662,6 +849,13 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=
     hidden = False  # set when the panel was hidden mid-read: stop after the current sentence
     shown = None  # (progress, word starts, seconds) of the sentence on screen
     sought = False
+    paused_changed = None
+
+    def finish():
+        out.silence(TAIL_SECONDS)
+        out.close()
+        return _wait_for_exit(out, clip, paused_changed)
+
     try:
         while True:
             try:
@@ -679,7 +873,13 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=
                 if played >= len(cache) and out is None and cache and played == max(0, int(start or 1) - 1):
                     played = len(cache) - 1  # a start past the end begins at the last sentence
                 if played >= len(cache):
-                    break
+                    if out is None:
+                        return "no audio to play"
+                    ended = finish()
+                    if isinstance(ended, int):
+                        played, played_seconds, sought = ended - 1, -1, True
+                        continue
+                    return HIDDEN_REASON if hidden and ended == "finished" else ended
                 pcm = cache[played]
             except queue.Empty:
                 if not clip.live():
@@ -703,7 +903,7 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=
                     if not clip.live():
                         return _end_reason(clip)
                     try:
-                        out = _Output(ffplay, speech.sample_rate)
+                        out = _Output(ffplay, speech.sample_rate, clip)
                     except OSError as exc:
                         store.log_error("Could not start ffplay", exc)
                         return "ffplay could not start"
@@ -780,11 +980,18 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=
                     report()
 
             def paused_changed(paused):
-                pending[0] = False
-                # Pausing lets what ffplay already holds play out, then holds: the position
-                # freezes at everything written so far, measured at the moment of pausing.
-                ahead = 0.0 if paused else out.ahead()
+                # Pausing silences at once and keeps what was not heard, so the position
+                # freezes at what the listener actually heard (ffplay's clock).
+                ahead = out.ahead()
                 ahead = ahead if isinstance(ahead, (int, float)) else 0.0
+                heard = heard_at["position"] + (heard_at["sent"] - max(0.0, ahead) * rate * 2) * heard_at["tempo"]
+                if pending[0] and heard < 0:
+                    # Paused while the previous sentence's end was still playing: keep it shown.
+                    before, _starts, before_length, before_earlier = previous
+                    _stamp(before, before_length + heard / 2 / rate, heard_at["tempo"], before_earlier, before_length, speech)
+                    report(paused, view=before)
+                    return
+                pending[0] = False
                 _stamp(progress, _heard_seconds(heard_at["position"], heard_at["sent"], heard_at["tempo"], ahead, rate),
                        heard_at["tempo"], earlier, length, speech)
                 report(paused)
@@ -821,13 +1028,12 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=
                 # The panel was hidden: finish the sentence already sent to ffplay, then stop.
                 hidden = True
                 clip.resume_at = played + 1 if played < len(speech.lines) else 0
-                break
-        if out is None:
-            return "no audio to play"
-        out.silence(TAIL_SECONDS)
-        out.proc.stdin.close()
-        ended = _wait_for_exit(out.proc, clip)
-        return HIDDEN_REASON if hidden and ended == "finished" else ended
+                ended = finish()
+                if isinstance(ended, int):  # a seek while the end played: go on from there
+                    hidden = False
+                    played, played_seconds, sought = ended - 1, -1, True
+                    continue
+                return HIDDEN_REASON if ended == "finished" else ended
     except (OSError, ValueError):
         if not clip.current():
             return _end_reason(clip)

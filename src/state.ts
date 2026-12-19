@@ -6,7 +6,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, statSync, openSync, readdi
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { HistoryEntry, PlaybackStatus, QueuedReply, SetupStatus, VoiceStatus, WorkspaceVoice } from './protocol'
+import type { HistoryEntry, PlaybackStatus, QueuedReply, SetupStatus, SpeakResult, VoiceStatus, WorkspaceVoice } from './protocol'
 import { isPiperCatalogVoice, type PiperCatalogVoice } from './piper-catalog'
 import { DEFAULT_VOICE, PIPER_PREFIX, isLocal } from './voices'
 import { parseWorkspaceVoices } from './workspace-voices'
@@ -340,6 +340,37 @@ export async function writeVoiceState(voiceDir: string, patch: Partial<Omit<Voic
 export async function toggleVoiceState(voiceDir: string, key: ToggleKey): Promise<VoiceState> {
   await runChecked(voiceDir, ['--toggle-state'], JSON.stringify({ key }))
   return readVoiceState(voiceDir)
+}
+
+/**
+ * Pause or resume the current read by writing `.voice-pause` here, exactly as
+ * `speak_response.py --pause/--resume` (player.pause/resume) would, without starting Python
+ * (~0.1 s) first: the playback worker polls the flag every 20 ms and silences at once.
+ */
+export function setPlaybackPaused(voiceDir: string, paused: boolean): SpeakResult {
+  const flag = join(voiceDir, '.voice-pause')
+  try {
+    if (paused) {
+      const status = readStatusFile(join(voiceDir, '.voice-status.json'))
+      const pid = Number(status.pid)
+      if (!['loading', 'playing'].includes(String(status.phase)) || !Number.isInteger(pid) || pid <= 0) {
+        return { ok: false, message: 'Nothing is playing.' }
+      }
+      const tmp = `${flag}.${process.pid}.tmp`
+      writeFileSync(tmp, String(pid), 'utf8')
+      renameSync(tmp, flag)
+      return { ok: true, message: 'Paused.' }
+    }
+    let pid = NaN
+    try {
+      pid = Number.parseInt(readFileSync(flag, 'utf8').trim(), 10)
+    } catch {}
+    if (!Number.isInteger(pid)) return { ok: false, message: 'Nothing is paused.' }
+    unlinkSync(flag)
+    return { ok: true, message: 'Resumed.' }
+  } catch (err) {
+    return { ok: false, message: String(err instanceof Error ? err.message : err) }
+  }
 }
 
 /** Stops playback and cancels queued replies. Resolves true when a clip was playing. */
