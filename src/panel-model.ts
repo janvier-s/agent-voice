@@ -17,7 +17,7 @@ import {
   voicesForLanguage
 } from './voices.ts'
 import { pickVerse, verseSpeech } from './verses.ts'
-import type { Activity, HistoryEntry, PlaybackStatus, SetupStatus } from './protocol.ts'
+import type { Activity, HistoryEntry, PlaybackStatus, QueuedReply, SetupStatus } from './protocol.ts'
 
 export type Config = {
   enabled: boolean
@@ -29,6 +29,7 @@ export type Config = {
   opencodeIntegration: boolean
   focusedWorkspaceOnly: boolean
   readLinksAndIds: boolean
+  announceWorkspace: boolean
 }
 
 export const DEFAULTS: Config = {
@@ -40,7 +41,8 @@ export const DEFAULTS: Config = {
   muteBackground: true,
   opencodeIntegration: true,
   focusedWorkspaceOnly: true,
-  readLinksAndIds: false
+  readLinksAndIds: false,
+  announceWorkspace: true
 }
 
 const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback)
@@ -56,7 +58,8 @@ export function parseSettings(values: Record<string, unknown>, current: Config =
     muteBackground: bool(values.muteBackground, current.muteBackground),
     opencodeIntegration: bool(values.opencodeIntegration, current.opencodeIntegration),
     focusedWorkspaceOnly: bool(values.focusedWorkspaceOnly, current.focusedWorkspaceOnly),
-    readLinksAndIds: bool(values.readLinksAndIds, current.readLinksAndIds)
+    readLinksAndIds: bool(values.readLinksAndIds, current.readLinksAndIds),
+    announceWorkspace: bool(values.announceWorkspace, current.announceWorkspace)
   }
 }
 
@@ -591,4 +594,28 @@ export function setupView(setup: SetupStatus, voice: string, preparing: string |
 export function verseRequest(rand: () => number, last?: string): { text: string; label: string } {
   const verse = pickVerse(rand, last)
   return { text: verseSpeech(verse), label: verse.ref }
+}
+
+// ---------- up next ----------
+
+export type QueueRow = { id: string; title: string; preview: string }
+
+/** Replies waiting after the current read, oldest first; empty when nothing waits. */
+export function queueView(activity: Activity): { count: number; rows: QueueRow[] } {
+  const raw = activity.playback.queue
+  const list: QueuedReply[] = Array.isArray(raw) ? raw.filter((q) => q && typeof q.id === 'string') : []
+  const count = Math.max(list.length, typeof activity.playback.queued === 'number' ? activity.playback.queued : 0)
+  return {
+    count,
+    rows: list.map((q) => ({
+      id: q.id,
+      title: q.workspace || agentName(q.agent) || 'Agent reply',
+      preview: previewText(q.preview ?? '', 90)
+    }))
+  }
+}
+
+/** "3" up to 9, then "9+", for the badge on the Skip button. */
+export function badgeText(count: number): string {
+  return count > 9 ? '9+' : String(count)
 }

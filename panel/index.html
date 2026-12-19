@@ -89,6 +89,10 @@
                 <input data-setting="recordHistory" class="switch" type="checkbox" role="switch" />
               </label>
               <label class="switch-row">
+                <span><strong>Say the workspace name before a reply from another workspace</strong><small>So you know where a reply comes from when several agents work at once.</small></span>
+                <input data-setting="announceWorkspace" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="switch-row">
                 <span><strong>Read links and IDs</strong><small>Otherwise links, commit hashes and IDs are left out.</small></span>
                 <input data-setting="readLinksAndIds" class="switch" type="checkbox" role="switch" />
               </label>
@@ -146,6 +150,7 @@
               <button id="prev" class="icon-btn" type="button" aria-label="Previous sentence" title="Previous sentence"><span data-icon="skip-back"></span></button>
               <button id="stop" class="icon-btn" type="button" aria-label="Stop" title="Stop"><span data-icon="square"></span></button>
               <button id="next" class="icon-btn" type="button" aria-label="Next sentence" title="Next sentence"><span data-icon="skip-forward"></span></button>
+              <button id="skip" class="icon-btn skip-btn" type="button" aria-label="Skip to the next reply" hidden><span data-icon="fast-forward"></span><span id="queue-badge" class="badge" aria-hidden="true"></span></button>
             </div>
             <div class="extras" role="group" aria-label="Playback options">
               <button id="speed-btn" class="icon-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="speed-pop" data-pop="speed"><span data-icon="gauge"></span></button>
@@ -169,6 +174,13 @@
             <div id="pop-voice" class="voice-picker compact"></div>
           </div>
         </div>
+        <section id="up-next" class="up-next" aria-labelledby="up-next-title" hidden>
+          <div class="up-next-head">
+            <h2 id="up-next-title" class="label">Up next <span id="up-next-count" class="count"></span></h2>
+            <button id="clear-queue" class="btn btn-ghost btn-small" type="button"><span data-icon="x"></span><span>Clear queue</span></button>
+          </div>
+          <ol id="up-next-list" class="up-next-list"></ol>
+        </section>
       </footer>
     </div>
     <script type="module" src="panel.ts"></script>

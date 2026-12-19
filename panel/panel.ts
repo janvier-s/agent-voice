@@ -395,6 +395,7 @@ function renderPlayer(): void {
   anchor = P.nextAnchor(anchor, activity.playback, P.speedOf(config.rate), performance.now(), Date.now())
   paintProgress()
   once('tooltips', platform(), drawTooltips)
+  renderQueue()
   $<HTMLButtonElement>('prev').disabled = !p.canPrevious
   $<HTMLButtonElement>('next').disabled = !p.canNext
   $<HTMLButtonElement>('stop').disabled = !p.canStop
@@ -791,6 +792,39 @@ function historyRow(entry: HistoryEntry, state: M.EntryState, when: string): HTM
 
 // ---------- settings ----------
 
+// ---------- up next ----------
+
+function renderQueue(): void {
+  const q = M.queueView(activity)
+  const skip = $<HTMLButtonElement>('skip')
+  skip.hidden = q.count === 0
+  $('queue-badge').textContent = q.count ? M.badgeText(q.count) : ''
+  const label = `Skip to the next reply, ${q.count} waiting`
+  skip.setAttribute('aria-label', label)
+  skip.title = K.withShortcut('Skip to the next reply', chord('agent-voice.skip'))
+  $('up-next').hidden = q.count === 0
+  $('up-next-count').textContent = q.count ? String(q.count) : ''
+  once('queue', q.rows, () => {
+    $('up-next-list').replaceChildren(
+      ...q.rows.map((row, i) =>
+        el('li', {},
+          el('span', { class: 'n', text: String(i + 1), 'aria-hidden': 'true' }),
+          el('span', { class: 't', text: row.title, title: row.title }),
+          el('span', { class: 'p', text: row.preview || 'Reply waiting', title: row.preview }))
+      )
+    )
+  })
+}
+
+async function queueCommand(name: 'voice.skip' | 'voice.clearQueue'): Promise<void> {
+  try {
+    const answer = await orca.plugin.request(name)
+    if (!answer.ok) showError(answer.message)
+  } catch (error) {
+    showError(`${name === 'voice.skip' ? 'Skip' : 'Clear queue'} failed: ${errorText(error)}`)
+  }
+}
+
 // ---------- keyboard ----------
 
 function platform(): string {
@@ -979,6 +1013,8 @@ function bind(): void {
   $('prev').addEventListener('click', () => void command('voice.previous'))
   $('next').addEventListener('click', () => void command('voice.next'))
   $('stop').addEventListener('click', () => void stop())
+  $('skip').addEventListener('click', () => void queueCommand('voice.skip'))
+  $('clear-queue').addEventListener('click', () => void queueCommand('voice.clearQueue'))
   for (const name of ['speed', 'volume', 'voice'] as const) {
     $(`${name}-btn`).addEventListener('click', () => openPopover(popover === name ? null : name))
   }

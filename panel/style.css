@@ -439,6 +439,52 @@ h2 { margin: 0; }
 }
 .egg-btn:hover { opacity: 1; background: var(--accent); color: var(--accent-fg); }
 
+/* ---------- up next ---------- */
+.skip-btn { position: relative; }
+.skip-btn svg { fill: currentColor; }
+.badge {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-fg);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px var(--card);
+  animation: pop 160ms var(--ease);
+}
+.up-next {
+  margin-top: 8px;
+  padding: 8px 8px 6px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  color: var(--card-fg);
+  border: 1px solid var(--border);
+  animation: rise 200ms var(--ease);
+}
+.up-next-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; }
+.up-next-head .count { margin-left: 4px; padding: 0 6px; border-radius: 999px; background: var(--tint); color: var(--primary); font-variant-numeric: tabular-nums; }
+.up-next-head .btn svg { width: 14px; height: 14px; }
+.up-next-list { list-style: none; margin: 2px 0 0; padding: 0 4px 0 0; max-height: 124px; overflow-y: auto; overscroll-behavior: contain; }
+.up-next-list li {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  column-gap: 8px;
+  padding: 5px 0;
+  min-width: 0;
+}
+.up-next-list li + li { border-top: 1px solid var(--border); }
+.up-next-list .n { grid-row: span 2; align-self: center; color: var(--muted-fg); font-size: 11px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.up-next-list .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 12.5px; }
+.up-next-list .p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-fg); font-size: 12px; }
+
 /* ---------- keyboard shortcuts ---------- */
 .shortcuts { display: flex; flex-direction: column; }
 .key-group { margin: 2px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted-fg); }

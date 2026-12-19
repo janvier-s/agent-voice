@@ -2,6 +2,11 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.25.14
+
+- Up next: replies waiting to be read are listed under the player with their workspace and a short preview, with Clear queue. The player bar gets a Skip button with a count badge (`Ctrl+Alt+Shift+.`, `Cmd+Option+Shift+.` on macOS).
+- Settings: Say the workspace name before a reply from another workspace (on by default).
+
 ## 1.25.13
 
 - New plugin icon: a friendly bot head that speaks. Cover and screenshots updated to match.

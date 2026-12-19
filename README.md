@@ -90,6 +90,7 @@ Anywhere in Orca (Cmd and Option on macOS, Ctrl and Alt elsewhere):
 | Stop | `Ctrl+Alt+Shift+K` | `Cmd+Option+Shift+K` |
 | Previous sentence | `Ctrl+Alt+,` | `Cmd+Option+,` |
 | Next sentence | `Ctrl+Alt+.` | `Cmd+Option+.` |
+| Skip to the next reply in the queue | `Ctrl+Alt+Shift+.` | `Cmd+Option+Shift+.` |
 | Read last reply | `Ctrl+Alt+Shift+R` | `Cmd+Option+Shift+R` |
 | Read my last prompt | `Ctrl+Alt+U` | `Cmd+Option+U` |
 | Read selected text | `Ctrl+Alt+S` | `Cmd+Option+S` |

@@ -13,6 +13,7 @@ export const GLOBAL_SHORTCUTS: readonly { command: string; key: string; label: s
   { command: 'agent-voice.stop', key: 'Mod+Alt+Shift+K', label: 'Stop' },
   { command: 'agent-voice.previous', key: 'Mod+Alt+Comma', label: 'Previous sentence' },
   { command: 'agent-voice.next', key: 'Mod+Alt+Period', label: 'Next sentence' },
+  { command: 'agent-voice.skip', key: 'Mod+Alt+Shift+Period', label: 'Skip to the next reply' },
   { command: 'agent-voice.read-last-reply', key: 'Mod+Alt+Shift+R', label: 'Read last reply' },
   { command: 'agent-voice.read-last-user', key: 'Mod+Alt+U', label: 'Read my last prompt' },
   { command: 'agent-voice.speak-selection', key: 'Mod+Alt+S', label: 'Read selected text' },

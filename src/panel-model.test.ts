@@ -351,3 +351,31 @@ test('a read is never titled with the plugin name', () => {
   }
   assert.equal(M.playerView(activity(), [], config(), { entry: null }).title, '', 'preparing with no known title shows nothing')
 })
+
+test('up next lists waiting replies by workspace or agent, and hides when empty', () => {
+  const queued = activity({ phase: 'playing', queue: [
+    { id: 'q1', workspace: 'calmet', agent: 'claude', preview: 'First waiting reply with a fairly long start that goes on and on and on past the preview limit for sure.' },
+    { id: 'q2', agent: 'codex', preview: '' },
+    { id: 'q3', preview: 'Third' }
+  ], queued: 3 })
+  const q = M.queueView(queued)
+  assert.equal(q.count, 3)
+  assert.deepEqual(q.rows.map((r) => r.title), ['calmet', 'Codex', 'Agent reply'])
+  assert.ok(q.rows[0].preview.length <= 90 && q.rows[0].preview.endsWith('…'))
+  assert.equal(q.rows[1].preview, '')
+  assert.deepEqual(M.queueView(activity()), { count: 0, rows: [] })
+  assert.equal(M.queueView(activity({ phase: 'idle', queued: 2 })).count, 2, 'count without rows still shows the badge')
+  assert.equal(M.badgeText(3), '3')
+  assert.equal(M.badgeText(12), '9+')
+})
+
+test('announceWorkspace is a setting, on by default, with a Settings switch', () => {
+  assert.equal(M.DEFAULTS.announceWorkspace, true)
+  assert.equal(M.parseSettings({ announceWorkspace: false }).announceWorkspace, false)
+  const html = read('panel/index.html')
+  assert.ok(html.includes('data-setting="announceWorkspace"'))
+  assert.ok(html.includes('Say the workspace name before a reply from another workspace'))
+  for (const id of ['skip', 'queue-badge', 'up-next', 'up-next-list', 'clear-queue']) assert.ok(html.includes(`id="${id}"`), id)
+  const ts = read('panel/panel.ts')
+  assert.ok(ts.includes("queueCommand('voice.skip')") && ts.includes("queueCommand('voice.clearQueue')"))
+})
