@@ -3,7 +3,7 @@ import {
   DEFAULT_VOICE,
   shortLanguageLabel,
   languagesWithVoices,
-  languageOptionLabel,
+  languageFlag,
   DIVIDER,
   voiceOptions,
   MULTILINGUAL,
@@ -71,9 +71,7 @@ test('defaults to local Lessac in English (US), with the ranked list under group
   assert.ok(headers.every((o) => o.disabled))
   assert.deepEqual(voiceOptions(MULTILINGUAL).slice(0, 3).map((o) => o.label), ['── Top picks ──', 'Andrew · English (US)', 'Ava · English (US)'])
   assert.equal(shortLanguageLabel('fr-CA'), 'French (CA)')
-  assert.equal(languageOptionLabel(MULTILINGUAL, false), 'Multilingual • Edge')
-  assert.equal(languageOptionLabel('en-US', true), '🇺🇸  English (US)')
-  assert.equal(languageOptionLabel('en-US', false), 'English (US)')
+  assert.deepEqual(['en-US', MULTILINGUAL, 'ar-001'].map(languageFlag), ['us', 'globe', 'globe'])
   assert.ok(!voicesForLanguage(MULTILINGUAL).some((v) => v.id.startsWith('piper:')))
   // Other languages: a Female header, then a Male header.
   assert.deepEqual(voiceOptions('fr-FR').filter((o) => o.disabled).map((o) => o.label), ['── Female ──', '── Male ──'])

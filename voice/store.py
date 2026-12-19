@@ -68,10 +68,19 @@ DEFAULT_STATE = {
     "announce_workspace": True,
     "read_when_hidden": False,
     "read_tables": False,
-    "skip_technical_output": True,
+    "read_technical_output": False,
     "panel_hidden": False,
     "last_hash": "",
 }
+
+
+def _migrated(raw):
+    """Saved state with the setting name used before 1.26.0 (the reverse switch) carried over."""
+    state = dict(raw)
+    skip = state.pop("skip_technical_output", None)
+    if isinstance(skip, bool):
+        state.setdefault("read_technical_output", not skip)
+    return state
 
 
 def load_state():
@@ -79,7 +88,7 @@ def load_state():
     try:
         raw = json.loads(STATE.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
-            merged.update(raw)
+            merged.update(_migrated(raw))
     except Exception:
         pass
     if merged.get("rate") not in ALLOWED_RATES:

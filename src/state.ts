@@ -26,8 +26,8 @@ export type VoiceState = {
   read_when_hidden: boolean
   /** Read table rows aloud instead of a short "A table with N rows." */
   read_tables: boolean
-  /** Replace command output, diffs, file lists and config by a short mention. */
-  skip_technical_output: boolean
+  /** Read command output, diffs, file lists and config instead of a short mention. */
+  read_technical_output: boolean
   last_hash: string
   /**
    * Written by the worker, never by settings: the panel is not showing, so automatic reading
@@ -54,7 +54,7 @@ export const SETTING_KEYS: { [K in keyof SyncedState]: string } = {
   announce_workspace: 'announceWorkspace',
   read_when_hidden: 'readWhenSidebarHidden',
   read_tables: 'readTables',
-  skip_technical_output: 'skipTechnicalOutput'
+  read_technical_output: 'readTechnicalOutput'
 }
 export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 
@@ -80,7 +80,7 @@ export const DEFAULT_STATE: VoiceState = {
   announce_workspace: true,
   read_when_hidden: false,
   read_tables: false,
-  skip_technical_output: true,
+  read_technical_output: false,
   last_hash: '',
   panel_hidden: false
 }
@@ -193,6 +193,10 @@ export function readVoiceState(voiceDir: string): VoiceState {
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) raw = parsed as Record<string, unknown>
   } catch {
     // Missing or corrupt state falls back to defaults.
+  }
+  // Before 1.26.0 this was the reverse switch. The Python side drops the old key on its next write.
+  if (typeof raw.read_technical_output !== 'boolean' && typeof raw.skip_technical_output === 'boolean') {
+    raw.read_technical_output = !raw.skip_technical_output
   }
   const state: VoiceState = {
     ...DEFAULT_STATE,

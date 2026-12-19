@@ -126,7 +126,7 @@ By default only the workspace you are in is read, so turn off **Current workspac
 | --- | --- | --- |
 | Links, commit hashes and IDs | Nothing, though a link's words are read when they say something | **Read links and IDs** (off) |
 | Tables | "A table with 5 rows." | **Read tables aloud** (off) |
-| Command output, stack traces, diffs, file lists, JSON, YAML and config | A short mention, such as "A diff." | **Skip technical output** (on) |
+| Command output, stack traces, diffs, file lists, JSON, YAML and config | A short mention, such as "A diff." | **Read technical output** (off) |
 | Code blocks | A short mention | Always |
 | File paths | The file name | Always |
 | Emoji, arrows, separators, and keys or tokens it recognises | Nothing | Always |
@@ -203,6 +203,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed and [docs/marketing](docs/mark
 ## Credits
 
 - Panel icons from [Lucide](https://lucide.dev) (ISC License, Copyright (c) Lucide Contributors), inlined in `panel/icons.ts`.
+- Language flags from [circle-flags](https://github.com/HatScripts/circle-flags) (MIT License, Copyright (c) HatScripts), inlined in `panel/flags.ts`.
 - The AgentVoice logo is derived from the Lucide [bot](https://lucide.dev/icons/bot) and [speech](https://lucide.dev/icons/speech) icons (ISC License, Copyright (c) 2026 Lucide Icons and Contributors). See [LICENSE-lucide.txt](docs/marketing/logo/LICENSE-lucide.txt).
 - Voices by [Piper](https://github.com/OHF-Voice/piper1-gpl) and [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), and online through [edge-tts](https://github.com/rany2/edge-tts).
 

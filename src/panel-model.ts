@@ -11,7 +11,8 @@ import {
   VOICES,
   isLocal,
   languageForVoice,
-  languageOptionLabel,
+  languageFlag,
+  languageLabel,
   languagesWithVoices,
   voiceOptions,
   voicesForLanguage
@@ -32,7 +33,7 @@ export type Config = {
   announceWorkspace: boolean
   readWhenSidebarHidden: boolean
   readTables: boolean
-  skipTechnicalOutput: boolean
+  readTechnicalOutput: boolean
 }
 
 export const DEFAULTS: Config = {
@@ -48,7 +49,7 @@ export const DEFAULTS: Config = {
   announceWorkspace: true,
   readWhenSidebarHidden: false,
   readTables: false,
-  skipTechnicalOutput: true
+  readTechnicalOutput: false
 }
 
 const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback)
@@ -68,7 +69,20 @@ export function parseSettings(values: Record<string, unknown>, current: Config =
     announceWorkspace: bool(values.announceWorkspace, current.announceWorkspace),
     readWhenSidebarHidden: bool(values.readWhenSidebarHidden, current.readWhenSidebarHidden),
     readTables: bool(values.readTables, current.readTables),
-    skipTechnicalOutput: bool(values.skipTechnicalOutput, current.skipTechnicalOutput)
+    readTechnicalOutput: bool(values.readTechnicalOutput, current.readTechnicalOutput)
+  }
+}
+
+/**
+ * The "Say the workspace name" switch. With Current workspace only on there is no other workspace
+ * to name, so it shows off and disabled; the saved choice is kept for when that is turned off.
+ */
+export function announceSwitch(config: Config): { checked: boolean; disabled: boolean; hint: string } {
+  const disabled = config.focusedWorkspaceOnly
+  return {
+    checked: !disabled && config.announceWorkspace,
+    disabled,
+    hint: disabled ? 'Not needed with Current workspace only.' : 'So you know where a reply comes from when several agents work at once.'
   }
 }
 
@@ -81,7 +95,6 @@ export type ViewPrefs = {
   who: Who
   workspace: string
   favourites: string[]
-  flags: boolean
   /** Edge voice whose notice was closed; picking another Edge voice shows it again. */
   edgeNoticeClosedFor: string | null
   /** Volume to restore when unmuting. */
@@ -94,7 +107,6 @@ export const VIEW_DEFAULTS: ViewPrefs = {
   who: 'all',
   workspace: 'all',
   favourites: [],
-  flags: false,
   edgeNoticeClosedFor: null,
   lastVolume: 100
 }
@@ -108,7 +120,6 @@ export function parseView(value: unknown): ViewPrefs {
     who: whos.includes(v.who as Who) ? (v.who as Who) : VIEW_DEFAULTS.who,
     workspace: typeof v.workspace === 'string' ? v.workspace : 'all',
     favourites: Array.isArray(v.favourites) ? v.favourites.filter((f): f is string => typeof f === 'string') : [],
-    flags: v.flags === true,
     edgeNoticeClosedFor: typeof v.edgeNoticeClosedFor === 'string' ? v.edgeNoticeClosedFor : null,
     lastVolume: typeof v.lastVolume === 'number' && v.lastVolume > 0 ? Math.min(100, v.lastVolume) : 100
   }
@@ -174,11 +185,14 @@ const ENGINE_LABELS: Record<Engine, string> = {
   edge: 'Microsoft Edge (online)'
 }
 
+/** A language and its flag: a country code, or 'globe'. */
+export type LanguageOption = Option & { flag: string }
+
 export type VoicePicker = {
   engine: Engine
   engines: Option[]
   language: string
-  languages: Option[]
+  languages: LanguageOption[]
   voices: OptionGroup[]
   favourite: boolean
   /** Favourites that can be picked from here (Edge ones only while Edge is the engine). */
@@ -220,7 +234,7 @@ export function voicePicker(config: Config, view: ViewPrefs, extras: readonly Ex
     engine,
     engines,
     language,
-    languages: codes.map((code) => ({ value: code, label: languageOptionLabel(code, view.flags) })),
+    languages: codes.map((code) => ({ value: code, label: languageLabel(code), flag: languageFlag(code) })),
     voices,
     favourite: view.favourites.includes(config.voice),
     quick,
@@ -235,6 +249,26 @@ export function voiceChoices(engine: Engine, language: string, extras: readonly 
   }
   const edge = engine === 'edge'
   return groupOptions(voiceOptions(language, edge, edge))
+}
+
+/**
+ * Type to search in a list, as native selects do: the next label starting with `query`. Repeating
+ * one letter steps through its matches. Returns -1 when nothing matches.
+ */
+export function typeAhead(labels: readonly string[], query: string, from: number): number {
+  const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  const q = fold(query)
+  if (!q || !labels.length) return -1
+  const repeated = [...q].every((c) => c === q[0])
+  const find = (text: string, start: number) => {
+    for (let i = 0; i < labels.length; i++) {
+      const at = (start + i + labels.length) % labels.length
+      if (fold(labels[at]).startsWith(text)) return at
+    }
+    return -1
+  }
+  const whole = find(q, q.length === 1 ? from + 1 : Math.max(0, from))
+  return whole < 0 && repeated ? find(q[0], from + 1) : whole
 }
 
 /** Voice to switch to for a new engine, keeping the language when it can. */

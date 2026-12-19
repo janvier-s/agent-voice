@@ -883,14 +883,27 @@ test('the Read tables aloud switch syncs as readTables and defaults off', async 
   }
 })
 
-test('the Skip technical output switch syncs as skipTechnicalOutput and defaults on', async () => {
+test('the Read technical output switch syncs as readTechnicalOutput and defaults off', async () => {
   const dir = stateDir('agent-voice-technical-', { ...main.DEFAULT_STATE, voice: 'system:Fixture', opencode_integration: false, focused_workspace_only: false })
   try {
-    assert.equal(main.DEFAULT_STATE.skip_technical_output, true)
-    assert.equal(main.SETTING_KEYS.skip_technical_output, 'skipTechnicalOutput')
+    assert.equal(main.DEFAULT_STATE.read_technical_output, false)
+    assert.equal(main.SETTING_KEYS.read_technical_output, 'readTechnicalOutput')
     const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
     const worker = await mountWorker(main, { host })
-    assert.equal(host.data().settings.skipTechnicalOutput, true)
+    assert.equal(host.data().settings.readTechnicalOutput, false)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('an old Skip technical output that was off becomes Read technical output on', async () => {
+  const { read_technical_output: _new, ...old } = main.DEFAULT_STATE
+  const dir = stateDir('agent-voice-technical-old-', { ...old, skip_technical_output: false, voice: 'system:Fixture', opencode_integration: false, focused_workspace_only: false } as never)
+  try {
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    assert.equal(host.data().settings.readTechnicalOutput, true)
     await worker.deactivate()
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })

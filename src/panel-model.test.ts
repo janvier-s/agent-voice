@@ -32,11 +32,10 @@ test('settings are parsed with defaults, clamped volume and known rates only', (
 
 test('view preferences survive junk and keep favourites', () => {
   assert.deepEqual(M.parseView(null), M.VIEW_DEFAULTS)
-  const v = M.parseView({ page: 'settings', who: 'user', favourites: ['x', 3], flags: true, lastVolume: 0 })
+  const v = M.parseView({ page: 'settings', who: 'user', favourites: ['x', 3], lastVolume: 0 })
   assert.equal(v.page, 'settings')
   assert.equal(v.who, 'user')
   assert.deepEqual(v.favourites, ['x'])
-  assert.equal(v.flags, true)
   assert.equal(v.lastVolume, 100)
   assert.equal(M.parseView({ page: 'nope' }).page, 'player')
 })
@@ -301,7 +300,7 @@ test('every action and the protocol requests are wired in the frame', () => {
     assert.ok(ts.includes(`'${name}'`), name)
   }
   const html = read('panel/index.html')
-  for (const id of ['auto-read', 'last-reply', 'last-prompt', 'read-selection', 'transcript', 'jump', 'play', 'prev', 'next', 'stop', 'speed-pop', 'volume-pop', 'voice-pop', 'record-history', 'clear-history', 'workspace-filter', 'verse', 'cleanup', 'flags']) {
+  for (const id of ['auto-read', 'last-reply', 'last-prompt', 'read-selection', 'transcript', 'jump', 'play', 'prev', 'next', 'stop', 'speed-pop', 'volume-pop', 'voice-pop', 'record-history', 'clear-history', 'workspace-filter', 'verse', 'cleanup']) {
     assert.ok(html.includes(`id="${id}"`), id)
   }
   for (const key of ['recordHistory', 'readLinksAndIds', 'focusedWorkspaceOnly', 'muteBackground', 'opencodeIntegration']) {
@@ -392,12 +391,12 @@ test('readWhenSidebarHidden is off by default, has a switch, and the panel sends
   assert.ok(ts.includes("addEventListener('pagehide'"))
 })
 
-test('Read tables aloud is off and Skip technical output is on by default, each with a switch', () => {
+test('Read tables aloud and Read technical output are off by default, each with a switch', () => {
   const html = read('panel/index.html')
   const ts = read('panel/panel.ts')
   for (const [key, title, on] of [
     ['readTables', 'Read tables aloud', false],
-    ['skipTechnicalOutput', 'Skip technical output', true]
+    ['readTechnicalOutput', 'Read technical output', false]
   ] as const) {
     assert.equal(M.DEFAULTS[key], on)
     assert.equal(M.parseSettings({})[key], on)
@@ -426,4 +425,32 @@ test('every Up next entry has a play button that reads it now', () => {
   assert.ok(ts.includes("orca.plugin.request('voice.playQueued', { id })"))
   assert.ok(ts.includes('playQueued(row.id)'))
   assert.ok(ts.includes("row.held ? el('span', { class: 'held', text: 'Waiting for you' }) : null"))
+})
+
+test('Current workspace only shows the workspace name switch as off, and keeps the saved choice', () => {
+  const on = M.announceSwitch(config({ focusedWorkspaceOnly: true, announceWorkspace: true }))
+  assert.deepEqual([on.checked, on.disabled, on.hint], [false, true, 'Not needed with Current workspace only.'])
+  const off = M.announceSwitch(config({ focusedWorkspaceOnly: false, announceWorkspace: true }))
+  assert.deepEqual([off.checked, off.disabled], [true, false])
+  assert.equal(M.announceSwitch(config({ focusedWorkspaceOnly: false, announceWorkspace: false })).checked, false)
+})
+
+test('typing searches the language list like a native select', () => {
+  const labels = ['English (US)', 'English (UK)', 'French (France)', 'Español', 'Estonian']
+  assert.equal(M.typeAhead(labels, 'f', 0), 2)
+  assert.equal(M.typeAhead(labels, 'e', 0), 1, 'a first letter moves on from the current one')
+  assert.equal(M.typeAhead(labels, 'ee', 1), 3, 'a repeated letter steps on')
+  assert.equal(M.typeAhead(labels, 'en', 1), 1, 'a longer search may stay')
+  assert.equal(M.typeAhead(labels, 'ESPAN', 0), 3)
+  assert.equal(M.typeAhead(labels, 'z', 0), -1)
+  assert.equal(M.typeAhead([], 'a', -1), -1)
+})
+
+test('every language in the picker has an inlined flag', () => {
+  const flags = read('panel/flags.ts')
+  for (const voice of ['en-US-AvaNeural', M.DEFAULTS.voice]) {
+    for (const l of M.voicePicker(config({ voice }), M.VIEW_DEFAULTS, [], null).languages) {
+      assert.ok(l.flag === 'globe' || flags.includes(`\n  ${l.flag}: '<`), l.value)
+    }
+  }
 })

@@ -184,7 +184,7 @@ def _speak_line(line, read_links):
     return _tidy(line)
 
 
-def _short_code(match, read_links=False, skip_technical=False):
+def _short_code(match, read_links=False, read_technical=True):
     """Inline code: a path becomes its file name, an ID is dropped, long code gets a mention."""
     code = match.group(1).strip()
     if not code:
@@ -194,7 +194,7 @@ def _short_code(match, read_links=False, skip_technical=False):
     if not read_links and re.fullmatch(r"[\w.:/-]+", code) and _strip_ids(code).strip(" :/") == "":
         return "\x04"
     if len(code) > 40 or len(code.split()) > 4:
-        return technical.inline_mention(code) if skip_technical else "code"
+        return "code" if read_technical else technical.inline_mention(code)
     return code
 
 
@@ -345,15 +345,15 @@ def spoken_tables(md, read_tables=False):
     return "".join(parts)
 
 
-def to_prose(md, keep_code=False, read_links=False, read_tables=False, skip_technical=False):
+def to_prose(md, keep_code=False, read_links=False, read_tables=False, read_technical=True):
     """Make markdown speakable. Code gets a short mention, paths are cut to their file name,
     and links, commit hashes, IDs, arrows and emoji are left out (links and IDs stay when
     `read_links`). A line holding only links or files, or only links to a local page, is skipped.
     Tables become a short mention, or their rows when `read_tables`.
-    With `skip_technical`, command output, diffs, file lists and config become a short mention
+    Without `read_technical`, command output, diffs, file lists and config become a short mention
     too. Secrets, long random strings and markdown clutter are always left out."""
     md = technical.strip_clutter(technical.strip_secrets(md))
-    if skip_technical and not keep_code:
+    if not read_technical and not keep_code:
         md = technical.mention_blocks(md)
     md = spoken_tables(md, read_tables)
     if keep_code:
@@ -367,7 +367,7 @@ def to_prose(md, keep_code=False, read_links=False, read_tables=False, skip_tech
     if keep_code:
         t = re.sub(r"`([^`]*)`", r"\1", t)
     else:
-        t = re.sub(r"`([^`\n]*)`", lambda m: _short_code(m, read_links, skip_technical), t)
+        t = re.sub(r"`([^`\n]*)`", lambda m: _short_code(m, read_links, read_technical), t)
     t = re.sub(r"(?m)^[\s|:\-]+$", "", t)
     t = technical.SEPARATOR.sub("", t)
     t = t.replace("|", ", ")

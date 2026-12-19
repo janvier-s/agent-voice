@@ -97,7 +97,7 @@
                 <input data-setting="muteBackground" class="switch" type="checkbox" role="switch" />
               </label>
               <label class="switch-row">
-                <span><strong>Say the workspace name before a reply from another workspace</strong><small>So you know where a reply comes from when several agents work at once.</small></span>
+                <span><strong>Say the workspace name before a reply from another workspace</strong><small id="announce-hint">So you know where a reply comes from when several agents work at once.</small></span>
                 <input data-setting="announceWorkspace" class="switch" type="checkbox" role="switch" />
               </label>
             </div>
@@ -114,8 +114,8 @@
                 <input data-setting="readTables" class="switch" type="checkbox" role="switch" />
               </label>
               <label class="switch-row">
-                <span><strong>Skip technical output</strong><small>Command output, diffs, file lists and config are replaced by a short mention.</small></span>
-                <input data-setting="skipTechnicalOutput" class="switch" type="checkbox" role="switch" />
+                <span><strong>Read technical output</strong><small>Otherwise command output, diffs, file lists and config are only mentioned.</small></span>
+                <input data-setting="readTechnicalOutput" class="switch" type="checkbox" role="switch" />
               </label>
             </div>
           </div>
@@ -129,15 +129,6 @@
               <label class="switch-row">
                 <span><strong>Include OpenCode</strong><small>Installs a small AgentVoice add-on in OpenCode.</small></span>
                 <input data-setting="opencodeIntegration" class="switch" type="checkbox" role="switch" />
-              </label>
-            </div>
-          </div>
-          <div class="card">
-            <h2 class="label">Appearance</h2>
-            <div class="options">
-              <label class="switch-row">
-                <span><strong>Flags in the language list</strong><small>Shows an emoji flag next to each language.</small></span>
-                <input id="flags" class="switch" type="checkbox" role="switch" />
               </label>
             </div>
           </div>

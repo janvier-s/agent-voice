@@ -2,6 +2,16 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.26.0
+
+- Settings: Read technical output (off by default) replaces Skip technical output. Your choice is carried over.
+- The language list shows a round flag next to each language, in Settings and in the voice popup. The Flags switch is gone.
+- Say the workspace name shows as off while Current workspace only is on, since it has no effect then. Your choice comes back when you turn that off.
+
+## 1.25.23
+
+- Settings are grouped into categories.
+
 ## 1.25.22
 
 - New cover and screenshots: much bigger text and close-ups of the panel.

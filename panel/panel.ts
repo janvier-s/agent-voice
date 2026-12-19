@@ -9,6 +9,7 @@ import * as P from '../src/panel-progress.ts'
 import * as K from '../src/panel-keys.ts'
 import type { JsonValue } from 'orca/host'
 import { drawIcons, iconSvg, setIcon } from './icons.ts'
+import { createLanguageList, type LanguageList } from './language-list.ts'
 
 // ---------- state ----------
 
@@ -263,7 +264,7 @@ function currentSetup(): M.SetupView {
 type Picker = {
   root: HTMLElement
   engine: HTMLSelectElement
-  language: HTMLSelectElement
+  language: LanguageList
   voice: HTMLSelectElement
   test: HTMLButtonElement
   star: HTMLButtonElement
@@ -281,7 +282,12 @@ function selectField(id: string, label: string): { field: HTMLElement; select: H
 
 function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Picker {
   const engine = selectField(`${prefix}-engine`, 'Engine')
-  const language = selectField(`${prefix}-language`, 'Language')
+  const language = createLanguageList(`${prefix}-language`, 'Language', (code) => {
+    languagePick = code
+    const next = M.languageSwitch(code, config, extras())
+    if (next) pickVoice(next)
+    else render()
+  })
   const voice = selectField(`${prefix}-voice`, 'Voice')
   const test = el('button', { class: 'round-btn icon-fill', type: 'button', 'aria-label': 'Try this voice', title: 'Try this voice' }, iconSpan('play'))
   const star = el('button', { class: 'icon-btn star', type: 'button' }, iconSpan('star'))
@@ -305,25 +311,19 @@ function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Pi
     languagePick = next.language
     pickVoice(next.voice)
   })
-  language.select.addEventListener('change', () => {
-    languagePick = language.select.value
-    const next = M.languageSwitch(languagePick, config, extras())
-    if (next) pickVoice(next)
-    else render()
-  })
   voice.select.addEventListener('change', () => pickVoice(voice.select.value))
   test.addEventListener('click', () => void testVoice())
   star.addEventListener('click', () => {
     const saved = view.favourites.includes(config.voice)
     updateView({ favourites: saved ? view.favourites.filter((v) => v !== config.voice) : [...view.favourites, config.voice] })
   })
-  return { root, engine: engine.select, language: language.select, voice: voice.select, test, star, favourites, setup, notice }
+  return { root, engine: engine.select, language, voice: voice.select, test, star, favourites, setup, notice }
 }
 
 function renderPicker(p: Picker, slot: string): void {
   const picker = M.voicePicker(config, view, extras(), languagePick)
   fillSelect(p.engine, [{ label: null, options: picker.engines }], picker.engine)
-  fillSelect(p.language, [{ label: null, options: picker.languages }], picker.language)
+  p.language.update(picker.languages, picker.language)
   fillSelect(p.voice, picker.voices, config.voice)
   p.test.disabled = testing
   p.star.setAttribute('aria-pressed', String(picker.favourite))
@@ -545,7 +545,7 @@ let askedLinesFor = ''
 
 function ensureWorkerLines(entry: HistoryEntry): void {
   if (transcriptSupported === false) return
-  const key = `${entry.id}:${config.readLinksAndIds}:${config.readTables}:${config.skipTechnicalOutput}`
+  const key = `${entry.id}:${config.readLinksAndIds}:${config.readTables}:${config.readTechnicalOutput}`
   if (askedLinesFor === key) return
   askedLinesFor = key
   orca.plugin.request('voice.transcript', { id: entry.id })
@@ -887,7 +887,7 @@ function targetKind(node: Element | null): K.Target {
     if (type === 'range') return 'slider'
     if (!['checkbox', 'radio', 'button', 'submit'].includes(type)) return 'text'
   }
-  if (h.tagName === 'SELECT') return 'select'
+  if (h.tagName === 'SELECT' || h.getAttribute('role') === 'combobox') return 'select'
   if (h.closest('[role="tablist"]')) return 'tablist'
   if (h.closest('[role="radiogroup"]')) return 'radiogroup'
   if (h.closest('[role="menu"]')) return 'menu'
@@ -959,7 +959,11 @@ function renderSettings(): void {
   for (const input of document.querySelectorAll<HTMLInputElement>('[data-setting]')) {
     input.checked = config[input.dataset.setting as keyof M.Config] === true
   }
-  $<HTMLInputElement>('flags').checked = view.flags
+  const announce = M.announceSwitch(config)
+  const announceInput = document.querySelector<HTMLInputElement>('[data-setting="announceWorkspace"]')!
+  announceInput.checked = announce.checked
+  announceInput.disabled = announce.disabled
+  if ($('announce-hint').textContent !== announce.hint) $('announce-hint').textContent = announce.hint
   once('cleanup', cleanup, renderCleanup)
   once('shortcuts', platform(), renderShortcuts)
 }
@@ -1124,7 +1128,6 @@ function bind(): void {
   for (const input of document.querySelectorAll<HTMLInputElement>('[data-setting]')) {
     input.addEventListener('change', () => void save({ [input.dataset.setting!]: input.checked } as Partial<M.Config>))
   }
-  $<HTMLInputElement>('flags').addEventListener('change', (e) => updateView({ flags: (e.target as HTMLInputElement).checked }))
 }
 
 function onActivity(value: unknown): void {

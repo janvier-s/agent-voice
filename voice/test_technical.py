@@ -12,7 +12,7 @@ import transcripts
 
 
 def lines(md, **kw):
-    kw.setdefault("skip_technical", True)
+    kw.setdefault("read_technical", False)
     return transcripts.to_prose(md, **kw).split("\n")
 
 
@@ -165,9 +165,9 @@ class BlockTests(unittest.TestCase):
                          ["Then run a command once."])
         self.assertEqual(lines("Run `NODE_ENV=test npx vitest run --reporter=dot src` again."), ["Run a command again."])
 
-    def test_setting_off(self):
-        self.assertEqual(lines("```diff\n+ a\n```", skip_technical=False), [transcripts.CODE_MENTION])
-        self.assertEqual(lines("Run `git push --force-with-lease origin some-long-branch-name` now.", skip_technical=False),
+    def test_setting_on(self):
+        self.assertEqual(lines("```diff\n+ a\n```", read_technical=True), [transcripts.CODE_MENTION])
+        self.assertEqual(lines("Run `git push --force-with-lease origin some-long-branch-name` now.", read_technical=True),
                          ["Run code now."])
         self.assertIn("ℹ tests 107".split()[1] + " 107", transcripts.to_prose(BARE_TESTS))
 
@@ -209,7 +209,7 @@ class AlwaysTests(unittest.TestCase):
     def both(self, md, expected):
         for on in (True, False):
             for links in (True, False):
-                self.assertEqual(lines(md, skip_technical=on, read_links=links), expected, (on, links))
+                self.assertEqual(lines(md, read_technical=on, read_links=links), expected, (on, links))
 
     def test_secrets_and_random_strings(self):
         self.both("The key sk-proj-Ab3dEf6hIj9kLm2nOp5q is set.", ["The key is set."])
@@ -238,11 +238,26 @@ class SettingTests(unittest.TestCase):
                 mock.patch.object(store, "STATE", pathlib.Path(dir) / ".voice-state"), \
                 mock.patch.object(store, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"), \
                 mock.patch.object(store, "load_history", return_value=[{"id": "a", "text": UNIFIED}]):
-            self.assertTrue(store.load_state()["skip_technical_output"])
+            self.assertFalse(store.load_state()["read_technical_output"])
             self.assertEqual(sr._cleaned(UNIFIED).split("\n")[1], DIFF)
             self.assertEqual(sr.entry_transcript("a")["lines"], ["Here is the change.", DIFF, "First point stays.", "Second point stays."])
-            store.update_state({"skip_technical_output": False})
+            store.update_state({"read_technical_output": True})
             self.assertNotIn(DIFF, sr._cleaned(UNIFIED))
+
+    def test_old_skip_setting_is_carried_over(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(store, "STATE", pathlib.Path(dir) / ".voice-state"), \
+                mock.patch.object(store, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"):
+            for saved, expected in (({"skip_technical_output": False}, True), ({"skip_technical_output": True}, False),
+                                    ({"skip_technical_output": False, "read_technical_output": False}, False)):
+                store.STATE.write_text(json.dumps(saved), encoding="utf-8")
+                state = store.load_state()
+                self.assertIs(state["read_technical_output"], expected, saved)
+                self.assertNotIn("skip_technical_output", state)
+            store.STATE.write_text('{"skip_technical_output": false}', encoding="utf-8")
+            store.update_state({"read_technical_output": False})
+            self.assertEqual(json.loads(store.STATE.read_text(encoding="utf-8")).get("skip_technical_output"), None)
+            self.assertFalse(store.load_state()["read_technical_output"], "turning it off sticks after the migration")
 
 
 if __name__ == "__main__":

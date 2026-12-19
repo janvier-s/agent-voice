@@ -1,7 +1,7 @@
 """What is never worth hearing in an agent reply.
 
 Always left out: secrets, long random strings and markdown clutter (`strip_secrets`,
-`strip_clutter`). With "Skip technical output" on, command output, diffs, file lists and
+`strip_clutter`). With "Read technical output" off, command output, diffs, file lists and
 config are replaced by a short mention (`mention_blocks`). Detection is deliberately strict:
 a line has to look like a machine wrote it, so prose with numbers or code words is kept.
 """

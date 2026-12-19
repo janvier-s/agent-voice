@@ -235,17 +235,9 @@ export function voiceOptionLabel(voice: VoiceInfo, language: string): string {
   return isLocal(voice.id) ? voice.label : `${voice.label} • Edge`
 }
 
-const FLAGS: Record<string, string> = {
-  [MULTILINGUAL]: '🌐', 'en-US': '🇺🇸', 'en-GB': '🇬🇧', 'en-AU': '🇦🇺', 'fr-FR': '🇫🇷', 'fr-CA': '🇨🇦',
-  'es-ES': '🇪🇸', 'es-MX': '🇲🇽', 'de-DE': '🇩🇪', 'it-IT': '🇮🇹', 'pt-BR': '🇧🇷', 'pt-PT': '🇵🇹',
-  'nl-NL': '🇳🇱', 'pl-PL': '🇵🇱', 'ru-RU': '🇷🇺', 'ja-JP': '🇯🇵', 'zh-CN': '🇨🇳', 'ko-KR': '🇰🇷',
-  'ar-SA': '🇸🇦', 'hi-IN': '🇮🇳', 'tr-TR': '🇹🇷', 'sv-SE': '🇸🇪'
-}
-
-/** Language picker label, with an emoji flag when `flags` is on. */
-export function languageOptionLabel(code: string, flags: boolean): string {
-  const label = languageLabel(code)
-  return flags && FLAGS[code] ? `${FLAGS[code]}  ${label}` : label
+/** The flag for a language: its country code in lower case, or 'globe' when it has no country. */
+export function languageFlag(code: string): string {
+  return /^[a-z]{2,3}-([A-Z]{2})$/.exec(code)?.[1].toLowerCase() ?? 'globe'
 }
 
 /** Languages that have at least one voice; without `edge`, only those with Piper voices. */
