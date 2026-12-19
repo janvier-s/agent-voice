@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-voice",
   "name": "AgentVoice",
-  "version": "1.25.12",
+  "version": "1.25.13",
   "icon": "images/icon.png",
   "license": "MIT",
   "description": "Hear your coding agents' replies read aloud while you keep working, in natural voices that run offline or online. Follow along word by word, click any sentence to jump there, and replay anything from History.",
@@ -270,7 +270,7 @@
         "id": "agent-voice",
         "title": "AgentVoice",
         "icon": {
-          "path": "M2 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0 M7.6 9.3v5.4l4.2-2.7z M17.6 9a4.5 4.5 0 0 1 0 6 M20 6.5a8 8 0 0 1 0 11",
+          "path": "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z M16 9a5 5 0 0 1 0 6 M19.364 18.364a9 9 0 0 0 0-12.728",
           "viewBox": "0 0 24 24",
           "mode": "stroke"
         },

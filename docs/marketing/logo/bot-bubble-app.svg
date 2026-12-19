@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- AgentVoice app icon (bot-bubble): the stroke mark in white on a violet rounded square. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9b6bff"/><stop offset=".55" stop-color="#6d3cf2"/><stop offset="1" stop-color="#3f1fa0"/></linearGradient>
+    <radialGradient id="glow" cx=".28" cy=".2" r=".8"><stop offset="0" stop-color="#fff" stop-opacity=".25"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#glow)"/>
+  <g transform="translate(73.6 73.6) scale(15.2)" stroke="#fff" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(0 0.75)"><rect x="2" y="10" width="11" height="10" rx="3"/><path d="M7.5 10V7"/><path d="M5.5 14v1.5"/><path d="M9.5 14v1.5"/><path d="M14 2.5h5.5a2.5 2.5 0 0 1 2.5 2.5v2.5a2.5 2.5 0 0 1-2.5 2.5H17l-2.5 2v-2H14a2.5 2.5 0 0 1-2.5-2.5V5A2.5 2.5 0 0 1 14 2.5z"/><path d="M15.2 6.3h.01"/><path d="M18.3 6.3h.01"/></g>
+  </g>
+</svg>

@@ -2,6 +2,11 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.25.13
+
+- New plugin icon: a friendly bot head that speaks. Cover and screenshots updated to match.
+- The sidebar tab icon is the speaker again.
+
 ## 1.25.12
 
 - Hotkeys for play or pause (`Ctrl+Alt+K`, `Cmd+Option+K` on macOS), stop (`Ctrl+Alt+Shift+K`), previous and next sentence (`Ctrl+Alt+,` and `Ctrl+Alt+.`) and read last reply (`Ctrl+Alt+Shift+R`). Stop and Read last reply moved off `Mod+Alt+X` and `Mod+Alt+R`, which Orca uses on macOS for Open Plugins and Rename worktree.
