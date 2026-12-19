@@ -197,6 +197,8 @@ def claim_response(data, prose, background=None):
         state = store.load_state()
         if not player.playback_allowed(str(data.get("source") or ""), background, state, data):
             return None
+        if player.hidden_pause(state):
+            return None  # the panel is hidden: kept in history, never read, queued or replayed
         h = response_hash(prose, data.get("messageID") or data.get("message_id"))
         if h == state.get("last_hash"):
             return None

@@ -135,6 +135,8 @@ Replies take turns. A new automatic reply never interrupts the one you are liste
 
 When a reply comes from another workspace than the last one read (or the last read was more than two minutes ago), and not from the workspace in focus, a soft two-note chime and a short "From <workspace>, <agent>." come first, in the same voice; a workspace such as `02-scratch` is said as "02 scratch". Turn it off with **Say which workspace a reply is from** (setting `announceWorkspace`). The intro is not a transcript line and does not change sentence numbers or word timing.
 
+Automatic reading follows the AgentVoice panel: while the panel is not showing (sidebar collapsed or another sidebar tab picked), new replies are saved to History (when Save history is on) but not read or queued, and they are not replayed when the panel shows again. A read already playing finishes its current sentence and stops, and the queue is cleared. Reads you ask for (hotkeys, commands, History) still play. Turn on **Keep reading when the sidebar is collapsed** (setting `readWhenSidebarHidden`) to keep hearing replies with the sidebar closed. Your **Auto-read** preference is never changed by this; the status bar shows the state in effect. Orca closes a hidden panel without notice, so the panel sends a heartbeat every 2 seconds and the worker treats 6 seconds without one as hidden; after a worker restart the panel counts as showing until it reports.
+
 ## Development checks
 
 ```sh
@@ -150,8 +152,6 @@ python3 -m unittest discover -s voice -p 'test_*.py'
 MIT
 
 Panel icons are from [Lucide](https://lucide.dev) (ISC License, Copyright (c) Lucide Contributors), inlined in `panel/icons.ts`.
-
-The plugin icon is derived from the Lucide [bot](https://lucide.dev/icons/bot) and [speech](https://lucide.dev/icons/speech) icons (ISC License, Copyright (c) 2026 Lucide Icons and Contributors); see `docs/marketing/logo/LICENSE-lucide.txt`.
 
 ## Uninstall
 

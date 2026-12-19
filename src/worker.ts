@@ -84,16 +84,73 @@ export async function refreshFocusedWorkspace(orca: OrcaWorkerApi, voiceDir: str
   writeFileIfChanged(focusedWorkspacePath(voiceDir), `${JSON.stringify(payload, null, 2)}\n`)
 }
 
-async function refreshStatusBar(orca: OrcaWorkerApi, state: SyncedState): Promise<void> {
+/** Automatic reading is on right now. The saved `enabled` preference is never changed by this. */
+export function autoReadActive(state: SyncedState, panelVisible: boolean): boolean {
+  return state.enabled && (panelVisible || state.read_when_hidden)
+}
+
+export const HIDDEN_TOOLTIP =
+  'Auto-read pauses while the AgentVoice panel is hidden (Settings: Keep reading when the sidebar is collapsed)'
+
+async function refreshStatusBar(orca: OrcaWorkerApi, state: SyncedState, panelVisible = panel?.visible ?? true): Promise<void> {
+  const on = autoReadActive(state, panelVisible)
   await orca.host.call('statusBar.update', {
     id: 'agent-voice-toggle',
-    text: state.enabled ? `Voice: ${voiceDisplayName(state.voice)}` : 'Voice: OFF',
-    icon: state.enabled ? 'play' : 'pause',
-    tone: state.enabled ? 'success' : 'neutral',
-    tooltip: state.enabled
+    text: on ? `Voice: ${voiceDisplayName(state.voice)}` : 'Voice: OFF',
+    icon: on ? 'play' : 'pause',
+    tone: on ? 'success' : 'neutral',
+    tooltip: on
       ? `AgentVoice ON (${voiceDisplayName(state.voice)} at ${speedLabel(state.rate)}). Click or ${TOGGLE_HOTKEY} to mute.`
-      : `AgentVoice OFF. Click or ${TOGGLE_HOTKEY} to enable.`
+      : state.enabled
+        ? HIDDEN_TOOLTIP
+        : `AgentVoice OFF. Click or ${TOGGLE_HOTKEY} to enable.`
   })
+}
+
+/** Heartbeat timings; tests shorten them. */
+export const PANEL_TIMING = {
+  /** No heartbeat for this long: the panel page was closed (sidebar hidden or another tab). */
+  silenceMs: 6000,
+  /** A hide report waits this long for a show, so a quick tab switch does not flap. */
+  hideDebounceMs: 300
+}
+
+/**
+ * Whether the AgentVoice panel is showing. Orca closes a hidden panel's page without notice,
+ * so the panel's heartbeat is the signal. Visible until the first report after the worker
+ * starts (a restart never drops a reply while the panel is open), then hidden after a missed
+ * heartbeat or a debounced hide report.
+ */
+export class PanelVisibility {
+  private shown = true
+  private timer: ReturnType<typeof setTimeout> | null = null
+
+  constructor(private readonly changed: (visible: boolean) => void) {}
+
+  get visible(): boolean {
+    return this.shown
+  }
+
+  report(visible: boolean): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      this.timer = null
+      this.set(false)
+    }, visible ? PANEL_TIMING.silenceMs : PANEL_TIMING.hideDebounceMs)
+    this.timer.unref?.()
+    if (visible) this.set(true)
+  }
+
+  dispose(): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+  }
+
+  private set(visible: boolean): void {
+    if (visible === this.shown) return
+    this.shown = visible
+    this.changed(visible)
+  }
 }
 
 function startTestVoice(voiceDir: string): SpeakResult {
@@ -172,6 +229,13 @@ class StateSync {
   /** Serializes every reconcile so two events never interleave their reads and writes. */
   schedule(): Promise<void> {
     const run = this.queue.then(() => this.reconcile())
+    this.queue = run.catch((err) => this.orca.log(`settings sync error: ${String(err)}`))
+    return run
+  }
+
+  /** Runs `task` in the same serial queue as reconcile. */
+  run<T>(task: (dir: string) => Promise<T>): Promise<T> {
+    const run = this.queue.then(() => task(this.dir))
     this.queue = run.catch((err) => this.orca.log(`settings sync error: ${String(err)}`))
     return run
   }
@@ -288,6 +352,11 @@ class StateSync {
       )
     }
     await refreshStatusBar(this.orca, next)
+    if (panel && previous && autoReadActive(previous, panel.visible) && !autoReadActive(next, panel.visible) && next.enabled) {
+      // Keep reading was switched off while the panel is hidden: drop what waits.
+      await runSpeakScript(this.voiceDir, ['--clear-queue']).catch(() => undefined)
+    }
+    feed?.nudge()
     if (next.opencode_integration) {
       try {
         syncOpenCodeIntegration(this.voiceDir, true)
@@ -386,6 +455,14 @@ class ActivityFeed {
   }
 
   /** A read was just asked for; shown as "Preparing speech…" until it starts or fails. */
+  /** Panel visibility and the effective auto-read state, published with the activity. */
+  panelState: () => { panelVisible: boolean; autoReadActive: boolean } = () => ({ panelVisible: true, autoReadActive: true })
+
+  /** Publish now (something outside the watched files changed). */
+  nudge(): void {
+    if (this.timer) void this.tick()
+  }
+
   request(entry: string | null = null): void {
     this.requested = { entry, at: Date.now() }
     void this.tick()
@@ -478,7 +555,8 @@ class ActivityFeed {
       requested: this.requested ? { entry: this.requested.entry } : null,
       preparingVoice: this.picked?.voice ?? null,
       extraVoices: this.extraVoices,
-      platform: process.platform
+      platform: process.platform,
+      ...this.panelState()
     }
     const json = JSON.stringify(activity)
     if (json === this.published) return
@@ -592,6 +670,7 @@ let stopCapture: (() => void) | null = null
 
 let active: StateSync | null = null
 let feed: ActivityFeed | null = null
+let panel: PanelVisibility | null = null
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const sync = new StateSync(orca)
@@ -599,6 +678,25 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const activity = new ActivityFeed(orca, () => sync.dir)
   feed = activity
   await sync.schedule().catch(() => {})
+  // Visible until the panel reports, so clear a hidden flag a previous run left behind.
+  if (readVoiceState(sync.dir).panel_hidden) await writeVoiceState(sync.dir, { panel_hidden: false }).catch(() => {})
+  const visibility = new PanelVisibility((visible) => {
+    void sync.run(async (dir) => {
+      await writeVoiceState(dir, { panel_hidden: !visible })
+      const state = sync.current
+      if (!state) return
+      // Hidden: the current read finishes its sentence and stops (the player checks
+      // panel_hidden between sentences); waiting replies are dropped, nothing new starts.
+      if (!visible && state.enabled && !state.read_when_hidden) await speak(dir, ['--clear-queue'], '')
+      await refreshStatusBar(orca, state, visible)
+      activity.nudge()
+    }).catch((err) => orca.log(`Panel visibility error: ${String(err)}`))
+  })
+  panel = visibility
+  activity.panelState = () => {
+    const state = sync.current
+    return { panelVisible: visibility.visible, autoReadActive: state ? autoReadActive(state, visibility.visible) : visibility.visible }
+  }
   stopCapture = watchAgents(orca, sync)
   activity.start()
   void activity.discover()
@@ -675,6 +773,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('voice.next', () => speak(sync.dir, ['--seek', '1'], 'Next sentence.'))
   const skip = () => speak(sync.dir, ['--skip'], 'Skipped.')
   const clearQueue = () => speak(sync.dir, ['--clear-queue'], 'Queue cleared.')
+  orca.panels.handle('voice.panelVisible', async (input) => {
+    if (typeof input?.visible !== 'boolean') return { ok: false }
+    visibility.report(input.visible)
+    return { ok: true }
+  })
   orca.panels.handle('voice.skip', skip)
   orca.panels.handle('voice.clearQueue', clearQueue)
   orca.panels.handle('voice.clearHistory', async () => {
@@ -718,11 +821,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 }
 
 export function deactivate(): void {
+  // Nothing reports visibility once the worker is gone: never leave automatic reading paused.
+  const dir = active?.dir
+  if (panel && !panel.visible && dir) void writeVoiceState(dir, { panel_hidden: false }).catch(() => {})
   stopCapture?.()
   stopCapture = null
   active?.dispose()
   active = null
   feed?.dispose()
   feed = null
+  panel?.dispose()
+  panel = null
   workspaces = null
 }

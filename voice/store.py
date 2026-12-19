@@ -66,6 +66,8 @@ DEFAULT_STATE = {
     "focused_workspace_only": True,
     "read_links_and_ids": False,
     "announce_workspace": True,
+    "read_when_hidden": False,
+    "panel_hidden": False,
     "last_hash": "",
 }
 

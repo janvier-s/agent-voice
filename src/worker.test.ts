@@ -717,3 +717,90 @@ test('the reply queue reaches status and activity, with skip and clear-queue', a
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
+
+test('panel heartbeats keep it visible, silence or a debounced hide report hides it', async () => {
+  const saved = { ...main.PANEL_TIMING }
+  Object.assign(main.PANEL_TIMING, { silenceMs: 120, hideDebounceMs: 60 })
+  const changes: boolean[] = []
+  const panel = new main.PanelVisibility((visible) => changes.push(visible))
+  try {
+    assert.equal(panel.visible, true)  // visible until the first report
+    for (let i = 0; i < 5; i++) {
+      panel.report(true)
+      await sleep(60)
+    }
+    assert.equal(panel.visible, true)
+    await sleep(200)  // no heartbeat: the page was closed
+    assert.equal(panel.visible, false)
+    panel.report(true)
+    panel.report(false)
+    await sleep(20)
+    panel.report(true)  // a quick tab switch: shown again within the debounce
+    await sleep(80)
+    assert.equal(panel.visible, true)
+    panel.report(false)
+    await sleep(100)
+    assert.equal(panel.visible, false)
+    assert.deepEqual(changes, [false, true, false])
+  } finally {
+    panel.dispose()
+    Object.assign(main.PANEL_TIMING, saved)
+  }
+})
+
+test('a hidden panel pauses auto-read: queue cleared, status bar and activity follow, enabled kept', async () => {
+  const saved = { ...main.PANEL_TIMING }
+  Object.assign(main.PANEL_TIMING, { silenceMs: 400, hideDebounceMs: 50 })
+  const dir = stateDir('agent-voice-hidden-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  try {
+    assert.equal(main.DEFAULT_STATE.read_when_hidden, false)
+    assert.equal(main.SETTING_KEYS.read_when_hidden, 'readWhenSidebarHidden')
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    assert.equal(host.data().settings.readWhenSidebarHidden, false)
+    const enabledWrites = () => host.calls.filter((call) => call.method === 'settings.set' && (call.params as { key?: string })?.key === 'enabled').length
+    const startupWrites = enabledWrites()  // the first sync mirrors every setting once
+    const bar = () => host.callsOf('statusBar.update').at(-1) as { text: string; tooltip: string; tone: string }
+    const activity = () => host.data().storage.voiceActivity as { panelVisible?: boolean; autoReadActive?: boolean } | undefined
+    const until = async (check: () => boolean) => { for (let i = 0; i < 80 && !check(); i++) await sleep(50) }
+    const waiting = () => spawnSync('python3', ['-c', 'import playqueue; print(len(playqueue.waiting()))'], { cwd: dir, encoding: 'utf8' }).stdout.trim()
+
+    assert.deepEqual(await worker.request('voice.panelVisible', { visible: true }), { ok: true })
+    await until(() => activity()?.panelVisible === true)
+    assert.equal(activity()?.autoReadActive, true)
+    assert.match(bar().text, /^Voice: (?!OFF)/)
+
+    spawnSync('python3', ['-c', 'import playqueue; playqueue.add("q1", session="s", preview="x")'], { cwd: dir })
+    assert.equal(waiting(), '1')
+    // The panel page closes without notice: no heartbeat for the silence timeout.
+    await until(() => main.readVoiceState(dir).panel_hidden && activity()?.autoReadActive === false)
+    assert.equal(main.readVoiceState(dir).panel_hidden, true)
+    assert.equal(main.readVoiceState(dir).enabled, true)  // the saved preference is never written
+    assert.equal(host.data().settings.enabled, true)
+    assert.equal(activity()?.panelVisible, false)
+    await until(() => waiting() === '0')
+    assert.equal(waiting(), '0')
+    await until(() => bar().text === 'Voice: OFF')
+    assert.equal(bar().text, 'Voice: OFF')
+    assert.equal(bar().tone, 'neutral')
+    assert.equal(bar().tooltip, main.HIDDEN_TOOLTIP)
+
+    // Keep reading when the sidebar is collapsed overrides the hidden panel.
+    spawnSync('python3', [join(dir, 'speak_response.py'), '--write-state'], { input: JSON.stringify({ read_when_hidden: true }) })
+    await until(() => host.data().settings.readWhenSidebarHidden === true && activity()?.autoReadActive === true)
+    assert.equal(activity()?.autoReadActive, true)
+    assert.match(bar().text, /^Voice: (?!OFF)/)
+
+    // Shown again: visible, nothing replayed, enabled still untouched.
+    await worker.request('voice.panelVisible', { visible: true })
+    await until(() => !main.readVoiceState(dir).panel_hidden)
+    assert.equal(main.readVoiceState(dir).panel_hidden, false)
+    assert.equal(waiting(), '0')
+    assert.equal(enabledWrites(), startupWrites)
+    assert.deepEqual(await worker.request('voice.panelVisible', { visible: 'yes' } as never), { ok: false })
+    await worker.deactivate()
+  } finally {
+    Object.assign(main.PANEL_TIMING, saved)
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})

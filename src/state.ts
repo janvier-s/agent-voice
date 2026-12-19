@@ -22,11 +22,18 @@ export type VoiceState = {
   read_links_and_ids: boolean
   /** Say "From <workspace>." (after a short chime) before a reply from another workspace. */
   announce_workspace: boolean
+  /** Keep reading new replies aloud while the AgentVoice panel is not showing. */
+  read_when_hidden: boolean
   last_hash: string
+  /**
+   * Written by the worker, never by settings: the panel is not showing, so automatic reading
+   * pauses (unless read_when_hidden). The saved `enabled` preference is left as it is.
+   */
+  panel_hidden: boolean
 }
 
 /** The user-facing part of the state, mirrored in Orca settings. */
-export type SyncedState = Omit<VoiceState, 'last_hash'>
+export type SyncedState = Omit<VoiceState, 'last_hash' | 'panel_hidden'>
 export type ToggleKey = 'enabled' | 'opencode_integration' | 'mute_background'
 
 /** State key → Orca setting key. */
@@ -40,7 +47,8 @@ export const SETTING_KEYS: { [K in keyof SyncedState]: string } = {
   opencode_integration: 'opencodeIntegration',
   focused_workspace_only: 'focusedWorkspaceOnly',
   read_links_and_ids: 'readLinksAndIds',
-  announce_workspace: 'announceWorkspace'
+  announce_workspace: 'announceWorkspace',
+  read_when_hidden: 'readWhenSidebarHidden'
 }
 export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 
@@ -64,7 +72,9 @@ export const DEFAULT_STATE: VoiceState = {
   focused_workspace_only: true,
   read_links_and_ids: false,
   announce_workspace: true,
-  last_hash: ''
+  read_when_hidden: false,
+  last_hash: '',
+  panel_hidden: false
 }
 
 /**
@@ -177,7 +187,8 @@ export function readVoiceState(voiceDir: string): VoiceState {
   }
   const state: VoiceState = {
     ...DEFAULT_STATE,
-    last_hash: typeof raw.last_hash === 'string' ? raw.last_hash : ''
+    last_hash: typeof raw.last_hash === 'string' ? raw.last_hash : '',
+    panel_hidden: raw.panel_hidden === true
   }
   for (const key of SYNCED_KEYS) {
     const value = validValue(key, raw[key])
@@ -187,7 +198,7 @@ export function readVoiceState(voiceDir: string): VoiceState {
 }
 
 export function pickSynced(state: VoiceState): SyncedState {
-  const { last_hash: _ignored, ...synced } = state
+  const { last_hash: _ignored, panel_hidden: _worker, ...synced } = state
   return synced
 }
 
@@ -241,7 +252,7 @@ async function runChecked(voiceDir: string, args: string[], input?: string): Pro
 }
 
 /** Merges `patch` into `.voice-state` under the shared lock. `last_hash` is never overwritten. */
-export async function writeVoiceState(voiceDir: string, patch: Partial<SyncedState>): Promise<void> {
+export async function writeVoiceState(voiceDir: string, patch: Partial<Omit<VoiceState, 'last_hash'>>): Promise<void> {
   await runChecked(voiceDir, ['--write-state'], JSON.stringify(patch))
 }
 

@@ -212,5 +212,87 @@ class IntroTests(unittest.TestCase):
         self.assertEqual(rows[0]["wordIndex"], 0)
 
 
+class HiddenPanelTests(unittest.TestCase):
+    """Auto-read pauses while the AgentVoice panel is hidden, unless Keep reading is on."""
+
+    setUp = QueueTests.setUp
+    text = QueueTests.text
+
+    def reply(self, text, session, message):
+        self.spawn.reset_mock()
+        try:
+            QueueTests.reply(self, text, session, message)
+        except AttributeError:
+            pass  # nothing was spawned
+
+    def test_a_reply_while_hidden_is_saved_but_never_read_or_queued(self):
+        store.update_state({"panel_hidden": True})
+        self.reply(self.text(1), "a", "a:1")
+        self.spawn.assert_not_called()
+        self.assertEqual(playqueue.waiting(), [])
+        self.assertTrue(any(e.get("role") == "assistant" for e in store.load_history()))
+        self.assertTrue(store.load_state()["enabled"])  # the saved preference is untouched
+        # Shown again: nothing is replayed; the next reply reads as usual.
+        store.update_state({"panel_hidden": False})
+        self.assertEqual(playqueue.waiting(), [])
+        self.reply(self.text(2), "a", "a:2")
+        self.spawn.assert_called_once()
+        self.assertEqual(len(playqueue.waiting()), 1)
+
+    def test_keep_reading_overrides_the_hidden_panel(self):
+        store.update_state({"panel_hidden": True, "read_when_hidden": True})
+        self.reply(self.text(1), "a", "a:1")
+        self.spawn.assert_called_once()
+        self.assertFalse(player.hidden_pause(store.load_state()))
+
+    def test_manual_reads_still_play_while_hidden(self):
+        state = dict(store.DEFAULT_STATE, panel_hidden=True)
+        self.assertTrue(player.hidden_pause(state))
+        self.assertTrue(player.playback_allowed("manual", False, state))  # never muted mid-sentence either
+
+    def play(self, source, hidden_after):
+        import engines
+        speech = engines.Speech()
+        speech.sample_rate = 1000
+        speech.lines = ["One.", "Two.", "Three."]
+        for value in (1, 2, 3):
+            speech.put(bytes([value, 0]) * 1000, [0.0])
+        speech.finish()
+        output = mock.Mock(sample_rate=1000)
+        output.ahead.return_value = 0.0
+        written = []
+        output.write.side_effect = lambda pcm: written.append(pcm)
+        state = dict(store.DEFAULT_STATE)
+        sentences = []
+
+        def load_state():
+            return dict(state, panel_hidden=len(sentences) >= hidden_after)
+
+        def write_status(kind, data):
+            if data.get("sentence") not in sentences and data.get("sentence"):
+                sentences.append(data["sentence"])
+
+        with mock.patch.object(player, "_Output", return_value=output), \
+                mock.patch.object(player, "_wait_for_exit", return_value="finished"), \
+                mock.patch.object(store, "load_state", side_effect=load_state), \
+                mock.patch.object(store, "write_status", side_effect=write_status):
+            clip = mock.Mock()
+            clip.live.return_value = True
+            reason = player._play("", "", clip, speech, store.DEFAULT_RATE, {"preview": "x", "source": source}, 1)
+        return reason, b"".join(written), output
+
+    def test_hiding_mid_read_finishes_the_sentence_then_stops(self):
+        reason, audio, output = self.play("orca", hidden_after=1)
+        self.assertEqual(reason, player.HIDDEN_REASON)
+        self.assertIn(b"\1\0" * 1000, audio)  # the whole first sentence
+        self.assertNotIn(b"\2\0", audio)
+        output.proc.stdin.close.assert_called_once()  # ended by draining ffplay, not by a kill mid-sentence
+
+    def test_a_manual_read_goes_on_while_hidden(self):
+        reason, audio, _ = self.play("manual", hidden_after=1)
+        self.assertEqual(reason, "finished")
+        self.assertIn(b"\3\0", audio)
+
+
 if __name__ == "__main__":
     unittest.main()

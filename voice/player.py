@@ -235,6 +235,17 @@ def skip(reason="skip"):
     return True
 
 
+def hidden_pause(state):
+    """True while automatic reading is paused because the AgentVoice panel is not showing.
+
+    The worker writes panel_hidden from the panel's heartbeat; read_when_hidden (Keep reading
+    when the sidebar is collapsed) overrides it. The saved enabled setting is never changed."""
+    return bool(state.get("panel_hidden", False)) and not state.get("read_when_hidden", False)
+
+
+HIDDEN_REASON = "auto-read paused while the AgentVoice panel is hidden"
+
+
 def playback_allowed(source, background, state, data=None):
     if source in ("test", "manual", "selection", "text"):
         return True
@@ -623,6 +634,7 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=
     exhausted = False
     played = max(0, int(start or 1) - 1)  # starting sentence, zero based; clamped once the count is known
     played_seconds = -1.0 if played else 0.0
+    hidden = False  # set when the panel was hidden mid-read: stop after the current sentence
     shown = None  # (progress, word starts, seconds) of the sentence on screen
     sought = False
     try:
@@ -780,11 +792,16 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=
             played_seconds += len(pcm) / 2 / speech.sample_rate
             if reason:
                 return reason
+            if (status or {}).get("source") in AUTOMATIC and hidden_pause(store.load_state()):
+                # The panel was hidden: finish the sentence already sent to ffplay, then stop.
+                hidden = True
+                break
         if out is None:
             return "no audio to play"
         out.silence(TAIL_SECONDS)
         out.proc.stdin.close()
-        return _wait_for_exit(out.proc, clip)
+        ended = _wait_for_exit(out.proc, clip)
+        return HIDDEN_REASON if hidden and ended == "finished" else ended
     except (OSError, ValueError):
         if not clip.current():
             return _end_reason(clip)
@@ -858,6 +875,9 @@ def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entr
             if not clip.live(state):
                 if source in ("manual", "selection", "test", "text") or not clip.current():
                     store.log_event(f"skip {source}: {_end_reason(clip)}")
+                return
+            if source in AUTOMATIC and hidden_pause(state):
+                store.log_event(f"skip {source}: {HIDDEN_REASON}")
                 return
             voice = state.get("voice") or store.DEFAULT_VOICE
             voice = store.VOICE_ALIASES.get(voice, voice)

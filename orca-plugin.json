@@ -263,6 +263,13 @@
         "default": true
       },
       {
+        "key": "readWhenSidebarHidden",
+        "title": "Keep reading when the sidebar is collapsed",
+        "description": "Read new replies aloud even when the AgentVoice panel is not showing.",
+        "type": "boolean",
+        "default": false
+      },
+      {
         "key": "voiceDir",
         "title": "Voice scripts folder",
         "description": "Directory holding .voice-state, reply history and the voice scripts (kept up to date by the plugin). Leave empty to use Orca's per-plugin data folder (plugins-data/<plugin>/voice), which survives plugin updates.",

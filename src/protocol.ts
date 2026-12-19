@@ -95,6 +95,10 @@ export type Activity = VoiceStatus & {
   preparingVoice: string | null
   /** `process.platform` of the worker, e.g. `darwin`, `linux`, `win32`. */
   platform: string
+  /** The AgentVoice panel is showing (its heartbeat is current). */
+  panelVisible?: boolean
+  /** Automatic reading is on right now: Auto-read on, and the panel showing or Keep reading when the sidebar is collapsed on. */
+  autoReadActive?: boolean
   extraVoices?: { id: string; label: string; lang: string; engine: 'kokoro' | 'system' }[]
 }
 
@@ -107,6 +111,11 @@ declare module 'orca' {
     /** Drops the replies waiting in the queue; the current read goes on. */
     'voice.clearQueue': { output: SpeakResult }
     'voice.next': { output: SpeakResult }
+    /**
+     * Panel heartbeat: visible true on load and every 2 s, visible false on pagehide (best
+     * effort). Automatic reading pauses while the panel is hidden, unless readWhenSidebarHidden.
+     */
+    'voice.panelVisible': { input: { visible: boolean }; output: { ok: boolean } }
     'voice.prepareUninstall': { input: { confirm: true }; output: SpeakResult }
     'voice.clearHistory': { output: SpeakResult }
     /** Plays the short sample line using the current voice, speed and volume. */
