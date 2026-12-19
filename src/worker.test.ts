@@ -277,10 +277,10 @@ test('voice.py CLI changes reach Orca settings and the status bar', async () => 
     assert.equal(cli.status, 0)
     for (let i = 0; i < 40 && host.data().settings.voice !== 'de-DE-KatjaNeural'; i++) await sleep(50)
     assert.equal(host.data().settings.voice, 'de-DE-KatjaNeural')
-    assert.ok(host.callsOf('statusBar.update').length > bars)
 
     await worker.command('agent-voice.toggle')
     assert.equal(host.data().settings.enabled, false)
+    assert.ok(host.callsOf('statusBar.update').length > bars)
     assert.equal(main.readVoiceState(dir).voice, 'de-DE-KatjaNeural')
     await worker.deactivate()
   } finally {
@@ -782,7 +782,7 @@ test('a hidden panel pauses auto-read: queue kept, status bar and activity follo
     assert.equal(waiting(), '1')  // kept for when the panel shows again
     assert.equal(bar().text, 'Off')
     assert.equal(bar().tone, 'neutral')
-    assert.ok(bar().tooltip.includes(main.HIDDEN_TOOLTIP))
+    assert.equal(bar().tooltip, 'Read agent replies aloud: OFF')
 
     // Keep reading when the sidebar is collapsed overrides the hidden panel.
     spawnSync('python3', [join(dir, 'speak_response.py'), '--write-state'], { input: JSON.stringify({ read_when_hidden: true }) })
@@ -819,26 +819,33 @@ test('one status bar item shows the state in effect, with a stop button only whi
   const on = view(state, true, idle)
   assert.deepEqual([on.main.text, on.main.icon, on.main.tone], ['', 'bot', 'neutral'])
   assert.equal(on.stop.visible, false)
-  assert.ok(on.main.tooltip.includes(main.HOTKEYS_HINT))
+  assert.equal(on.main.tooltip, 'Read agent replies aloud: ON')
+  assert.equal(view({ ...state, enabled: false }, true, idle).main.tooltip, 'Read agent replies aloud: OFF')
   assert.deepEqual([view({ ...state, enabled: false }, true, idle).main.text, view({ ...state, enabled: false }, true, idle).main.tone], ['Off', 'neutral'])
   // Panel hidden: muted unless Keep reading when the sidebar is collapsed.
   assert.equal(view(state, false, idle).main.text, 'Off')
-  assert.ok(view(state, false, idle).main.tooltip.includes(main.HIDDEN_TOOLTIP))
+  assert.equal(view(state, false, idle).main.tooltip, 'Read agent replies aloud: OFF')
   assert.equal(view({ ...state, read_when_hidden: true }, false, idle).main.text, '')
 
   const playing = { phase: 'playing' as const, workspace: 'agent-voice-opencode-long-name', preview: 'Done.', queued: 2 }
   const reading = view(state, true, { playback: playing, setup: { phase: 'idle' } })
   assert.equal(reading.main.text, 'agent-voice-ope\u2026 +2')
   assert.deepEqual([reading.main.icon, reading.main.tone, reading.stop.visible], ['pause', 'accent', true])
-  assert.match(reading.main.tooltip, /2 replies queued/)
+  assert.equal(reading.main.tooltip, 'Reading. Click to pause')
+  assert.equal(reading.stop.tooltip, 'Stop reading')
+  const loading = view(state, true, { playback: { ...playing, phase: 'loading' }, setup: { phase: 'idle' } })
+  assert.equal(loading.main.tooltip, 'Preparing to read')
   const paused = view(state, true, { playback: { ...playing, paused: true, queued: 0 }, setup: { phase: 'idle' } })
   assert.deepEqual([paused.main.text, paused.main.icon], ['Paused', 'play'])
+  assert.equal(paused.main.tooltip, 'Paused. Click to resume')
 
   const setup = view(state, true, { playback: { phase: 'idle' }, setup: { phase: 'downloading', progress: 0.5 } })
   assert.deepEqual([setup.main.text, setup.main.tone], ['Setting up voice 50%', 'warning'])
+  assert.equal(setup.main.tooltip, 'Setting up the voice')
   const failed = view(state, true, { playback: { phase: 'idle' }, setup: { phase: 'error', message: 'Could not download the Piper voice model' } })
   assert.equal(failed.main.tone, 'warning')
   assert.ok(failed.main.text.length <= 24)
+  assert.equal(failed.main.tooltip, 'Voice setup failed')
   for (const v of [on, reading, paused, setup, failed]) assert.ok(!/AgentVoice/.test(v.main.text))
 })
 

@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.25.19
+
+- Status bar tooltips are one short line: the state, and what a click does.
+
 ## 1.25.18
 
 - New logo: the Lucide bot with sound waves at mouth level (Lucide, ISC), now the plugin icon and the mark at the top of the panel.

@@ -89,15 +89,9 @@ export function autoReadActive(state: SyncedState, panelVisible: boolean): boole
   return state.enabled && (panelVisible || state.read_when_hidden)
 }
 
-export const HIDDEN_TOOLTIP =
-  'Auto-read pauses while the AgentVoice panel is hidden (Settings: Keep reading when the sidebar is collapsed)'
-
 type BarIcon = 'bot' | 'pause' | 'play' | 'stop' | 'download' | 'warning'
 type BarTone = 'neutral' | 'accent' | 'warning'
 export type BarItem = { id: string; text: string; icon: BarIcon; tone: BarTone; tooltip: string; visible?: boolean }
-
-const MOD = process.platform === 'darwin' ? 'Cmd' : 'Ctrl'
-export const HOTKEYS_HINT = `${MOD}+Alt+K play/pause, ${MOD}+Alt+Shift+K stop, ${MOD}+Alt+V auto-read on/off.`
 
 function clip(text: string, max: number): string {
   const clean = text.replace(/\s+/g, ' ').trim()
@@ -115,41 +109,34 @@ export function statusBarView(state: SyncedState, panelVisible: boolean, status:
   const setup = status.setup
   const queued = playback.queued ?? playback.queue?.length ?? 0
   const more = queued > 0 ? ` +${queued}` : ''
-  const queueLine = queued > 0 ? ` ${queued} repl${queued === 1 ? 'y' : 'ies'} queued.` : ''
-  const voice = `${voiceDisplayName(state.voice)} at ${speedLabel(state.rate)}`
-  const autoLine = on
-    ? `Auto-read on (${voice}).`
-    : state.enabled
-      ? `${HIDDEN_TOOLTIP}.`
-      : 'Auto-read off.'
   const what = playback.label || playback.workspace || ''
   const reading = playback.phase !== 'idle'
   let main: BarItem
   if (setup.phase === 'installing' || setup.phase === 'downloading') {
     const pct = setup.phase === 'downloading' && typeof setup.progress === 'number' ? ` ${Math.round(setup.progress * 100)}%` : ''
     main = { id: 'agent-voice-toggle', text: `Setting up voice${pct}`, icon: 'download', tone: 'warning',
-      tooltip: `AgentVoice: setting up ${voiceDisplayName(setup.voice || state.voice)}. Click to open the panel. ${autoLine} ${HOTKEYS_HINT}` }
+      tooltip: 'Setting up the voice' }
   } else if (setup.phase === 'error' && !reading) {
     main = { id: 'agent-voice-toggle', text: clip(setup.message || 'Voice setup failed', 24), icon: 'warning', tone: 'warning',
-      tooltip: `AgentVoice: ${setup.message || 'voice setup failed'}. Click to open the panel. ${autoLine} ${HOTKEYS_HINT}` }
+      tooltip: 'Voice setup failed' }
   } else if (playback.phase === 'loading') {
     main = { id: 'agent-voice-toggle', text: `${clip(what || 'Preparing', 16)}${more}`, icon: 'pause', tone: 'accent',
-      tooltip: `AgentVoice: preparing ${what ? `a reply from ${what}` : 'speech'}.${queueLine} ${autoLine} ${HOTKEYS_HINT}` }
+      tooltip: 'Preparing to read' }
   } else if (playback.phase === 'playing' && playback.paused) {
     main = { id: 'agent-voice-toggle', text: `Paused${more}`, icon: 'play', tone: 'neutral',
-      tooltip: `AgentVoice: paused${what ? ` (${what})` : ''}. Click to resume.${queueLine} ${autoLine} ${HOTKEYS_HINT}` }
+      tooltip: 'Paused. Click to resume' }
   } else if (playback.phase === 'playing') {
     main = { id: 'agent-voice-toggle', text: `${clip(what || 'Reading', 16)}${more}`, icon: 'pause', tone: 'accent',
-      tooltip: `AgentVoice: reading${what ? ` from ${what}` : ''}${playback.preview ? `: "${clip(playback.preview, 60)}"` : ''}. Click to pause.${queueLine} ${autoLine} ${HOTKEYS_HINT}` }
+      tooltip: 'Reading. Click to pause' }
   } else if (on) {
     main = { id: 'agent-voice-toggle', text: '', icon: 'bot', tone: 'neutral',
-      tooltip: `AgentVoice: ${autoLine} Click to turn auto-read off.${queueLine} ${HOTKEYS_HINT}` }
+      tooltip: 'Read agent replies aloud: ON' }
   } else {
     main = { id: 'agent-voice-toggle', text: 'Off', icon: 'bot', tone: 'neutral',
-      tooltip: `AgentVoice: ${autoLine} ${state.enabled ? 'Click to turn auto-read off.' : 'Click to turn auto-read on.'} ${HOTKEYS_HINT}` }
+      tooltip: 'Read agent replies aloud: OFF' }
   }
   const stop: BarItem = { id: 'agent-voice-stop', text: '', icon: 'stop', tone: 'neutral', visible: reading,
-    tooltip: `Stop reading and clear the queue (${MOD}+Alt+Shift+K)` }
+    tooltip: 'Stop reading' }
   return { main, stop }
 }
 

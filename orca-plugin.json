@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-voice",
   "name": "AgentVoice",
-  "version": "1.25.18",
+  "version": "1.25.19",
   "icon": "images/icon.png",
   "license": "MIT",
   "description": "Hear your coding agents' replies read aloud while you keep working, in natural voices that run offline or online. Follow along word by word, click any sentence to jump there, and replay anything from History.",
@@ -151,7 +151,7 @@
         "icon": "bot",
         "tone": "neutral",
         "alignment": "right",
-        "tooltip": "AgentVoice: click to pause, resume or turn auto-read on or off",
+        "tooltip": "Read agent replies aloud",
         "command": "agent-voice.status-action"
       },
       {
@@ -160,7 +160,7 @@
         "icon": "stop",
         "tone": "neutral",
         "alignment": "right",
-        "tooltip": "Stop reading and clear the queue (Ctrl+Alt+Shift+K, Cmd+Option+Shift+K on macOS)",
+        "tooltip": "Stop reading",
         "command": "agent-voice.stop"
       }
     ],
