@@ -2,8 +2,27 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, linkSync, mkdtempSync, realpathSync, renameSync, symlinkSync, unlinkSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { assert, mockHost, mountWorker as orcaMount, test as orcaTest } from 'orca/testing'
 import * as main from './worker'
+
+// A failed assertion skips a test's own deactivate(), and a live worker keeps its timers and
+// watchers running, so the file would hang until the runner times out. Deactivate leftovers.
+type Mounted = Awaited<ReturnType<typeof orcaMount>>
+const mounted = new Set<Mounted>()
+const mountWorker = async (...args: Parameters<typeof orcaMount>): Promise<Mounted> => {
+  const worker = await orcaMount(...args)
+  const deactivate = worker.deactivate.bind(worker)
+  worker.deactivate = async () => { mounted.delete(worker); await deactivate() }
+  mounted.add(worker)
+  return worker
+}
+const test = (name: string, fn: () => Promise<void> | void) => orcaTest(name, async () => {
+  try {
+    await fn()
+  } finally {
+    for (const worker of [...mounted]) await worker.deactivate().catch(() => {})
+  }
+})
 
 test('toggles voice state, updates status bar, and syncs settings to .voice-state', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agent-voice-test-'))
@@ -539,9 +558,10 @@ test('voice.speakText sends clean text over stdin with its label, and rejects em
     // Stand in for the Python side: record what it was asked to do, play nothing.
     writeFileSync(join(dir, 'speak_response.py'), [
       'import json, sys',
-      'open(sys.argv[0] + ".calls", "w").write(json.dumps({"argv": sys.argv[1:], "stdin": sys.stdin.read()}))',
+      'if sys.argv[1] == "--speak-text":',
+      '    open(sys.argv[0] + ".calls", "w").write(json.dumps({"argv": sys.argv[1:], "stdin": sys.stdin.read()}))',
       'print("Reading.")'
-    ].join('\n'), 'utf8')
+    ].join('\n'), 'utf8')  // background --prepare and --voices calls must not overwrite the record
     assert.equal((await worker.request('voice.speakText', { text: '   ' })).ok, false)
     assert.equal((await worker.request('voice.speakText', { text: 'x'.repeat(main.SPEAK_TEXT_LIMIT + 1) })).ok, false)
     const verse = 'In the beginning God created the heaven and the earth.'
