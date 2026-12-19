@@ -7,12 +7,12 @@ An Orca plugin that reads your AI agents' final replies aloud, with Piper (the d
 - **Sidebar panel** with a speaker icon: choose language and voice, adjust speed and volume, mute background runs, play a test line, stop playback, and replay recent replies or prompts.
 - **Kokoro** offers seven English voices offline after the initial download. Install uv or Python 3.12 for first use.
 - **System voices** use macOS speech, Windows speech or eSpeak NG / eSpeak on Linux. This option appears when voices are available.
-- **Sentence navigation** lets you select a sentence during playback. Turn on Save history to see the transcript. With history off, use the previous and next controls.
+- **Sentence navigation** lets you select a sentence during playback. Turn on Save history to see the transcript on Player. The current sentence follows playback. Word highlighting is estimated from audio progress, so pronunciation and pauses can affect alignment. Use Full transcript to jump beyond the nearby sentences. With history off, use the previous and next controls.
 - **Local Piper voices** (32, about 20 languages): run on your machine, start instantly, work offline and are never rate limited. Each is downloaded once on first use (about 60–120 MB).
 - **64 online Edge neural voices across 21 languages**, including English (US, UK, Australia), French, Spanish, German, Italian, Portuguese, Dutch, Polish, Russian, Japanese, Chinese, Korean, Arabic, Hindi, Turkish and Swedish. The **Multilingual** language lists every multilingual voice (Andrew, Ava, Brian, Emma, William, Remy, Vivienne, Florian, Seraphina, Giuseppe, Thalita, Hyunsu), which read mixed-language text in one voice.
 - **Status bar toggle** and hotkeys (`Mod+Alt+V` toggles readback, `Mod+Alt+X` stops playback, `Mod+Alt+S` reads selected text, `Mod+Alt+R` reads the last reply, `Mod+Alt+U` reads the last prompt).
 - **Automatic reply readback for OpenCode 1/2, Claude Code, Codex and Antigravity**, with background-run muting and a queue that plays each accepted reply in full.
-- **Specific-response and user-post readback**: the panel lists recent replies and prompts; click **Read** on any entry or use the read-last commands.
+- **Specific-response and user-post readback**: the panel lists recent replies and prompts; press the play icon on any entry or use the read-last commands.
 - **Selected-text readback**: copy a selection (on Linux the primary selection works directly too) and press `Mod+Alt+S` or click **Read selected text** in the panel.
 
 ## Requirements
@@ -121,7 +121,7 @@ MIT
 
 ## Uninstall
 
-Open **Options → Clean up before uninstall** and confirm. This stops playback, disables automatic readback and removes the OpenCode integration if its files still match this installation. Restart OpenCode if it was running.
+Open **Settings → Options → Clean up before uninstall** and confirm. This stops playback, disables automatic readback and removes the OpenCode integration if its files still match this installation. Restart OpenCode if it was running.
 
 Then remove AgentVoice in Orca's plugin settings. Orca removes the installed plugin and its default data directory, including voice downloads, runtime files, history and caches.
 

@@ -21,6 +21,8 @@ export type PlaybackStatus = {
   voice?: string
   preview?: string
   lines?: string[]
+  /** Estimated from the current PCM position, zero based. */
+  wordIndex?: number
   pid?: number
   sentence?: number
   /** Known once every sentence has been produced. */

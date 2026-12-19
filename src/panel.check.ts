@@ -74,7 +74,7 @@ export default defineCheck({
     },
     storage: {
       voiceActivity: {
-        playback: { phase: 'playing', sentence: 3, sentences: 12, preview: 'AgentVoice 1.12.0 is installed and your voice is set to Piper.' },
+        playback: { phase: 'playing', pid: 123, sentence: 2, sentences: 3, wordIndex: 3, lines: ['The changes are ready.', 'You can now jump to any sentence.', 'The player stays available on every page.'] },
         setup: { phase: 'idle' },
         requested: null,
         preparingVoice: null,

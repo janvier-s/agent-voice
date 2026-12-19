@@ -9,6 +9,7 @@ import {
   IconButton,
   Progress,
   RadioGroup,
+  RelativeTime,
   Row,
   Select,
   Slider,
@@ -278,25 +279,55 @@ function PlaybackView({ activity, busy }: { activity: Activity; busy: boolean })
           {playing ? <IconButton icon="next" label="Next sentence" variant="outline" disabled={!playback.estimated && playback.sentence === playback.sentences && !!playback.sentences} onPress={() => void playbackRequest('voice.next')} /> : null}
           <IconButton icon="stop" label="Stop" variant="outline" onPress={() => void stopVoice()} disabled={busy} />
         </Row>
-      {playing && playback.lines?.length && playback.pid ? (
-        <Box maxHeight={154} scroll="y">
-          <List label="Now reading">
-            {playback.lines.map((line, i) => (
-              <ListItem key={i} current={i + 1 === playback.sentence}
-                onPress={() => void seekSentence(playback.pid!, i + 1)}>
-                <Text size="xs" tone={i + 1 === playback.sentence ? 'accent' : 'neutral'}
-                  weight={i + 1 === playback.sentence ? 'semibold' : 'regular'}>
-                  {line}
-                </Text>
-              </ListItem>
-            ))}
-          </List>
-        </Box>
-      ) : playback.preview ? (
-        <Text muted size="xs">
-          {previewText(playback.preview)}
-        </Text>
-      ) : null}
+    </Stack>
+  )
+}
+
+const page = atom<string>('Player')
+const expandedClip = atom<number | null>(null)
+
+function navigate(next: string) {
+  if (read(cleanup).phase === 'confirm') set(cleanup, { phase: 'idle' })
+  set(page, next)
+}
+
+function Transcript({ playback }: { playback: PlaybackStatus }) {
+  const { lines, pid, wordIndex } = playback
+  if (!lines?.length || !pid) return playback.preview ? <Text>{playback.preview}</Text> : null
+  const at = (playback.sentence ?? 1) - 1
+  const all = read(expandedClip) === pid
+  const start = all || lines.length <= 6 ? 0 : Math.max(0, at - 1)
+  const visible = all || lines.length <= 6 ? lines : lines.slice(start, at + 5)
+  return (
+    <Stack gap="sm">
+      <Row align="center" justify="between">
+        <SectionTitle>{playback.paused ? 'Paused' : 'Now reading'}</SectionTitle>
+        {lines.length > 6 ? (
+          <Button size="sm" variant="ghost" onPress={() => set(expandedClip, all ? null : pid)}>
+            {all ? 'Follow speech' : 'Full transcript'}
+          </Button>
+        ) : null}
+      </Row>
+      <List label="Transcript">
+        {visible.map((line, offset) => {
+          const index = start + offset
+          const current = index === at
+          const words = line.trim().split(/\s+/)
+          const highlight = current && wordIndex !== undefined && wordIndex >= 0 && wordIndex < words.length
+          return (
+            <ListItem key={index} current={current} onPress={() => void seekSentence(pid, index + 1)}>
+              {highlight ? (
+                <Row wrap gap="xs" align="center">
+                  {words.map((word, i) => <Text key={i} size="sm" tone={i === wordIndex ? 'accent' : 'neutral'}
+                    weight={i === wordIndex ? 'semibold' : 'regular'}>{word}</Text>)}
+                </Row>
+              ) : (
+                <Text size="sm" muted={!current} weight={current ? 'semibold' : 'regular'}>{line}</Text>
+              )}
+            </ListItem>
+          )
+        })}
+      </List>
     </Stack>
   )
 }
@@ -308,8 +339,6 @@ type ViewState = {
   optionsOpen: boolean
   who: Who
   workspace: string
-  /** History is folded until opened. */
-  historyOpen?: boolean
   /** Show Microsoft Edge (online) voices; off by default, Piper only. */
   edgeVoices?: boolean
   /** Emoji flags in the language list. */
@@ -319,7 +348,7 @@ type ViewState = {
 }
 
 /** Which sections are open and how the history is filtered, kept across panel reloads. */
-const VIEW_DEFAULTS: ViewState = { voiceOpen: true, historyOpen: false, optionsOpen: false, who: 'all', workspace: 'all', edgeVoices: false }
+const VIEW_DEFAULTS: ViewState = { voiceOpen: true, optionsOpen: false, who: 'all', workspace: 'all', edgeVoices: false }
 
 const viewState = atom<ViewState>('view', VIEW_DEFAULTS, {
   persist: 'plugin',
@@ -423,6 +452,8 @@ export default function Panel() {
   const activity = read(activityState)
   const view = read(viewState)
   const browse = read(browsing)
+  const screen = read(page)
+  const last = history.entries.find(entry => entry.role === 'assistant')
   const extras = activity.extraVoices ?? []
   const engineOf = (id: string) => extras.find(v => v.id === id)?.engine ??
     (id.startsWith('kokoro:') ? 'kokoro' : id.startsWith('system:') ? 'system' : isLocal(id) ? 'piper' : 'edge')
@@ -473,7 +504,6 @@ export default function Panel() {
 
   return (
     <Box height="100%" gap="sm">
-      <Box grow minHeight={0} scroll="y" gap="md">
       <Row gap="sm" align="center">
         <Heading level={2}>AgentVoice</Heading>
         <List label="Automatic readback">
@@ -482,6 +512,13 @@ export default function Panel() {
           </ListItem>
         </List>
       </Row>
+      <Row gap="xs" wrap>
+        {['Player', 'History', 'Settings'].map(name => (
+          <Button key={name} size="sm" variant={screen === name ? 'solid' : 'ghost'}
+            onPress={() => navigate(name)}>{name}</Button>
+        ))}
+      </Row>
+      <Box grow minHeight={0} scroll="y" gap="md" key={screen}>
       {s.notice ? (
         <Text size="xs" tone="success">
           {s.notice}
@@ -493,7 +530,8 @@ export default function Panel() {
         </Text>
       ) : null}
 
-      {!view.voiceOpen ? setupStatus : null}
+      {screen !== 'Settings' || !view.voiceOpen ? setupStatus : null}
+      {screen === 'Settings' ? <Stack gap="md">
       <Section
         title="Voice"
         summary={displayName(s.voice)}
@@ -572,89 +610,6 @@ export default function Panel() {
         </Box>
       </Section>
 
-      <Stack gap="sm">
-        <SectionTitle>Read again</SectionTitle>
-        <Row gap="xs" wrap>
-          <Button icon="agent" tone="accent" variant="solid" size="sm" onPress={() => void speakLast('assistant')}>
-            Agent's last reply
-          </Button>
-          <Button variant="outline" size="sm" onPress={() => void speakLast('user')}>
-            My last prompt
-          </Button>
-        </Row>
-      </Stack>
-
-      <Stack gap="sm">
-        <SectionTitle>Read selected text</SectionTitle>
-        <Row align="center" gap="sm">
-          <Button icon="play" variant="outline" size="sm" onPress={() => void speakSelection()}>
-            Read
-          </Button>
-          <Text muted size="xs">Copy any text, then press Read.</Text>
-        </Row>
-        {activity.platform === 'linux' ? (
-          <Text muted size="xs">
-            The current selection works without copying.
-          </Text>
-        ) : null}
-      </Stack>
-
-      <Section title="History" open={view.historyOpen === true} onToggle={(open) => updateView({ historyOpen: open })}>
-          <Row align="center" justify="between">
-            <Switch label="Save history" checked={s.recordHistory} onChange={(recordHistory) => void savePatch({ recordHistory })} />
-            <Button size="sm" variant="outline" disabled={!history.entries.length} onPress={() => void playbackRequest('voice.clearHistory')}>Clear history</Button>
-          </Row>
-          <RadioGroup
-            label="Who"
-            labelHidden
-            orientation="horizontal"
-            value={view.who}
-            options={[
-              { value: 'all', label: 'All' },
-              { value: 'assistant', label: 'Agent' },
-              { value: 'user', label: 'Me' }
-            ]}
-            onChange={(who) => updateView({ who: who as Who })}
-          />
-          <Select
-            label="Workspace"
-            labelHidden
-            value={workspace}
-            options={[{ value: 'all', label: 'All workspaces' }, ...workspaces.map((w) => ({ value: w, label: w }))]}
-            onChange={(w) => updateView({ workspace: w })}
-          />
-          {history.entries.length === 0 ? (
-            <Text muted size="xs">
-              History starts with the first agent reply.
-            </Text>
-          ) : shown.length === 0 ? (
-            <Text muted size="xs">
-              No messages match these filters.
-            </Text>
-          ) : (
-            shown.map((entry) => (
-              <Stack key={entry.id} gap="xs">
-                <Row justify="between" align="center">
-                  <Box grow>
-                    <Row gap="xs" align="center">
-                      <Badge tone={entry.role === 'user' ? 'accent' : 'success'}>{entry.role === 'user' ? 'Me' : 'Agent'}</Badge>
-                      {entry.workspace ? (
-                        <Text muted size="xs" truncate>
-                          {entry.workspace}
-                        </Text>
-                      ) : null}
-                    </Row>
-                  </Box>
-                  <EntryButton entry={entry} activity={activity} />
-                </Row>
-                <Text muted size="xs">
-                  {previewText(entry.text)}
-                </Text>
-              </Stack>
-            ))
-          )}
-      </Section>
-
       <Section title="Options" open={view.optionsOpen} onToggle={(open) => {
         if (!open && read(cleanup).phase === 'confirm') set(cleanup, { phase: 'idle' })
         updateView({ optionsOpen: open })
@@ -690,12 +645,118 @@ export default function Panel() {
           <CleanupAction />
         </Stack>
       </Section>
+      </Stack> : screen === 'History' ? <Stack gap="sm">
+          <Row align="center" justify="between">
+            <Switch label="Save history" checked={s.recordHistory} onChange={(recordHistory) => void savePatch({ recordHistory })} />
+            <Button size="sm" variant="outline" disabled={!history.entries.length} onPress={() => void playbackRequest('voice.clearHistory')}>Clear history</Button>
+          </Row>
+          <RadioGroup
+            label="Who"
+            labelHidden
+            orientation="horizontal"
+            value={view.who}
+            options={[
+              { value: 'all', label: 'All' },
+              { value: 'assistant', label: 'Agent' },
+              { value: 'user', label: 'Me' }
+            ]}
+            onChange={(who) => updateView({ who: who as Who })}
+          />
+          <Select
+            label="Workspace"
+            labelHidden
+            value={workspace}
+            options={[{ value: 'all', label: 'All workspaces' }, ...workspaces.map((w) => ({ value: w, label: w }))]}
+            onChange={(w) => updateView({ workspace: w })}
+          />
+          {history.entries.length === 0 ? (
+            <Text muted size="xs">
+              {s.recordHistory ? 'History starts with the first agent reply.' : 'Turn on Save history to keep new messages.'}
+            </Text>
+          ) : shown.length === 0 ? (
+            <Text muted size="xs">
+              No messages match these filters.
+            </Text>
+          ) : (
+            shown.map((entry) => (
+              <Stack key={entry.id} gap="xs">
+                <Row justify="between" align="center">
+                  <Box grow>
+                    <Row gap="xs" align="center">
+                      <Badge tone={entry.role === 'user' ? 'accent' : 'success'}>{entry.role === 'user' ? 'Me' : 'Agent'}</Badge>
+                      {entry.workspace ? (
+                        <Text muted size="xs" truncate>
+                          {entry.workspace}
+                        </Text>
+                      ) : null}
+                    </Row>
+                  </Box>
+                  <EntryButton entry={entry} activity={activity} />
+                </Row>
+                {entry.source || entry.timestamp ? (
+                  <Row justify="between" align="center">
+                    <Text size="xs" muted truncate>{entry.source || ''}</Text>
+                    {entry.timestamp ? <RelativeTime muted at={entry.timestamp} /> : null}
+                  </Row>
+                ) : null}
+                <Text muted size="xs">
+                  {previewText(entry.text)}
+                </Text>
+              </Stack>
+            ))
+          )}
+      </Stack> : <Stack gap="md">
+      {activity.playback.phase === 'playing' && activity.playback.lines?.length ? (
+        <Transcript playback={activity.playback} />
+      ) : <Stack gap="md">
+      <Stack gap="sm">
+        <SectionTitle>Read again</SectionTitle>
+        <Row gap="xs" wrap>
+          <Button icon="agent" tone="accent" variant="solid" size="sm" onPress={() => void speakLast('assistant')}>
+            Agent's last reply
+          </Button>
+          <Button variant="outline" size="sm" onPress={() => void speakLast('user')}>
+            My last prompt
+          </Button>
+        </Row>
+      </Stack>
+
+      <Stack gap="sm">
+        <SectionTitle>Read selected text</SectionTitle>
+        <Row align="center" gap="sm">
+          <Button icon="play" variant="outline" size="sm" onPress={() => void speakSelection()}>
+            Read
+          </Button>
+          <Text muted size="xs">Copy any text, then press Read.</Text>
+        </Row>
+        {activity.platform === 'linux' ? (
+          <Text muted size="xs">
+            The current selection works without copying.
+          </Text>
+        ) : null}
+      </Stack>
+
+      </Stack>}
+      {activity.playback.phase === 'playing' && !activity.playback.lines?.length ? (
+        <Transcript playback={activity.playback} />
+      ) : last && s.recordHistory && activity.playback.phase === 'idle' && !activity.requested ? (
+        <Stack gap="sm">
+          <Row justify="between" align="center">
+            <SectionTitle>Latest saved reply</SectionTitle>
+            {last.timestamp ? <RelativeTime muted at={last.timestamp} /> : null}
+          </Row>
+          {last.workspace ? <Text muted size="xs">{last.workspace}</Text> : null}
+          <Text size="sm">{last.text}</Text>
+        </Stack>
+      ) : null}
+      </Stack>}
       </Box>
       <Box shrink={false} background="accent" radius="lg" padding="md" gap="sm">
         <Row gap="sm" align="center">
-          <Box background="card" radius="full" width={46} height={46} align="center" justify="center">
-            <Text tone="accent" size="xs">▃▇▅</Text>
-          </Box>
+          <IconButton icon="filter" label="Voice settings" variant="ghost" onPress={() => {
+            updateView({ voiceOpen: true })
+            navigate('Settings')
+          }} />
           <Box grow minWidth={0}>
             <Text weight="semibold" truncate>{displayName(s.voice)}</Text>
             <Text size="xs" muted truncate>{activity.playback.phase === 'playing'
