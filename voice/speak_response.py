@@ -17,6 +17,7 @@ Modes:
   --speak-entry ID       Replay one history entry.
   --speak-history ROLE   Replay the latest "user" prompt or "assistant" reply.
   --speak-selection      Read the clipboard (or primary selection) aloud.
+  --speak-text           Read clean text from stdin as is (no cleanup, no history).
   --prepare              Install Piper and the selected local voice now, so the first read
                          does not wait for the download. Does nothing for online voices.
 """
@@ -77,15 +78,30 @@ def read_clipboard_text():
     return ""
 
 
-def speak_manual(prose, source="manual", entry=""):
-    """Queue an explicitly requested clip, bypassing automatic mute/focus rules."""
-    text = transcripts.to_prose(str(prose or ""), keep_code=source == "selection")
+def _cleaned(prose, keep_code=False):
+    """Spoken text for `prose`, with the user's "Read links and IDs" choice applied."""
+    read_links = bool(store.load_state().get("read_links_and_ids", False))
+    return transcripts.to_prose(str(prose or ""), keep_code=keep_code, read_links=read_links)
+
+
+def speak_manual(prose, source="manual", entry="", clean=True, label=""):
+    """Queue an explicitly requested clip, bypassing automatic mute/focus rules.
+
+    `clean=False` speaks text that is already clean (voice.speakText) exactly as given."""
+    text = _cleaned(prose, keep_code=source == "selection") if clean else str(prose or "").strip()
     if len(text.strip()) < 1:
         return False
     # An explicit request replaces whatever is playing or queued instead of waiting behind it.
     player.stop_previous(f"new {source} read")
-    player.spawn_worker(text, source=source, generation=store.read_stop_generation(), entry=entry)
+    player.spawn_worker(text, source=source, generation=store.read_stop_generation(), entry=entry, label=label)
     return True
+
+
+def speak_text(text, label=""):
+    """voice.speakText: read clean text through the normal player. Never touches history."""
+    if not speak_manual(text, source="text", clean=False, label=str(label or "")[:80]):
+        return False, "Nothing to read."
+    return True, "Reading."
 
 
 def speak_history_entry(entry_id):
@@ -216,7 +232,7 @@ def hook_mode():
         reply = reply.strip()
         if not reply or reply == "NO_REPLY" or reply.startswith("NO_REPLY\n"):
             return
-        prose = transcripts.to_prose(reply)
+        prose = _cleaned(reply)
         if duplicate_delivery(data, prose or reply):
             return
         # Recorded before the mute checks on purpose: muted and background replies can
@@ -228,8 +244,9 @@ def hook_mode():
             session_id=str(data.get("sessionID") or data.get("session_id") or data.get("conversationId") or ""),
             cwd=str(data.get("cwd") or os.getcwd()),
         )
-        if len(prose) < 2:
-            return
+        if (len(prose) < 2 or transcripts.is_bot_turn(data) or transcripts.is_bot_message(user_text)
+                or transcripts.is_bot_message(reply)):
+            return  # nothing left to say, or a message between bots: kept in history, never read
         if not data.get("lastUserInput") and user_text:
             data["lastUserInput"] = user_text  # lets is_background_run see dispatch prompts
         background = transcripts.is_background_run(data)
@@ -265,6 +282,7 @@ def _parser():
     mode.add_argument("--speak-entry", metavar="ID")
     mode.add_argument("--speak-history", choices=("user", "assistant"))
     mode.add_argument("--speak-selection", action="store_true")
+    mode.add_argument("--speak-text", action="store_true")
     mode.add_argument("--prepare", action="store_true")
     mode.add_argument("--capture", action="store_true")
     mode.add_argument("--voices", action="store_true")
@@ -280,6 +298,7 @@ def _parser():
     parser.add_argument("--cwd", default="")
     parser.add_argument("--workspace-id", default="")
     parser.add_argument("--entry", default="")
+    parser.add_argument("--label", default="")
     # Flags from workers queued by older versions (--voice, --rate) are ignored by parse_known_args.
     return parser
 
@@ -305,6 +324,8 @@ def main():
             _report(speak_last_history(args.speak_history))
         elif args.speak_selection:
             _report(speak_selection())
+        elif args.speak_text:
+            _report(speak_text(sys.stdin.buffer.read().decode("utf-8", "replace"), args.label))
         elif args.clear_history:
             with store.state_lock():
                 state = store.load_state()
@@ -342,6 +363,7 @@ def main():
                 cwd=args.cwd,
                 workspaceId=args.workspace_id,
                 entry=args.entry,
+                label=args.label,
             )
         else:
             hook_mode()

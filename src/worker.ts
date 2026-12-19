@@ -111,6 +111,18 @@ function startTestVoice(voiceDir: string): SpeakResult {
   return { ok: true, message: `Reading the test line with ${voiceDisplayName(state.voice)} at ${speedLabel(state.rate)}.` }
 }
 
+/** Longest text `voice.speakText` accepts, in characters. */
+export const SPEAK_TEXT_LIMIT = 20_000
+
+async function speakText(voiceDir: string, text: string, label: string): Promise<SpeakResult> {
+  try {
+    const result = await runSpeakScript(voiceDir, ['--speak-text', ...(label ? ['--label=' + label] : [])], { input: text })
+    return { ok: result.code === 0, message: result.stdout || 'Could not read that text.' }
+  } catch (err) {
+    return { ok: false, message: String(err instanceof Error ? err.message : err) }
+  }
+}
+
 async function speak(voiceDir: string, args: string[], fallback: string): Promise<SpeakResult> {
   try {
     const result = await runSpeakScript(voiceDir, args)
@@ -521,6 +533,7 @@ function watchAgents(orca: OrcaWorkerApi, sync: StateSync) {
           last_assistant_message: turn.reply,
           lastUserInput: turn.prompt,
           background: turn.dispatched,
+          botTurn: turn.bot === true,
           cwd: workspace?.path || path || '',
           workspaceId: workspace?.id || agent.worktreeId
         })
@@ -619,6 +632,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return tracked(id, () => speak(sync.dir, ['--speak-entry', id], 'Could not read that message.'))
   })
   orca.panels.handle('voice.speakSelection', speakSelection)
+  orca.panels.handle('voice.speakText', async (input) => {
+    const text = typeof input?.text === 'string' ? input.text.trim() : ''
+    if (!text) return { ok: false, message: 'Nothing to read.' }
+    if (text.length > SPEAK_TEXT_LIMIT) return { ok: false, message: 'That text is too long to read.' }
+    const label = typeof input?.label === 'string' ? input.label.trim().slice(0, 80) : ''
+    // The text goes over stdin, never the command line, so it stays out of process lists.
+    return tracked(null, () => speakText(sync.dir, text, label))
+  })
   orca.panels.handle('voice.seek', async (input) => {
     const { pid, sentence } = input ?? {}
     const current = readVoiceStatus(sync.dir).playback

@@ -7,7 +7,7 @@ An Orca plugin that reads your AI agents' final replies aloud, with Piper (the d
 - **Sidebar panel** with a speaker icon: choose language and voice, adjust speed and volume, mute background runs, play a test line, stop playback, and replay recent replies or prompts.
 - **Kokoro** offers seven English voices offline after the initial download. Install uv or Python 3.12 for first use.
 - **System voices** use macOS speech, Windows speech or eSpeak NG / eSpeak on Linux. This option appears when voices are available.
-- **Sentence navigation** lets you select a sentence during playback. Turn on Save history to see the transcript on Player. The current sentence follows playback. Word highlighting is estimated from audio progress, so pronunciation and pauses can affect alignment. Use Full transcript to jump beyond the nearby sentences. With history off, use the previous and next controls.
+- **Sentence navigation** lets you select a sentence during playback. Turn on Save history to see the transcript on Player. The current sentence follows playback. Words are highlighted from the voice's own timing (Edge word boundaries, Piper phoneme alignments) against the audio actually playing; Kokoro and system voices report no word timing, so only the sentence is marked. Use Full transcript to jump beyond the nearby sentences. With history off, use the previous and next controls.
 - **Local Piper voices** (32, about 20 languages): run on your machine, start instantly, work offline and are never rate limited. Each is downloaded once on first use (about 60–120 MB).
 - **64 online Edge neural voices across 21 languages**, including English (US, UK, Australia), French, Spanish, German, Italian, Portuguese, Dutch, Polish, Russian, Japanese, Chinese, Korean, Arabic, Hindi, Turkish and Swedish. The **Multilingual** language lists every multilingual voice (Andrew, Ava, Brian, Emma, William, Remy, Vivienne, Florian, Seraphina, Giuseppe, Thalita, Hyunsu), which read mixed-language text in one voice.
 - **Status bar toggle** and hotkeys (`Mod+Alt+V` toggles readback, `Mod+Alt+X` stops playback, `Mod+Alt+S` reads selected text, `Mod+Alt+R` reads the last reply, `Mod+Alt+U` reads the last prompt).
@@ -90,6 +90,14 @@ Selected-text readback uses the platform clipboard tool: copy the selection firs
 ## Settings
 
 The sidebar panel saves changes immediately. The same options are available under **Settings > Plugins > AgentVoice**, including the separate **OpenCode reply readback** switch.
+
+### What is read
+
+Not the noise. Links, commit hashes, IDs, arrows and emoji are left out, and so is a line that only holds links or files. You can turn links and IDs back on. A link's words are still read when they say something; only its address, a file name or words like 'open' and 'view' are left out. A line that only links to a page on your own computer or home network is skipped too. Code gets a short mention and a path is cut to its file name. Messages between bots and Orca's 'Look around' suggestions aren't read.
+
+The switch is **Read links and IDs** (setting `readLinksAndIds`, off by default). The transcript shows the text as it is spoken. Skipped messages are still kept in History.
+
+Piper reports word timing once its `onnx` extra is installed: new Piper installs include it, and an existing install adds it once in the background on the next Piper read.
 
 ### Focused workspace
 

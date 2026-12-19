@@ -64,6 +64,7 @@ DEFAULT_STATE = {
     "mute_background": True,
     "opencode_integration": True,
     "focused_workspace_only": True,
+    "read_links_and_ids": False,
     "last_hash": "",
 }
 
@@ -306,7 +307,7 @@ def save_history(entries):
 # Harness notices sent as user turns: tags like <background-result ...>, skill instructions,
 # and the summary that continues a compacted session. Mirrored in src/state.ts.
 _MACHINE_TEXT = re.compile(
-    r"^(?:<[a-z][\w-]*(?:[\s>]|/>)|Base directory for this skill:|This session is being continued from a previous conversation)",
+    r"^(?:<[a-z][\w-]*(?:[\s>]|/>)|Base directory for this skill:|This session is being continued from a previous conversation|──── From:|\[Agent mail\.)",
     re.IGNORECASE,
 )
 

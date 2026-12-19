@@ -1079,7 +1079,7 @@ class SpeakResponseTests(unittest.TestCase):
 
     def test_markdown_is_reduced_to_speakable_prose(self):
         prose = transcripts.to_prose("# Result\n\nRead [the docs](https://example.com).\n```py\nhidden()\n```")
-        self.assertEqual(prose, "Result\nRead the docs.")
+        self.assertEqual(prose, "Result\nRead the docs.\n" + transcripts.CODE_MENTION)
         kept = transcripts.to_prose("```py\nprint('hi')\n```", keep_code=True)
         self.assertIn("print('hi')", kept)
 

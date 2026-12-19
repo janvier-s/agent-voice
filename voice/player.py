@@ -12,6 +12,7 @@ import time
 
 import engines
 import store
+import timing
 
 def find_ffplay():
     """Locate ffplay.exe dynamically so WinGet FFmpeg upgrades never break TTS."""
@@ -94,7 +95,7 @@ def resume():
     return True
 
 
-def spawn_worker(prose, source="hook", background=False, generation=None, cwd="", workspaceId="", entry=""):
+def spawn_worker(prose, source="hook", background=False, generation=None, cwd="", workspaceId="", entry="", label=""):
     """Start a detached `--worker` process that waits its turn and plays `prose`.
 
     Voice and speed are read when the clip plays, so changes made while a reply waits in
@@ -122,6 +123,8 @@ def spawn_worker(prose, source="hook", background=False, generation=None, cwd=""
         cmd.extend(["--workspace-id", workspaceId])
     if entry:
         cmd.extend(["--entry", entry])
+    if label:
+        cmd.append(f"--label={label}")
 
     if os.name == "nt":
         detached, new_group, no_window = 0x00000008, 0x00000200, 0x08000000
@@ -193,7 +196,7 @@ def stop_previous(reason="stop", strict=False):
 
 
 def playback_allowed(source, background, state, data=None):
-    if source in ("test", "manual", "selection"):
+    if source in ("test", "manual", "selection", "text"):
         return True
     if not state.get("enabled", True):
         return False
@@ -367,10 +370,15 @@ def _hold_while_paused(out, clip, on_pause):
     return None
 
 
-def _word_index(count, position, sent, tempo, ahead, rate, size):
-    """Estimate audible input bytes after subtracting the player's queued output."""
-    audible = position + (sent - max(0, ahead) * rate * 2) * tempo
-    return min(count - 1, max(0, int(audible * count / size)))
+WORD_INTERVAL = 0.12  # at most this often a new word index is published
+
+
+def _heard_seconds(position, sent, tempo, ahead, rate):
+    """Seconds into the sentence's original audio that the listener hears right now: bytes of
+    the sentence handed to ffplay, minus what ffplay still has queued, mapped back through the
+    speed change (atempo output is input / tempo long)."""
+    audible = position + (sent - max(0.0, ahead) * rate * 2) * tempo
+    return max(0.0, audible / 2 / rate)
 
 
 def _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, on_pause=None, on_position=None):
@@ -471,6 +479,8 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
     exhausted = False
     played = 0
     played_seconds = 0.0
+    shown = None  # (progress, word starts, seconds) of the sentence on screen
+    sought = False
     try:
         while True:
             try:
@@ -478,6 +488,7 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
                 if move:
                     played = move - 1
                     played_seconds = -1
+                    sought = True
                 while not exhausted and played >= len(cache):
                     chunk = speech.get(timeout=BLOCK_SECONDS)
                     if chunk is None:
@@ -517,39 +528,75 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
                         store.PIDFILE.write_text(str(out.proc.pid), encoding="utf-8")
                     except OSError:
                         return "could not write the player PID file"
-            progress = {}
+            progress = _progress(speech, played + 1)
+            # Word timing only from the engine's own boundaries, and only with a visible
+            # transcript. Without it `wordIndex` stays absent and the panel cues the sentence.
+            starts = None
+            if status and status.get("preview") and played < len(speech.lines) and played < len(speech.timings):
+                starts = speech.timings[played]
+                if starts is not None and len(starts) != len(speech.lines[played].split()):
+                    starts = None
+            if starts:
+                progress["wordIndex"] = 0
 
-            def report(paused=False):
+            def report(paused=False, view=progress):
                 if status is not None:
-                    info = dict(status, phase="playing", paused=paused, **progress)
+                    info = dict(status, phase="playing", paused=paused, **view)
                     if status.get("preview") and speech.lines:
                         info["lines"] = speech.lines.copy()
                     store.write_status("playback", info)
 
-            progress = _progress(speech, played + 1)
-            words = len(speech.lines[played].split()) if status and status.get("preview") and played < len(speech.lines) else 0
-            if words:
-                progress["wordIndex"] = 0
+            # The previous sentence is still audible while this one is written ahead: keep
+            # showing it, with its own word timing, until this sentence's audio is heard.
+            lead = out.ahead()
+            previous = shown if isinstance(lead, (int, float)) and lead > BLOCK_SECONDS and not sought else None
+            pending = [previous is not None]
             last_update = time.monotonic()
 
             def position_changed(position, sent, tempo, ahead):
                 nonlocal last_update
                 if not isinstance(ahead, (int, float)):
                     return
-                word = _word_index(words, position, sent, tempo, ahead, speech.sample_rate, len(pcm))
+                rate = speech.sample_rate
+                heard = position + (sent - max(0.0, ahead) * rate * 2) * tempo  # bytes into this sentence
                 now = time.monotonic()
-                if word > progress["wordIndex"] and now - last_update >= 0.15:
+                if pending[0]:
+                    if heard < 0:
+                        before, before_starts, length = previous
+                        word = timing.word_at(before_starts, length + heard / 2 / rate)
+                        if word is not None and word > before.get("wordIndex", 0) and now - last_update >= WORD_INTERVAL:
+                            before["wordIndex"] = word
+                            last_update = now
+                            report(view=before)
+                        return
+                    pending[0] = False
+                    last_update = now
+                    report()
+                    return
+                word = timing.word_at(starts, _heard_seconds(position, sent, tempo, ahead, rate))
+                if word is not None and word > progress["wordIndex"] and now - last_update >= WORD_INTERVAL:
                     progress["wordIndex"] = word
                     last_update = now
                     report()
 
-            report(store.paused_pid() == os.getpid())
-            reason = _hold_while_paused(out, clip, report)
+            def paused_changed(paused):
+                pending[0] = False
+                report(paused)
+
+            if not pending[0] or store.paused_pid() == os.getpid():
+                pending[0] = False
+                report(store.paused_pid() == os.getpid())
+            sought = False
+            reason = _hold_while_paused(out, clip, paused_changed)
             if not reason:
-                reason = _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, report, position_changed if words else None)
+                reason = _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, paused_changed, position_changed)
+            if pending[0] and not isinstance(reason, int):
+                report()  # a sentence shorter than the lead: show it before moving on
+            shown = (progress, starts, len(pcm) / 2 / speech.sample_rate)
             if isinstance(reason, int):
                 played = reason - 1
                 played_seconds = -1
+                sought = True
                 continue
             played += 1
             played_seconds += len(pcm) / 2 / speech.sample_rate
@@ -584,7 +631,7 @@ def _read_and_delete(textfile):
             pass
 
 
-def worker_mode(textfile, source="hook", background=False, generation=None, cwd="", workspaceId="", entry=""):
+def worker_mode(textfile, source="hook", background=False, generation=None, cwd="", workspaceId="", entry="", label=""):
     """Wait for the playback queue, then synthesize the reply and play it sentence by sentence."""
     prose = _read_and_delete(textfile).strip()
     if not prose:
@@ -603,7 +650,7 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
         with store.state_lock():
             state = store.load_state()
             if not clip.live(state):
-                if source in ("manual", "selection", "test") or not clip.current():
+                if source in ("manual", "selection", "test", "text") or not clip.current():
                     store.log_event(f"skip {source}: {_end_reason(clip)}")
                 return
             voice = state.get("voice") or store.DEFAULT_VOICE
@@ -611,6 +658,8 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
             rate = state.get("rate") or store.DEFAULT_RATE
         store.log_event(f"play {source}: {len(prose)} chars, {voice} @ {rate}")
         status = {"source": source, "voice": voice, "preview": " ".join(prose.split())[:90] if state.get("record_history", True) else "", "entry": entry or None}
+        if label:
+            status["label"] = label
         _seek_path(os.getpid()).unlink(missing_ok=True)
         store.write_status("playback", dict(status, phase="loading"))
         started = time.monotonic()

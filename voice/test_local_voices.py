@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import engines
 import local_voices
 import player
+import timing
 import store
 
 
@@ -131,32 +132,56 @@ class LocalVoiceTests(unittest.TestCase):
                 self.assertEqual(spawn.call_count, 1)
                 self.assertNotIn("Private", store.HISTORY.read_text() + store.STATE.read_text())
 
-    def test_word_index_tracks_speed_and_output_lead(self):
-        self.assertEqual(player._word_index(10, 0, 1000, 1, 0.5, 1000, 10000), 0)
-        self.assertEqual(player._word_index(10, 2000, 3000, 2, 0.5, 1000, 10000), 6)
-        self.assertEqual(player._word_index(10, 0, 10000, 1, 0, 1000, 10000), 9)
+    def test_heard_position_tracks_speed_and_output_lead(self):
+        # 1000 Hz: 2000 bytes per second. Half a second still queued is not heard yet.
+        self.assertEqual(player._heard_seconds(0, 1000, 1, 0.5, 1000), 0.0)
+        self.assertAlmostEqual(player._heard_seconds(2000, 3000, 2, 0.5, 1000), 3.0)
+        self.assertAlmostEqual(player._heard_seconds(0, 10000, 1, 0, 1000), 5.0)
+        starts = [0.0, 0.4, 0.9, 1.5]
+        self.assertEqual(timing.word_at(starts, 0.0), 0)
+        self.assertEqual(timing.word_at(starts, 0.95), 2)
+        self.assertEqual(timing.word_at(starts, 9), 3)
+        self.assertIsNone(timing.word_at(None, 1.0))
+
+    def _timed_play(self, speech, preview):
+        output = Mock(sample_rate=1000)
+        output.ahead.return_value = 0.3
+        clock = [0.0]
+        updates = []
+        output.write.side_effect = lambda _: clock.__setitem__(0, clock[0] + 0.1)
+        with patch.object(player, "_Output", return_value=output), patch.object(player, "_wait_for_exit"), \
+                patch.object(player.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(store, "write_status", side_effect=lambda kind, data: updates.append(data)):
+            player._play("", "", Mock(), speech, store.DEFAULT_RATE, {"preview": preview})
+        return updates
+
+    def test_untimed_engines_publish_no_word_index(self):
+        speech = engines.Speech()
+        speech.sample_rate = 1000
+        speech.lines = ["Kokoro gives no word timing."]
+        speech.put(b"12" * 2000)
+        speech.finish()
+        updates = self._timed_play(speech, "Kokoro")
+        self.assertTrue(updates)
+        self.assertFalse(any("wordIndex" in row for row in updates))
 
     def test_timed_word_updates_are_throttled_and_transcript_only(self):
         for private in [False, True]:
             speech = engines.Speech()
             speech.sample_rate = 1000
             speech.lines = [" ".join(["word"] * 20)]
-            speech.put(b"12" * 2000)
+            # Real starts, uneven on purpose: the first ten words are fast, the rest slow.
+            starts = [i * 0.05 for i in range(10)] + [0.5 + i * 0.15 for i in range(10)]
+            speech.put(b"12" * 2000, starts)
             speech.finish()
-            output = Mock(sample_rate=1000)
-            output.ahead.return_value = 0.3
-            clock = [0.0]
-            updates = []
-            output.write.side_effect = lambda _: clock.__setitem__(0, clock[0] + 0.1)
-            with patch.object(player, "_Output", return_value=output), patch.object(player, "_wait_for_exit"), \
-                    patch.object(player.time, "monotonic", side_effect=lambda: clock[0]), \
-                    patch.object(store, "write_status", side_effect=lambda kind, data: updates.append(data)):
-                player._play("", "", Mock(), speech, store.DEFAULT_RATE, {"preview": "" if private else "word"})
+            updates = self._timed_play(speech, "" if private else "word")
             indices = [row["wordIndex"] for row in updates if "wordIndex" in row]
             if private:
                 self.assertEqual(indices, [])
             else:
                 self.assertEqual(indices[0], 0)
-                self.assertIn(indices[-1], [16, 17])
-                self.assertLessEqual(len(indices), 11)
+                # 2 s of audio, 0.3 s still queued at the last write: 1.7 s heard is word 18.
+                self.assertEqual(indices[-1], 18)
+                self.assertEqual(indices, sorted(indices))
+                self.assertLessEqual(len(indices), 21)
                 self.assertTrue(all("lines" in row for row in updates))

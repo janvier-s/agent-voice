@@ -18,6 +18,8 @@ export type VoiceState = {
   mute_background: boolean
   opencode_integration: boolean
   focused_workspace_only: boolean
+  /** Read links' addresses, commit hashes and IDs instead of leaving them out. */
+  read_links_and_ids: boolean
   last_hash: string
 }
 
@@ -34,7 +36,8 @@ export const SETTING_KEYS: { [K in keyof SyncedState]: string } = {
   volume: 'volume',
   mute_background: 'muteBackground',
   opencode_integration: 'opencodeIntegration',
-  focused_workspace_only: 'focusedWorkspaceOnly'
+  focused_workspace_only: 'focusedWorkspaceOnly',
+  read_links_and_ids: 'readLinksAndIds'
 }
 export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 
@@ -42,7 +45,7 @@ export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
 const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
-const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py']
+const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py', 'timing.py']
 
 export const ALLOWED_RATES = new Set([
   '-25%', '-15%', '-5%', '+0%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
@@ -56,6 +59,7 @@ export const DEFAULT_STATE: VoiceState = {
   mute_background: true,
   opencode_integration: true,
   focused_workspace_only: true,
+  read_links_and_ids: false,
   last_hash: ''
 }
 
@@ -369,7 +373,7 @@ export function readHistory(voiceDir: string): HistoryEntry[] {
  * Mirrors `store.is_machine_text`.
  */
 export function isMachineText(text: string): boolean {
-  return /^(?:<[a-z][\w-]*(?:[\s>]|\/>)|Base directory for this skill:|This session is being continued from a previous conversation)/i.test(text.trim())
+  return /^(?:<[a-z][\w-]*(?:[\s>]|\/>)|Base directory for this skill:|This session is being continued from a previous conversation|──── From:|\[Agent mail\.)/i.test(text.trim())
 }
 
 export type Workspace = { path: string; name: string }
@@ -424,6 +428,16 @@ export type OrcaAgent = {
   worktreeId: string
   updatedAt: number
   lastAssistantMessage?: string | null
+  /** Chat title; Orca's bots name their suggestion runs "Look around". */
+  title?: string
+}
+
+/** Orca's "Look around" runs write suggestions for the person, not replies to read aloud. */
+export const LOOK_AROUND_TITLE = 'Look around'
+
+/** Agent mail: a message one agent sent another through Orca. */
+export function isAgentMail(text: string): boolean {
+  return /^──── From:|\[Agent mail\./i.test(text.trim())
 }
 
 type Conversation = {
@@ -450,20 +464,34 @@ export function localAgents<T>(args: string[]): Promise<T> {
   })
 }
 
+/**
+ * The prompt that started the latest turn. Agent mail is skipped to find the real prompt (and a
+ * dispatched worker's task), but when the latest message came from another agent the turn is
+ * marked `fromAgent`: its reply is a message between bots.
+ */
 export function agentPrompt(entries: Conversation['entries']) {
+  let fromAgent = false
+  let latest = true
   for (const entry of [...entries].reverse()) {
     if (entry.kind !== 'message' || entry.role !== 'user' || !entry.text) continue
     const text = entry.text.trim()
-    if (!text || isMachineText(text) || /^──── From:|\[Agent mail\./i.test(text)) continue
+    if (!text) continue
+    if (isAgentMail(text)) {
+      if (latest) fromAgent = true
+      latest = false
+      continue
+    }
+    if (isMachineText(text)) continue
     const dispatched = /you are a dispatched worker|your task id is: task_/i.test(text)
     const prompt = dispatched ? text.split('=== TASK ===')[1]?.trim() ?? '' : text
     const task = dispatched ? /your task id is:\s*(task_[\w-]+)/i.exec(text)?.[1] : undefined
-    return { prompt, dispatched, task }
+    return { prompt, dispatched, task, fromAgent }
   }
-  return undefined
+  return fromAgent ? { prompt: '', dispatched: false, task: undefined, fromAgent } : undefined
 }
 
-export type Turn = { prompt: string; dispatched: boolean; reply: string }
+/** `bot`: a message between bots or a "Look around" run; kept in history, never read aloud. */
+export type Turn = { prompt: string; dispatched: boolean; reply: string; bot?: boolean }
 type Delivery = (agent: OrcaAgent, turn: Turn) => Promise<void>
 export type WorkerRow = {
   dispatchId: string; taskId: string; runId: string; dispatchStatus: string
@@ -503,7 +531,7 @@ export class AgentCapture {
           if (result.provenance === 'worker_report' && typeof result.body === 'string' && result.body.trim()) {
             await deliver({ orcaSessionId: row.dispatchId, hostId: 'local', kind: 'chat', agent: 'worker',
               state: 'done', worktreeId: row.projection.workspace?.id ?? '', updatedAt },
-              { reply: result.body.trim(), prompt: task.spec, dispatched: true })
+              { reply: result.body.trim(), prompt: task.spec, dispatched: true, bot: true })
             this.reported.add(row.taskId)
           }
         }
@@ -552,7 +580,9 @@ export class AgentCapture {
         if (last?.kind !== 'message' || last.role !== 'assistant' || !last.text?.trim()) continue
         const prompt = agentPrompt(chat.entries) ?? previous?.prompt
         if (!prompt?.task || !this.reported.has(prompt.task)) {
-          await deliver(agent, { reply: last.text.trim(), prompt: prompt?.prompt ?? '', dispatched: prompt?.dispatched ?? false })
+          const bot = agent.title?.trim() === LOOK_AROUND_TITLE || (prompt?.fromAgent ?? false) || isAgentMail(last.text)
+          await deliver(agent, { reply: last.text.trim(), prompt: prompt?.prompt ?? '', dispatched: prompt?.dispatched ?? false,
+            ...(bot ? { bot } : {}) })
           if (prompt?.task) this.reported.add(prompt.task)
         }
         this.seen.set(id, next)

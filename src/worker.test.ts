@@ -470,9 +470,89 @@ test('only new completed local turns are captured, including long chats and rele
   assert.equal(captured.length, 1)
   await capture.workers([row], tasks, deliver)
   await capture.workers([row], tasks, deliver)
-  assert.deepEqual(captured[1], { prompt: 'Worker prompt', reply: 'Worker result', dispatched: true })
+  assert.deepEqual(captured[1], { prompt: 'Worker prompt', reply: 'Worker result', dispatched: true, bot: true })
   chat.entries.unshift({ kind: 'message', role: 'user', text: 'You are a dispatched worker. Your task ID is: task_42\n=== TASK ===\nWorker prompt' })
   chat.entries.splice(1, 0, { kind: 'message', role: 'user', text: '──── From: Orca agent mail' })
   await capture.scan([{ ...done, lastAssistantMessage: 'Worker reply' }], read, deliver)
   assert.equal(captured.length, 2)
+})
+
+test('agent mail and Look around runs are marked as bot turns', async () => {
+  const mail = '──── From: ORCA_SESSION_ID:X (orca_session_id:x) (status) ────\nSubject: Done'
+  assert.deepEqual(main.agentPrompt([
+    { kind: 'message', role: 'user', text: 'Fix the player' },
+    { kind: 'message', role: 'assistant', text: 'Started.' },
+    { kind: 'message', role: 'user', text: mail }
+  ]), { prompt: 'Fix the player', dispatched: false, task: undefined, fromAgent: true })
+  assert.equal(main.agentPrompt([{ kind: 'message', role: 'user', text: mail }])?.fromAgent, true)
+  assert.equal(main.agentPrompt([
+    { kind: 'message', role: 'user', text: mail },
+    { kind: 'message', role: 'user', text: 'Thanks, now ship it' }
+  ])?.fromAgent, false)
+  assert.equal(main.isMachineText(mail), true)
+
+  const captured: main.Turn[] = []
+  const deliver = async (_agent: main.OrcaAgent, turn: main.Turn) => { captured.push(turn) }
+  const started = Date.now()
+  const base = { hostId: 'local', kind: 'chat', agent: 'claude', state: 'working', worktreeId: 'work', updatedAt: started + 1 }
+  const chats: Record<string, { orcaSessionId: string; state: string; entries: { kind: string; role?: string; text?: string }[] }> = {
+    look: { orcaSessionId: 'look', state: 'working', entries: [{ kind: 'message', role: 'user', text: 'Look for anything waiting' }] },
+    person: { orcaSessionId: 'person', state: 'working', entries: [{ kind: 'message', role: 'user', text: 'Hello' }] }
+  }
+  const capture = new main.AgentCapture()
+  const read = async (id: string) => chats[id]
+  const agents = (state: string, preview: string) => [
+    { ...base, orcaSessionId: 'look', title: main.LOOK_AROUND_TITLE, state, lastAssistantMessage: preview },
+    { ...base, orcaSessionId: 'person', title: 'A chat', state, lastAssistantMessage: preview }
+  ]
+  await capture.scan(agents('working', ''), read, deliver)
+  for (const chat of Object.values(chats)) {
+    chat.state = 'done'
+    chat.entries.push({ kind: 'message', role: 'assistant', text: 'Reply' })
+  }
+  await capture.scan(agents('done', 'Reply'), read, deliver)
+  assert.deepEqual(captured, [
+    { prompt: 'Look for anything waiting', reply: 'Reply', dispatched: false, bot: true },
+    { prompt: 'Hello', reply: 'Reply', dispatched: false }
+  ])
+})
+
+test('the Read links and IDs switch syncs as readLinksAndIds and defaults off', async () => {
+  const dir = stateDir('agent-voice-links-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  try {
+    assert.equal(main.DEFAULT_STATE.read_links_and_ids, false)
+    assert.equal(main.SETTING_KEYS.read_links_and_ids, 'readLinksAndIds')
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    assert.equal(host.data().settings.readLinksAndIds, false)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('voice.speakText sends clean text over stdin with its label, and rejects empty text', async () => {
+  const dir = stateDir('agent-voice-text-', { ...main.DEFAULT_STATE, record_history: false, opencode_integration: false, focused_workspace_only: false })
+  try {
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    // Stand in for the Python side: record what it was asked to do, play nothing.
+    writeFileSync(join(dir, 'speak_response.py'), [
+      'import json, sys',
+      'open(sys.argv[0] + ".calls", "w").write(json.dumps({"argv": sys.argv[1:], "stdin": sys.stdin.read()}))',
+      'print("Reading.")'
+    ].join('\n'), 'utf8')
+    assert.equal((await worker.request('voice.speakText', { text: '   ' })).ok, false)
+    assert.equal((await worker.request('voice.speakText', { text: 'x'.repeat(main.SPEAK_TEXT_LIMIT + 1) })).ok, false)
+    const verse = 'In the beginning God created the heaven and the earth.'
+    const result = await worker.request('voice.speakText', { text: verse, label: '-Genesis 1:1' })
+    assert.equal(result.ok, true)
+    const call = JSON.parse(readFileSync(join(dir, 'speak_response.py.calls'), 'utf8'))
+    assert.deepEqual(call.argv, ['--speak-text', '--label=-Genesis 1:1'])
+    assert.equal(call.stdin, verse)
+    assert.equal(existsSync(join(dir, '.voice-history.json')), false)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
 })

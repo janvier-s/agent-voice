@@ -21,7 +21,14 @@ export type PlaybackStatus = {
   voice?: string
   preview?: string
   lines?: string[]
-  /** Estimated from the current PCM position, zero based. */
+  /**
+   * Word being heard in `lines[sentence - 1]`, zero based, as an index into that line's
+   * whitespace-separated words. It comes from the engine's real word boundaries (Edge word
+   * boundary events, Piper phoneme alignments) matched against the audio ffplay has actually
+   * played, and is published at most every 0.12 s, only moving forward within a sentence.
+   * Absent when the engine gives no real timing (Kokoro, system voices, Piper without
+   * alignments) or the transcript is private: show a quiet sentence cue instead.
+   */
   wordIndex?: number
   pid?: number
   sentence?: number
@@ -32,6 +39,8 @@ export type PlaybackStatus = {
   paused?: boolean
   /** History entry being read, when the read came from the history list or "last" buttons. */
   entry?: string | null
+  /** Label given to `voice.speakText`, e.g. a verse reference. */
+  label?: string
 }
 export type SetupStatus = {
   phase: 'idle' | 'installing' | 'downloading' | 'ready' | 'error'
@@ -73,6 +82,12 @@ declare module 'orca' {
     'voice.history': { output: { entries: HistoryEntry[] } }
     /** Replays one saved prompt or reply by its history id. */
     'voice.speakEntry': { input: { id: string }; output: SpeakResult }
+    /**
+     * Reads clean text through the normal player (voice, speed, pause, sentence seeking and
+     * transcript lines). No spoken-text cleanup, works with Save history off, never added to
+     * History. `label` (80 characters at most) is published as `PlaybackStatus.label`.
+     */
+    'voice.speakText': { input: { text: string; label?: string }; output: SpeakResult }
     /** Reads the current clipboard selection aloud. */
     'voice.speakSelection': { output: SpeakResult }
     /** What playback and Piper setup are doing right now, for loading indicators. */

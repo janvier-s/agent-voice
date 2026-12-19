@@ -25,6 +25,7 @@ import urllib.request
 
 import store
 import local_voices
+import timing
 
 PIPER_PREFIX = "piper:"
 PIPER_VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
@@ -94,13 +95,18 @@ def find_ffmpeg(ffplay=""):
 
 
 class Speech:
-    """Sentences produced in the background; `get` returns them in order, then None."""
+    """Sentences produced in the background; `get` returns them in order, then None.
+
+    `timings[i]` holds the start, in seconds into sentence i's audio, of each word of
+    `lines[i].split()`, as the engine reported it; None when the engine gives no real timing
+    (Kokoro, system voices, Piper without alignments)."""
 
     def __init__(self):
         self._queue = queue.Queue()
         self.sample_rate = None
         self.engine = ""
         self.lines = []
+        self.timings = []
         self.count = 0
         self.seconds = 0.0
         self.first_after = None
@@ -111,11 +117,12 @@ class Speech:
     def elapsed(self):
         return time.monotonic() - self._started
 
-    def put(self, pcm):
+    def put(self, pcm, words=None):
         if not pcm:
             return
         if self.first_after is None:
             self.first_after = time.monotonic() - self._started
+        self.timings.append(words)
         self.count += 1
         self.seconds += len(pcm) / 2 / self.sample_rate
         self._queue.put(pcm)
@@ -306,6 +313,40 @@ def _find_python():
     return []
 
 
+# The alignment extra adds `onnx`, which lets Piper report where each phoneme is in the audio.
+PIPER_PACKAGE = "piper-tts[alignment]"
+
+
+def _has_alignments():
+    venv = piper_dir() / "venv"
+    return any(venv.glob("lib/python*/site-packages/onnx/__init__.py")) or (venv / "Lib" / "site-packages" / "onnx").is_dir()
+
+
+def add_alignments_later():
+    """Runtimes installed before word timing lack `onnx`: add it once, in the background. Until
+    it is there, Piper plays as before and the transcript gets a sentence cue, not word timing."""
+    marker = piper_dir() / ".alignment-tried"
+    if not piper_python().is_file() or _has_alignments() or marker.exists():
+        return
+    try:
+        marker.write_text(str(time.time()), encoding="ascii")
+    except OSError:
+        return
+
+    def install():
+        try:
+            uv = _find_uv()
+            if uv:
+                _run([uv, "pip", "install", "--python", str(piper_python()), PIPER_PACKAGE], "Adding Piper alignments")
+            else:
+                _run([str(piper_python()), "-m", "pip", "install", "-q", PIPER_PACKAGE], "Adding Piper alignments")
+            store.log_event("Piper word timing installed (onnx)")
+        except Exception as exc:
+            store.log_error("Could not add Piper word timing; reading continues without it", exc)
+
+    threading.Thread(target=install, daemon=True).start()
+
+
 def _install_runtime():
     venv = piper_dir() / "venv"
     store.log_event("installing the Piper runtime (first use only)")
@@ -315,13 +356,13 @@ def _install_runtime():
         uv = _find_uv()
         if uv:
             _run([uv, "venv", "--python", PIPER_PYTHON_VERSIONS[0], str(venv)], "Creating the Piper environment")
-            _run([uv, "pip", "install", "--python", str(piper_python()), "piper-tts"], "Installing piper-tts")
+            _run([uv, "pip", "install", "--python", str(piper_python()), PIPER_PACKAGE], "Installing piper-tts")
         else:
             python = _find_python()
             if not python:
                 raise RuntimeError("Piper needs uv or Python 3.10-3.14 to install, and neither was found")
             _run([*python, "-m", "venv", str(venv)], "Creating the Piper environment")
-            _run([str(piper_python()), "-m", "pip", "install", "-q", "piper-tts"], "Installing piper-tts")
+            _run([str(piper_python()), "-m", "pip", "install", "-q", PIPER_PACKAGE], "Installing piper-tts")
     except Exception:
         shutil.rmtree(venv, ignore_errors=True)  # retry from scratch next time
         raise
@@ -410,6 +451,7 @@ def _piper(speech, text, voice, rate, clip):
     except OSError:
         pass
     prune_voices(keep=name)
+    add_alignments_later()
     script = pathlib.Path(__file__).resolve().with_name("piper_synth.py")
     length_scale = 1.0 / rate_multiplier(rate)
     return _framed(speech, text, [str(piper_python()), str(script), str(model), f"{length_scale:.4f}"], clip)
@@ -432,7 +474,8 @@ def _framed(speech, text, command, clip):
         if not header:
             proc.wait()
             raise RuntimeError(f"{speech.engine} did not start")
-        speech.sample_rate = int(json.loads(header)["sample_rate"])
+        info = json.loads(header)
+        speech.sample_rate = int(info["sample_rate"])
         while True:
             head = _read_exact(proc.stdout, 4)
             if not head:
@@ -441,9 +484,10 @@ def _framed(speech, text, command, clip):
             pcm = _read_exact(proc.stdout, size)
             if not size or len(pcm) < size:
                 raise RuntimeError(f"{speech.engine} stopped mid-sentence")
+            words = _read_timing(proc.stdout, speech, speech.count) if info.get("timings") else None
             if not clip.live():
                 return False
-            speech.put(pcm)
+            speech.put(pcm, words)
         if proc.wait() != 0 or speech.count != len(speech.lines):
             raise RuntimeError(f"{speech.engine} returned incomplete speech")
         return True
@@ -451,6 +495,25 @@ def _framed(speech, text, command, clip):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def _read_timing(stream, speech, index):
+    """The word starts framed after a sentence's PCM; None unless they fit its line."""
+    head = _read_exact(stream, 4)
+    if len(head) < 4:
+        raise RuntimeError(f"{speech.engine} stopped mid-sentence")
+    size = struct.unpack(">I", head)[0]
+    raw = _read_exact(stream, size)
+    if len(raw) < size:
+        raise RuntimeError(f"{speech.engine} stopped mid-sentence")
+    try:
+        words = json.loads(raw) if size else None
+    except ValueError:
+        return None
+    line = speech.lines[index] if index < len(speech.lines) else ""
+    if not isinstance(words, list) or len(words) != len(line.split()) or not all(isinstance(w, (int, float)) for w in words):
+        return None
+    return [float(w) for w in words]
 
 
 # --- Edge TTS ------------------------------------------------------------------------------
@@ -465,11 +528,11 @@ def _cache_paths(text, voice, rate):
     return _cache_dir() / f"{key}.mp3", _cache_dir() / f"{key}.json"
 
 
-def _save_cache(mp3_path, meta_path, audio, starts, lines):
+def _save_cache(mp3_path, meta_path, audio, starts, lines, words=None):
     try:
         _cache_dir().mkdir(exist_ok=True)
         mp3_path.write_bytes(bytes(audio))
-        meta_path.write_text(json.dumps({"starts": starts, "lines": lines}), encoding="utf-8")
+        meta_path.write_text(json.dumps({"starts": starts, "lines": lines, "words": words}), encoding="utf-8")
         entries = sorted(_cache_dir().glob("*.mp3"), key=lambda p: p.stat().st_mtime, reverse=True)
         for old in entries[CACHE_ENTRIES:]:
             old.unlink(missing_ok=True)
@@ -540,6 +603,22 @@ def _split(pcm, starts):
     return [pcm[a:b] for a, b in zip(cuts, cuts[1:]) if b > a]
 
 
+def _valid_words(words, line):
+    if not isinstance(words, list) or len(words) != len(str(line).split()):
+        return None
+    if not all(isinstance(w, (int, float)) for w in words):
+        return None
+    return [float(w) for w in words]
+
+
+def _communicate(edge_tts, text, voice, rate):
+    """Edge with word boundary events (edge-tts 7 sends sentence boundaries unless asked)."""
+    try:
+        return edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
+    except TypeError:  # edge-tts 6 has no `boundary` and always sends word boundaries
+        return edge_tts.Communicate(text, voice, rate=rate)
+
+
 def _edge(speech, text, voice, rate, clip, ffmpeg):
     import edge_tts
 
@@ -559,28 +638,66 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
             chunks = _split(decoded.stdout, starts)
             labels = metadata.get("lines") or sentences(text)
             speech.lines = labels if len(labels) == len(chunks) else []
-            for pcm in chunks:
+            words = metadata.get("words")
+            if not isinstance(words, list) or len(words) != len(chunks) or not speech.lines:
+                words = [None] * len(chunks)
+            for index, pcm in enumerate(chunks):
                 if not clip.live():
                     return False
-                speech.put(pcm)
+                speech.put(pcm, _valid_words(words[index], speech.lines[index]) if speech.lines else None)
             return True
 
     decoder = _Decoder(ffmpeg)
     audio = bytearray()
-    starts = [0.0]
+    candidates = sentences(text) or [text.strip()]
+    speech.expected = len(candidates)
+    aligner = timing.Aligner(candidates)
+    heard_words = [False]  # word boundaries arrived: timing is real, not only sentence starts
+    starts = [0.0]  # audio start of each sentence sent to the player
+    groups = []  # closed sentences: (first line, end line) of `candidates`
+    first = [0]  # first line of the sentence still open
     emitted = [0]
+    word_lists = []
+
+    def line_start(index):
+        known = [s for s in aligner.starts[index] if s is not None]
+        return min(known) if known else None
+
+    def close(upto):
+        groups.append((first[0], upto))
+        first[0] = upto
+
+    def emit(index, pcm):
+        lo, hi = groups[index]
+        label = " ".join(candidates[lo:hi])
+        words = None
+        if heard_words[0]:
+            words = timing.relative(timing.fill([w for line in aligner.starts[lo:hi] for w in line]), starts[index])
+        speech.lines.append(label)
+        word_lists.append(words)
+        speech.put(pcm, words)
 
     def emit_ready():
         # Sentence i is [starts[i], starts[i + 1]); send it once it is decoded to its end.
-        while emitted[0] + 1 < len(starts):
+        while emitted[0] < len(groups) and emitted[0] + 1 < len(starts):
             end = _offset_bytes(starts[emitted[0] + 1])
             if decoder.length() < end:
                 break
-            speech.put(decoder.slice(_offset_bytes(starts[emitted[0]]), end))
+            emit(emitted[0], decoder.slice(_offset_bytes(starts[emitted[0]]), end))
             emitted[0] += 1
 
+    def boundary(seconds, word):
+        placed = aligner.feed(seconds, word)
+        if placed is None or placed[0] <= first[0]:
+            return
+        begin = line_start(placed[0])
+        if begin is None or begin < starts[-1] + MIN_SENTENCE_SECONDS:
+            return  # too close to the last cut: this line joins the open sentence
+        close(placed[0])
+        starts.append(begin)
+
     async def stream():
-        parts = edge_tts.Communicate(text, voice, rate=rate).stream().__aiter__()
+        parts = _communicate(edge_tts, text, voice, rate).stream().__aiter__()
         while True:
             try:
                 part = await asyncio.wait_for(parts.__anext__(), timeout=IDLE_TIMEOUT)
@@ -591,16 +708,10 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
             if part["type"] == "audio":
                 audio.extend(part["data"])
                 decoder.write(part["data"])
-            elif part["type"] == "SentenceBoundary":
-                offset = part["offset"] / 10_000_000
-                label = part.get("text", "").strip()
-                if speech.lines and offset >= starts[-1] + MIN_SENTENCE_SECONDS:
-                    starts.append(offset)
-                    speech.lines.append(label)
-                elif speech.lines:
-                    speech.lines[-1] += " " + label
-                else:
-                    speech.lines.append(label)
+            elif part["type"] in ("WordBoundary", "SentenceBoundary"):
+                if part["type"] == "WordBoundary":
+                    heard_words[0] = True
+                boundary(part["offset"] / 10_000_000, part.get("text", ""))
             emit_ready()
 
     try:
@@ -612,10 +723,11 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
     if not audio:
         raise RuntimeError("Edge TTS sent no audio")
     emit_ready()
-    speech.put(decoder.slice(_offset_bytes(starts[emitted[0]])))  # the last sentence runs to the end of the audio
+    close(len(candidates))
+    emit(emitted[0], decoder.slice(_offset_bytes(starts[emitted[0]])))  # the last sentence runs to the end of the audio
     with store.state_lock():
         current = store.load_state()
         if (initial.get("record_history", True) and current.get("record_history", True)
                 and initial.get("history_epoch") == current.get("history_epoch")):
-            _save_cache(mp3_path, meta_path, audio, starts, speech.lines)
+            _save_cache(mp3_path, meta_path, audio, starts, speech.lines, word_lists)
     return True
