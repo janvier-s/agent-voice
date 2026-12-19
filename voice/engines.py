@@ -150,7 +150,10 @@ def sentences(text):
     start = 0
     for end in re.finditer(r"""(?:[.!?]+["'”’)]*(?=\s|$)|[。！？]+[”’」]*|\n+)""", text):
         line = text[start:end.end()].strip()
-        if re.search(r"(?i)\b(?:mr|mrs|ms|dr|prof|sr|jr|e\.g|i\.e|[A-Z])\.$", line):
+        if re.search(r"(?i)\b(?:mr|mrs|ms|dr|prof|sr|jr|vs|etc|approx|e\.g|i\.e|[A-Z])\.$", line):
+            continue
+        # A sentence never goes on in lowercase: "in 52. and make", "v1.2. then" stay one line.
+        if not end.group(0).startswith("\n") and re.match(r"\s*[a-z]", text[end.end():]):
             continue
         if line:
             result.append(line)

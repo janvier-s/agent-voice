@@ -38,10 +38,22 @@ _UUID = re.compile(
     r"(?:\b[A-Za-z][\w-]*[:=]\s?)?\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
 # Commit hashes and hex IDs: 7 or more hex digits mixing letters and digits.
-_HEX_ID = re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b|\b(?=[0-9A-F]*\d)(?=[0-9A-F]*[A-F])[0-9A-F]{7,64}\b")
+# IDs stand alone: never the tail of a hyphenated or dotted name ("52.03-video-controls").
+_ALONE = r"(?<![\w.-])"
+_END = r"(?![\w-]|\.\w)"
+_HEX_ID = re.compile(_ALONE + r"(?:(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}|(?=[0-9A-F]*\d)(?=[0-9A-F]*[A-F])[0-9A-F]{7,64})" + _END)
 # Prefixed IDs (task_a80ae1a39ab4, msg_f5845d2c20a6) and long random tokens.
-_PREFIXED_ID = re.compile(r"\b[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*[_-](?=[a-z0-9]*\d)[a-z0-9]{6,}\b")
-_RANDOM_ID = re.compile(r"\b(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[A-Za-z0-9_-]{20,}\b")
+_PREFIXED_ID = re.compile(_ALONE + r"[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*[_-](?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{6,}" + _END)
+_RANDOM_TOKEN = re.compile(_ALONE + r"[A-Za-z0-9_-]{20,}" + _END)
+
+
+def _random_id(match):
+    """Long tokens are IDs only when a part of them is a random-looking mix of letters and
+    digits; a long hyphenated name such as 03-instagram-video-controls is read."""
+    for part in re.split(r"[-_]", match.group(0)):
+        if len(part) >= 12 and len(re.findall(r"\d", part)) >= 3 and re.search(r"[A-Za-z]", part):
+            return True
+    return False
 _ARROW = re.compile(r"\s*(?:<-+>|<=+>|-{1,2}>|={1,2}>|<-{1,2}(?!-)|[\u2190-\u21ff\u27f0-\u27ff\u2900-\u297f\u2794-\u27bf\u2b05-\u2b07\u2b60-\u2bff])\s*")
 _EMOJI = re.compile(
     "[\U0001f000-\U0001faff\U0001fc00-\U0001ffff\u2600-\u27bf\u2b00-\u2b5f\u2300-\u23ff\u2190-\u21ff"
@@ -100,16 +112,16 @@ def _says_something(words):
 def _strip_ids(text, mark=" "):
     text = _UUID.sub(mark, text)
     text = _PREFIXED_ID.sub(mark, text)
-    text = _RANDOM_ID.sub(mark, text)
+    text = _RANDOM_TOKEN.sub(lambda m: mark if _random_id(m) else m.group(0), text)
     return _HEX_ID.sub(mark, text)
 
 
 def _tidy(line):
     # \x04 marks something left out; a word that only introduced it goes too ("as 499ec3d").
     line = re.sub(r"(?i)(?:\s+(?:as|at|via|from|in|on|see|of))?\s*\x04(?:\s*\x04)*", " ", line)
-    line = re.sub(r"[(\[]\s*[,;:]?\s*[)\]]", " ", line)  # brackets emptied by removed links or IDs
+    line = re.sub(r"[(\[]\s*[^\w\s()\[\]]{0,3}\s*[)\]]", " ", line)  # brackets left with no words: "(/)", "( , )"
     line = re.sub(r"[ \t]+", " ", line)
-    line = re.sub(r"\s+([,.;:!?)])", r"\1", line)
+    line = re.sub(r"\s+([,.;:!?)])(?=\W|$)", r"\1", line)  # never ".gitignore" onto the word before
     line = re.sub(r"([,;:])(?:\s*[,;:])+", r"\1", line)
     line = re.sub(r"[,;:]+([.!?])", r"\1", line)
     line = re.sub(r"^[\s,;:]+|[\s,;]+$", "", line)

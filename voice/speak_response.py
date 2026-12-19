@@ -25,6 +25,8 @@ import argparse
 import hashlib
 import json
 import os
+import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -194,28 +196,71 @@ def _reply_and_prompt(data, is_agy):
     return reply, user_text
 
 
+SHORT_WINDOW = 60  # seconds: a short reply ("Done.") may honestly come twice after a minute
+LONG_WINDOW = 30 * 60  # a long reply is one turn for half an hour, however long it plays
+LONG_REPLY = 120  # normalized characters from which head and tail identify a turn
+EDGE = 120  # characters hashed at each end
+
+
+def _fingerprint(prose):
+    """Hashes that identify a turn whichever way it arrived. The hook may carry only the final
+    text while Orca's chat carries earlier notes too, and markup or spacing can differ, so the
+    text is reduced to lowercase letters and digits, and its first and last EDGE characters are
+    hashed as well. Only hashes are kept: no reply text is stored."""
+    norm = re.sub(r"[^0-9a-z]+", "", str(prose or "").lower())
+    head = response_hash(norm[:EDGE]) if len(norm) >= LONG_REPLY else ""
+    tail = response_hash(norm[-EDGE:]) if len(norm) >= LONG_REPLY else ""
+    return response_hash(norm), head, tail, len(norm) >= LONG_REPLY
+
+
+def _same_turn(row, digest, head, tail):
+    if row["hash"] == digest:
+        return True
+    return bool(head) and (row.get("head") == head or row.get("tail") == tail)
+
+
 def duplicate_delivery(data, prose):
-    """Match CLI and hook deliveries once, even when other agents finish in between."""
+    """True when this turn was already delivered: by the agent's Stop hook and Orca's chat
+    poller (in either order, with different text), by a repeated hook, or again after the
+    first reading ended. One turn is read once."""
     now = time.time()
     cli = bool(data.get("orcaCapture"))
-    digest = response_hash(prose)
+    digest, head, tail, long = _fingerprint(prose)
     identity = response_hash(str(data.get("messageID", ""))) if cli else ""
     cwd = os.path.normcase(os.path.realpath(data["cwd"])) if data.get("cwd") else ""
+    where = response_hash(cwd) if cwd else ""
+    # The hook runs in the agent's folder, the poller names the workspace: one may hold the other.
+    around = [response_hash(str(folder)) for folder in [pathlib.Path(cwd), *pathlib.Path(cwd).parents][:8]] if cwd else []
+
+    def near(row):
+        return not row["cwd"] or not where or row["cwd"] in around or where in row.get("up", [])
+
     with store.state_lock():
         state = store.load_state()
-        recent = [row for row in state.get("recent_deliveries", []) if now - row["time"] < 60]
-        if cli and any(row["id"] == identity for row in recent):
-            return True
-        other = next((row for row in reversed(recent) if row["hash"] == digest
-                      and bool(row["id"]) != cli and not row.get("paired")
-                      and (not row["cwd"] or not cwd or row["cwd"] == response_hash(cwd))), None)
+        recent = [row for row in state.get("recent_deliveries", [])
+                  if now - row["time"] < (LONG_WINDOW if row.get("long") else SHORT_WINDOW)]
+        duplicate = cli and any(row["id"] == identity for row in recent)
+        other = None
+        if not duplicate:
+            for row in reversed(recent):
+                if not _same_turn(row, digest, head, tail):
+                    continue
+                if long:
+                    duplicate = True  # a long reply is never read twice, whichever path repeats it
+                elif bool(row["id"]) != cli and not row.get("paired") and near(row):
+                    other = row
+                elif not cli and not row["id"] and row["cwd"] == where:
+                    duplicate = True  # the same hook firing twice for one turn
+                if duplicate or other:
+                    break
         if other:
             other["paired"] = True
-        recent.append({"time": now, "hash": digest, "cwd": response_hash(cwd) if cwd else "",
-                       "id": identity, "paired": bool(other)})
+            duplicate = True
+        recent.append({"time": now, "hash": digest, "head": head, "tail": tail, "long": long,
+                       "cwd": where, "up": around, "id": identity, "paired": bool(other)})
         state["recent_deliveries"] = recent[-64:]
         store.save_state(state)
-        return bool(other)
+        return duplicate
 
 
 def hook_mode():
