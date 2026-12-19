@@ -80,21 +80,6 @@
         "id": "agent-voice.next",
         "title": "AgentVoice: Next Sentence",
         "when": "global"
-      },
-      {
-        "id": "agent-voice.play-pause",
-        "title": "AgentVoice: Play or Pause",
-        "when": "global"
-      },
-      {
-        "id": "agent-voice.previous",
-        "title": "AgentVoice: Previous Sentence",
-        "when": "global"
-      },
-      {
-        "id": "agent-voice.next",
-        "title": "AgentVoice: Next Sentence",
-        "when": "global"
       }
     ],
     "keybindings": [
