@@ -47,6 +47,11 @@
         "when": "global"
       },
       {
+        "id": "agent-voice.status-action",
+        "title": "AgentVoice: Status Bar Action (pause, resume or toggle auto-read)",
+        "when": "global"
+      },
+      {
         "id": "agent-voice.test",
         "title": "AgentVoice: Test Current Voice",
         "when": "global"
@@ -142,20 +147,20 @@
     "statusBarItems": [
       {
         "id": "agent-voice-toggle",
-        "text": "Voice: ON",
-        "icon": "play",
-        "tone": "success",
+        "text": "",
+        "icon": "bot",
+        "tone": "neutral",
         "alignment": "right",
-        "tooltip": "Toggle AgentVoice readback (Ctrl+Alt+V, Cmd+Option+V on macOS)",
-        "command": "agent-voice.toggle"
+        "tooltip": "AgentVoice: click to pause, resume or turn auto-read on or off",
+        "command": "agent-voice.status-action"
       },
       {
         "id": "agent-voice-stop",
-        "text": "Stop TTS",
+        "text": "",
         "icon": "stop",
         "tone": "neutral",
         "alignment": "right",
-        "tooltip": "Silence current voice playback (Ctrl+Alt+Shift+K, Cmd+Option+Shift+K on macOS)",
+        "tooltip": "Stop reading and clear the queue (Ctrl+Alt+Shift+K, Cmd+Option+Shift+K on macOS)",
         "command": "agent-voice.stop"
       }
     ],

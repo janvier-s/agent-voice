@@ -52,6 +52,8 @@ export type PlaybackStatus = {
   entry?: string | null
   /** Label given to `voice.speakText`, e.g. a verse reference. */
   label?: string
+  /** Workspace (or folder) name an automatic reply came from. */
+  workspace?: string
   /**
    * Milliseconds of the current sentence (`lines[sentence - 1]`) actually heard, from the PCM
    * ffplay has played, at 1x audio time. Never decreases within a sentence; restarts at the

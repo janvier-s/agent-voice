@@ -77,7 +77,7 @@ OpenCode does not use this Stop hook; it uses the bundled event plugin above.
 ## Controls
 
 - **Sidebar:** Open AgentVoice from the right-sidebar activity bar. The **Read again** card lists recent replies and prompts with a **Read** button, plus **Read last reply**, **Read last prompt**, and **Read selected text**.
-- **Status bar:** Click `Voice: Andrew` / `Voice: OFF` to toggle readback, or `Stop TTS` to cancel current and queued playback.
+- **Status bar:** one item that follows what AgentVoice is doing. Idle with auto-read on, it is just a bot icon; with auto-read off (or paused because the panel is hidden) it says `Off`. While reading it shows the workspace (with `+N` when N replies are queued) and a click pauses; `Paused` resumes on click. Voice setup and setup errors show in the warning tone, and a click opens the right sidebar if the panel is not showing. When idle, a click turns auto-read on or off. A small stop button appears only while reading. The tooltip shows the full state and the hotkeys.
 - **Shortcuts:** see [Keyboard shortcuts](#keyboard-shortcuts).
 
 ### Keyboard shortcuts

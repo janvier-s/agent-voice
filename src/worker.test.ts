@@ -751,7 +751,7 @@ test('panel heartbeats keep it visible, silence or a debounced hide report hides
 test('a hidden panel pauses auto-read: queue cleared, status bar and activity follow, enabled kept', async () => {
   const saved = { ...main.PANEL_TIMING }
   Object.assign(main.PANEL_TIMING, { silenceMs: 400, hideDebounceMs: 50 })
-  const dir = stateDir('agent-voice-hidden-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  const dir = stateDir('agent-voice-hidden-', { ...main.DEFAULT_STATE, voice: 'system:Fixture', opencode_integration: false, focused_workspace_only: false })
   try {
     assert.equal(main.DEFAULT_STATE.read_when_hidden, false)
     assert.equal(main.SETTING_KEYS.read_when_hidden, 'readWhenSidebarHidden')
@@ -760,7 +760,7 @@ test('a hidden panel pauses auto-read: queue cleared, status bar and activity fo
     assert.equal(host.data().settings.readWhenSidebarHidden, false)
     const enabledWrites = () => host.calls.filter((call) => call.method === 'settings.set' && (call.params as { key?: string })?.key === 'enabled').length
     const startupWrites = enabledWrites()  // the first sync mirrors every setting once
-    const bar = () => host.callsOf('statusBar.update').at(-1) as { text: string; tooltip: string; tone: string }
+    const bar = () => (host.callsOf('statusBar.update') as { id: string; text: string; tooltip: string; tone: string }[]).filter((item) => item.id === 'agent-voice-toggle').at(-1)!
     const activity = () => host.data().storage.voiceActivity as { panelVisible?: boolean; autoReadActive?: boolean } | undefined
     const until = async (check: () => boolean) => { for (let i = 0; i < 80 && !check(); i++) await sleep(50) }
     const waiting = () => spawnSync('python3', ['-c', 'import playqueue; print(len(playqueue.waiting()))'], { cwd: dir, encoding: 'utf8' }).stdout.trim()
@@ -768,7 +768,7 @@ test('a hidden panel pauses auto-read: queue cleared, status bar and activity fo
     assert.deepEqual(await worker.request('voice.panelVisible', { visible: true }), { ok: true })
     await until(() => activity()?.panelVisible === true)
     assert.equal(activity()?.autoReadActive, true)
-    assert.match(bar().text, /^Voice: (?!OFF)/)
+    assert.equal(bar().text, '')
 
     spawnSync('python3', ['-c', 'import playqueue; playqueue.add("q1", session="s", preview="x")'], { cwd: dir })
     assert.equal(waiting(), '1')
@@ -780,16 +780,16 @@ test('a hidden panel pauses auto-read: queue cleared, status bar and activity fo
     assert.equal(activity()?.panelVisible, false)
     await until(() => waiting() === '0')
     assert.equal(waiting(), '0')
-    await until(() => bar().text === 'Voice: OFF')
-    assert.equal(bar().text, 'Voice: OFF')
+    await until(() => bar().text === 'Off')
+    assert.equal(bar().text, 'Off')
     assert.equal(bar().tone, 'neutral')
-    assert.equal(bar().tooltip, main.HIDDEN_TOOLTIP)
+    assert.ok(bar().tooltip.includes(main.HIDDEN_TOOLTIP))
 
     // Keep reading when the sidebar is collapsed overrides the hidden panel.
     spawnSync('python3', [join(dir, 'speak_response.py'), '--write-state'], { input: JSON.stringify({ read_when_hidden: true }) })
     await until(() => host.data().settings.readWhenSidebarHidden === true && activity()?.autoReadActive === true)
     assert.equal(activity()?.autoReadActive, true)
-    assert.match(bar().text, /^Voice: (?!OFF)/)
+    assert.equal(bar().text, '')
 
     // Shown again: visible, nothing replayed, enabled still untouched.
     await worker.request('voice.panelVisible', { visible: true })
@@ -801,6 +801,57 @@ test('a hidden panel pauses auto-read: queue cleared, status bar and activity fo
     await worker.deactivate()
   } finally {
     Object.assign(main.PANEL_TIMING, saved)
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('one status bar item shows the state in effect, with a stop button only while reading', () => {
+  const state = { ...main.DEFAULT_STATE }
+  const idle = { playback: { phase: 'idle' as const }, setup: { phase: 'idle' as const } }
+  const view = (s: typeof state, visible: boolean, status: Parameters<typeof main.statusBarView>[2]) => main.statusBarView(s, visible, status)
+
+  const on = view(state, true, idle)
+  assert.deepEqual([on.main.text, on.main.icon, on.main.tone], ['', 'bot', 'neutral'])
+  assert.equal(on.stop.visible, false)
+  assert.ok(on.main.tooltip.includes(main.HOTKEYS_HINT))
+  assert.deepEqual([view({ ...state, enabled: false }, true, idle).main.text, view({ ...state, enabled: false }, true, idle).main.tone], ['Off', 'neutral'])
+  // Panel hidden: muted unless Keep reading when the sidebar is collapsed.
+  assert.equal(view(state, false, idle).main.text, 'Off')
+  assert.ok(view(state, false, idle).main.tooltip.includes(main.HIDDEN_TOOLTIP))
+  assert.equal(view({ ...state, read_when_hidden: true }, false, idle).main.text, '')
+
+  const playing = { phase: 'playing' as const, workspace: 'agent-voice-opencode-long-name', preview: 'Done.', queued: 2 }
+  const reading = view(state, true, { playback: playing, setup: { phase: 'idle' } })
+  assert.equal(reading.main.text, 'agent-voice-ope\u2026 +2')
+  assert.deepEqual([reading.main.icon, reading.main.tone, reading.stop.visible], ['pause', 'accent', true])
+  assert.match(reading.main.tooltip, /2 replies queued/)
+  const paused = view(state, true, { playback: { ...playing, paused: true, queued: 0 }, setup: { phase: 'idle' } })
+  assert.deepEqual([paused.main.text, paused.main.icon], ['Paused', 'play'])
+
+  const setup = view(state, true, { playback: { phase: 'idle' }, setup: { phase: 'downloading', progress: 0.5 } })
+  assert.deepEqual([setup.main.text, setup.main.tone], ['Setting up voice 50%', 'warning'])
+  const failed = view(state, true, { playback: { phase: 'idle' }, setup: { phase: 'error', message: 'Could not download the Piper voice model' } })
+  assert.equal(failed.main.tone, 'warning')
+  assert.ok(failed.main.text.length <= 24)
+  for (const v of [on, reading, paused, setup, failed]) assert.ok(!/AgentVoice/.test(v.main.text))
+})
+
+test('the status bar click pauses, resumes or toggles auto-read by state', async () => {
+  const dir = stateDir('agent-voice-bar-', { ...main.DEFAULT_STATE, voice: 'system:Fixture', opencode_integration: false, focused_workspace_only: false })
+  try {
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    const items = host.callsOf('statusBar.update') as { id: string; visible?: boolean }[]
+    assert.ok(items.some((item) => item.id === 'agent-voice-stop' && item.visible === false))
+    assert.equal(await worker.command('agent-voice.status-action'), 'AgentVoice OFF')
+    assert.equal(host.data().settings.enabled, false)
+    assert.match(String(await worker.command('agent-voice.status-action')), /^AgentVoice ON/)
+    writeFileSync(join(dir, '.voice-status.json'), JSON.stringify({ phase: 'playing', pid: process.pid, workspace: 'scratch' }), 'utf8')
+    writeFileSync(join(dir, 'speak_response.py'), 'import sys\nprint({"--pause": "Paused.", "--resume": "Resumed."}.get(sys.argv[1], ""))\n', 'utf8')
+    assert.equal(await worker.command('agent-voice.status-action'), 'Paused.')
+    assert.equal(worker.refusals.length, 0)
+    await worker.deactivate()
+  } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })

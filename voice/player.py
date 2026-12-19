@@ -891,6 +891,8 @@ def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entr
         status = {"source": source, "voice": voice, "preview": " ".join(prose.split())[:90] if state.get("record_history", True) else "", "entry": entry or None}
         if label:
             status["label"] = label
+        if source in AUTOMATIC and (workspace or cwd):
+            status["workspace"] = re.split(r"[\\/]", (workspace or cwd).rstrip("/\\"))[-1]
         _seek_path(os.getpid()).unlink(missing_ok=True)
         store.write_status("playback", dict(status, phase="loading"))
         started = time.monotonic()

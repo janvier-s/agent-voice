@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type SpeakResult } from './protocol'
+import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type SpeakResult, type VoiceStatus } from './protocol'
 import { PIPER_PREFIX, RATES, VOICES, isLocal } from './voices'
 import {
   AgentCapture,
@@ -92,19 +92,84 @@ export function autoReadActive(state: SyncedState, panelVisible: boolean): boole
 export const HIDDEN_TOOLTIP =
   'Auto-read pauses while the AgentVoice panel is hidden (Settings: Keep reading when the sidebar is collapsed)'
 
-async function refreshStatusBar(orca: OrcaWorkerApi, state: SyncedState, panelVisible = panel?.visible ?? true): Promise<void> {
+type BarIcon = 'bot' | 'pause' | 'play' | 'stop' | 'download' | 'warning'
+type BarTone = 'neutral' | 'accent' | 'warning'
+export type BarItem = { id: string; text: string; icon: BarIcon; tone: BarTone; tooltip: string; visible?: boolean }
+
+const MOD = process.platform === 'darwin' ? 'Cmd' : 'Ctrl'
+export const HOTKEYS_HINT = `${MOD}+Alt+K play/pause, ${MOD}+Alt+Shift+K stop, ${MOD}+Alt+V auto-read on/off.`
+
+function clip(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}\u2026` : clean
+}
+
+/**
+ * The single status bar item (plus a stop button shown only while reading), from the state in
+ * effect. Orca fixes an item's command in the manifest, so its command
+ * (agent-voice.status-action) acts by state: pause, resume, open the panel, or toggle auto-read.
+ */
+export function statusBarView(state: SyncedState, panelVisible: boolean, status: VoiceStatus): { main: BarItem; stop: BarItem } {
   const on = autoReadActive(state, panelVisible)
-  await orca.host.call('statusBar.update', {
-    id: 'agent-voice-toggle',
-    text: on ? `Voice: ${voiceDisplayName(state.voice)}` : 'Voice: OFF',
-    icon: on ? 'play' : 'pause',
-    tone: on ? 'success' : 'neutral',
-    tooltip: on
-      ? `AgentVoice ON (${voiceDisplayName(state.voice)} at ${speedLabel(state.rate)}). Click or ${TOGGLE_HOTKEY} to mute.`
-      : state.enabled
-        ? HIDDEN_TOOLTIP
-        : `AgentVoice OFF. Click or ${TOGGLE_HOTKEY} to enable.`
-  })
+  const playback = status.playback
+  const setup = status.setup
+  const queued = playback.queued ?? playback.queue?.length ?? 0
+  const more = queued > 0 ? ` +${queued}` : ''
+  const queueLine = queued > 0 ? ` ${queued} repl${queued === 1 ? 'y' : 'ies'} queued.` : ''
+  const voice = `${voiceDisplayName(state.voice)} at ${speedLabel(state.rate)}`
+  const autoLine = on
+    ? `Auto-read on (${voice}).`
+    : state.enabled
+      ? `${HIDDEN_TOOLTIP}.`
+      : 'Auto-read off.'
+  const what = playback.label || playback.workspace || ''
+  const reading = playback.phase !== 'idle'
+  let main: BarItem
+  if (setup.phase === 'installing' || setup.phase === 'downloading') {
+    const pct = setup.phase === 'downloading' && typeof setup.progress === 'number' ? ` ${Math.round(setup.progress * 100)}%` : ''
+    main = { id: 'agent-voice-toggle', text: `Setting up voice${pct}`, icon: 'download', tone: 'warning',
+      tooltip: `AgentVoice: setting up ${voiceDisplayName(setup.voice || state.voice)}. Click to open the panel. ${autoLine} ${HOTKEYS_HINT}` }
+  } else if (setup.phase === 'error' && !reading) {
+    main = { id: 'agent-voice-toggle', text: clip(setup.message || 'Voice setup failed', 24), icon: 'warning', tone: 'warning',
+      tooltip: `AgentVoice: ${setup.message || 'voice setup failed'}. Click to open the panel. ${autoLine} ${HOTKEYS_HINT}` }
+  } else if (playback.phase === 'loading') {
+    main = { id: 'agent-voice-toggle', text: `${clip(what || 'Preparing', 16)}${more}`, icon: 'pause', tone: 'accent',
+      tooltip: `AgentVoice: preparing ${what ? `a reply from ${what}` : 'speech'}.${queueLine} ${autoLine} ${HOTKEYS_HINT}` }
+  } else if (playback.phase === 'playing' && playback.paused) {
+    main = { id: 'agent-voice-toggle', text: `Paused${more}`, icon: 'play', tone: 'neutral',
+      tooltip: `AgentVoice: paused${what ? ` (${what})` : ''}. Click to resume.${queueLine} ${autoLine} ${HOTKEYS_HINT}` }
+  } else if (playback.phase === 'playing') {
+    main = { id: 'agent-voice-toggle', text: `${clip(what || 'Reading', 16)}${more}`, icon: 'pause', tone: 'accent',
+      tooltip: `AgentVoice: reading${what ? ` from ${what}` : ''}${playback.preview ? `: "${clip(playback.preview, 60)}"` : ''}. Click to pause.${queueLine} ${autoLine} ${HOTKEYS_HINT}` }
+  } else if (on) {
+    main = { id: 'agent-voice-toggle', text: '', icon: 'bot', tone: 'neutral',
+      tooltip: `AgentVoice: ${autoLine} Click to turn auto-read off.${queueLine} ${HOTKEYS_HINT}` }
+  } else {
+    main = { id: 'agent-voice-toggle', text: 'Off', icon: 'bot', tone: 'neutral',
+      tooltip: `AgentVoice: ${autoLine} ${state.enabled ? 'Click to turn auto-read off.' : 'Click to turn auto-read on.'} ${HOTKEYS_HINT}` }
+  }
+  const stop: BarItem = { id: 'agent-voice-stop', text: '', icon: 'stop', tone: 'neutral', visible: reading,
+    tooltip: `Stop reading and clear the queue (${MOD}+Alt+Shift+K)` }
+  return { main, stop }
+}
+
+const barShown = new Map<string, string>()
+
+/** Updates the status bar items when what they show changed. */
+async function refreshStatusBar(orca: OrcaWorkerApi, state: SyncedState, panelVisible = panel?.visible ?? true,
+  status: VoiceStatus | null = null): Promise<void> {
+  const view = statusBarView(state, panelVisible, status ?? readVoiceStatus(active?.dir ?? defaultVoiceDir()))
+  for (const item of [view.main, view.stop]) {
+    const json = JSON.stringify(item)
+    if (barShown.get(item.id) === json) continue
+    barShown.set(item.id, json)
+    try {
+      await orca.host.call('statusBar.update', item)
+    } catch (err) {
+      barShown.delete(item.id)
+      throw err
+    }
+  }
 }
 
 /** Heartbeat timings; tests shorten them. */
@@ -458,6 +523,9 @@ class ActivityFeed {
   /** Panel visibility and the effective auto-read state, published with the activity. */
   panelState: () => { panelVisible: boolean; autoReadActive: boolean } = () => ({ panelVisible: true, autoReadActive: true })
 
+  /** Called with every status read, so the status bar follows playback. */
+  onStatus: (status: VoiceStatus) => void = () => {}
+
   /** Publish now (something outside the watched files changed). */
   nudge(): void {
     if (this.timer) void this.tick()
@@ -558,6 +626,7 @@ class ActivityFeed {
       platform: process.platform,
       ...this.panelState()
     }
+    this.onStatus(status)
     const json = JSON.stringify(activity)
     if (json === this.published) return
     this.published = json
@@ -693,6 +762,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }).catch((err) => orca.log(`Panel visibility error: ${String(err)}`))
   })
   panel = visibility
+  activity.onStatus = (status) => {
+    if (sync.current) void refreshStatusBar(orca, sync.current, visibility.visible, status).catch(() => {})
+  }
   activity.panelState = () => {
     const state = sync.current
     return { panelVisible: visibility.visible, autoReadActive: state ? autoReadActive(state, visibility.visible) : visibility.visible }
@@ -789,11 +861,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('voice.resume', () => speak(sync.dir, ['--resume'], 'Resumed.'))
   orca.panels.handle('voice.speakLast', async (input) => speakLast(input?.role === 'user' ? 'user' : 'assistant'))
 
-  orca.commands.register('agent-voice.toggle', async () => {
+  const toggle = async () => {
     const next: VoiceState = await toggleVoiceState(sync.dir, 'enabled')
     await sync.schedule()
     return next.enabled ? `AgentVoice ON (${voiceDisplayName(next.voice)} at ${speedLabel(next.rate)})` : 'AgentVoice OFF'
-  })
+  }
+  orca.commands.register('agent-voice.toggle', toggle)
   orca.commands.register('agent-voice.stop', async () => (await stop('Stop command or hotkey')).message)
   orca.commands.register('agent-voice.test', async () => (await testVoice()).message)
   orca.commands.register('agent-voice.speak-selection', async () => (await speakSelection()).message)
@@ -816,6 +889,25 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       : 'Nothing is playing.'
   orca.commands.register('agent-voice.previous', () => step('-1', 'Previous sentence.'))
   orca.commands.register('agent-voice.next', () => step('1', 'Next sentence.'))
+  // The status bar item's click: what it does follows what the item shows.
+  orca.commands.register('agent-voice.status-action', async () => {
+    const status = readVoiceStatus(sync.dir)
+    const { playback, setup } = status
+    if (setup.phase === 'installing' || setup.phase === 'downloading' || (setup.phase === 'error' && playback.phase === 'idle')) {
+      if (!visibility.visible) {
+        // No API opens a plugin panel; opening the right sidebar is the closest.
+        await orca.host.call('commands.run', { action: 'sidebar.right.toggle' }).catch(() => undefined)
+      }
+      return setup.phase === 'error' ? setup.message || 'Voice setup failed.' : 'Setting up voice.'
+    }
+    if (playback.phase === 'loading') return 'Preparing.'
+    if (playback.phase === 'playing') {
+      return playback.paused
+        ? (await speak(sync.dir, ['--resume'], 'Resumed.')).message
+        : (await speak(sync.dir, ['--pause'], 'Paused.')).message
+    }
+    return toggle()
+  })
   orca.commands.register('agent-voice.skip', async () => (await skip()).message)
   orca.commands.register('agent-voice.clear-queue', async () => (await clearQueue()).message)
 }
@@ -830,6 +922,7 @@ export function deactivate(): void {
   active = null
   feed?.dispose()
   feed = null
+  barShown.clear()
   panel?.dispose()
   panel = null
   workspaces = null
