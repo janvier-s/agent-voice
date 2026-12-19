@@ -373,6 +373,7 @@ function renderTabs(): void {
 
 function renderHeader(): void {
   $<HTMLInputElement>('auto-read').checked = config.enabled
+  setIcon($('autoread-icon'), config.enabled ? 'volume-2' : 'volume-x')
 }
 
 // ---------- player bar ----------

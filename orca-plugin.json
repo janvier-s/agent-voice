@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-voice",
   "name": "AgentVoice",
-  "version": "1.25.20",
+  "version": "1.25.21",
   "icon": "images/icon.png",
   "license": "MIT",
   "description": "Hear your coding agents' replies read aloud while you keep working, in natural voices that run offline or online. Follow along word by word, click any sentence to jump there, and replay anything from History.",

@@ -743,3 +743,5 @@ kbd {
   background-clip: content-box;
 }
 *::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--fg) 42%, transparent); background-clip: content-box; }
+
+.autoread [data-icon] svg, #autoread-icon svg { width: 16px; height: 16px; }

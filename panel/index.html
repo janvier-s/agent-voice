@@ -10,7 +10,7 @@
     <div class="app">
       <header class="topbar">
         <div class="brand"><span class="brand-icon" data-icon="agent-voice"></span><h1>AgentVoice</h1></div>
-        <label class="autoread" title="Read new agent replies aloud as they arrive">
+        <label class="autoread" title="Read new agent replies aloud as they arrive"><span id="autoread-icon" data-icon="volume-2" aria-hidden="true"></span>
           <span>Auto-read</span>
           <input id="auto-read" class="switch" type="checkbox" role="switch" />
         </label>
@@ -138,7 +138,7 @@
             <div id="cleanup"></div>
           </div>
 
-          <div class="egg"><button id="verse" class="egg-btn" type="button" title="A verse" aria-label="Read a verse">&#x271D;</button></div>
+          <div class="egg"><button id="verse" class="egg-btn" type="button" title="A verse" aria-label="Read a verse"><span data-icon="latin-cross"></span></button></div>
         </section>
       </main>
 
@@ -162,7 +162,7 @@
               <button id="prev" class="icon-btn" type="button" aria-label="Previous sentence" title="Previous sentence"><span data-icon="skip-back"></span></button>
               <button id="stop" class="icon-btn" type="button" aria-label="Stop" title="Stop"><span data-icon="square"></span></button>
               <button id="next" class="icon-btn" type="button" aria-label="Next sentence" title="Next sentence"><span data-icon="skip-forward"></span></button>
-              <button id="skip" class="icon-btn skip-btn" type="button" aria-label="Skip to the next reply" hidden><span data-icon="fast-forward"></span><span id="queue-badge" class="badge" aria-hidden="true"></span></button>
+              <button id="skip" class="icon-btn skip-btn" type="button" aria-label="Skip to the next reply" hidden><span data-icon="list-end"></span><span id="queue-badge" class="badge" aria-hidden="true"></span></button>
             </div>
             <div class="extras" role="group" aria-label="Playback options">
               <button id="speed-btn" class="icon-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="speed-pop" data-pop="speed"><span data-icon="gauge"></span></button>
