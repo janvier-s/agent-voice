@@ -3,7 +3,6 @@ import {
   Badge,
   Box,
   Button,
-  Field,
   Heading,
   List,
   ListItem,
@@ -266,21 +265,19 @@ function PlaybackView({ activity, busy }: { activity: Activity; busy: boolean })
   const playing = playback.phase === 'playing'
   return (
     <Stack gap="xs">
-      <Row gap="sm" align="center" justify="between">
-        <Box grow>{status}</Box>
-        <Row gap="xs" align="center">
+      {status}
+        <Row gap="sm" justify="center" align="center">
           {playing ? <Button size="sm" tooltip="Previous sentence" variant="outline" onPress={() => void playbackRequest('voice.previous')}>Prev</Button> : null}
           {playing ? (
             playback.paused ? (
-              <IconButton icon="play" label="Resume" variant="outline" onPress={() => void playbackRequest('voice.resume')} />
+              <IconButton icon="play" label="Resume" variant="solid" onPress={() => void playbackRequest('voice.resume')} />
             ) : (
-              <IconButton icon="pause" label="Pause" variant="outline" onPress={() => void playbackRequest('voice.pause')} />
+              <IconButton icon="pause" label="Pause" variant="solid" onPress={() => void playbackRequest('voice.pause')} />
             )
           ) : null}
           {playing ? <IconButton icon="next" label="Next sentence" variant="outline" disabled={!playback.estimated && playback.sentence === playback.sentences && !!playback.sentences} onPress={() => void playbackRequest('voice.next')} /> : null}
           <IconButton icon="stop" label="Stop" variant="outline" onPress={() => void stopVoice()} disabled={busy} />
         </Row>
-      </Row>
       {playing && playback.lines?.length && playback.pid ? (
         <Box maxHeight={154} scroll="y">
           <List label="Now reading">
@@ -378,6 +375,7 @@ export function setup(ctx: PanelContext): void {
 const PANEL_RATES = new Set(['-25%', '+0%', '+32%', '+50%', '+64%', '+100%'])
 
 type Cleanup = { phase: 'idle' | 'confirm' | 'running' | 'done' | 'error'; message?: string }
+const browsing = atom<boolean>(false)
 const cleanup = atom<Cleanup>({ phase: 'idle' })
 
 async function prepareUninstall(): Promise<void> {
@@ -424,6 +422,7 @@ export default function Panel() {
   const history = read(historyState)
   const activity = read(activityState)
   const view = read(viewState)
+  const browse = read(browsing)
   const extras = activity.extraVoices ?? []
   const engineOf = (id: string) => extras.find(v => v.id === id)?.engine ??
     (id.startsWith('kokoro:') ? 'kokoro' : id.startsWith('system:') ? 'system' : isLocal(id) ? 'piper' : 'edge')
@@ -501,11 +500,19 @@ export default function Panel() {
         open={view.voiceOpen}
         onToggle={(open) => updateView({ voiceOpen: open })}
       >
-        <Stack gap="md">
-          <Field label="Engine">
-            <Select label="Engine" labelHidden value={engine} options={engines} onChange={changeEngine} />
-          </Field>
-          <Field label="Language">
+        <Box background="card" radius="lg" padding="md" gap="sm">
+          <Row justify="between" align="center" gap="xs">
+            <Box grow minWidth={0}>
+              <Text tone="accent" weight="semibold" truncate>{engines.find(e => e.value === engine)?.label}</Text>
+              <Text muted size="xs" truncate>{languageOptionLabel(lang, view.flags === true)}</Text>
+            </Box>
+            <Button icon="filter" variant="ghost" size="sm" onPress={() => set(browsing, !browse)}>{browse ? 'Done' : 'Browse'}</Button>
+          </Row>
+          {browse ? <Stack gap="sm">
+            <Row wrap gap="xs">
+              {engines.map(e => <Button key={e.value} size="sm" variant={engine === e.value ? 'solid' : 'outline'}
+                disabled={engine === e.value} onPress={() => changeEngine(e.value)}>{e.label}</Button>)}
+            </Row>
             <Select
               label="Language"
               labelHidden
@@ -520,8 +527,7 @@ export default function Panel() {
                 if (first) pickVoice(first.value)
               }}
             />
-          </Field>
-          <Field label="Voice">
+          </Stack> : null}
             <Row gap="xs" align="center"><Box grow minWidth={0}>
             <Select
               label="Voice"
@@ -537,7 +543,12 @@ export default function Panel() {
             <IconButton icon="star" label={saved ? 'Remove favourite' : 'Add favourite'} size="sm" variant={saved ? 'solid' : 'outline'}
               onPress={() => updateView({ favourites: saved ? favourites.filter(v => v !== s.voice) : [...favourites, s.voice] })} />
             </Row>
-          </Field>
+          {quick.length ? <Box maxHeight={96} scroll="y">
+            <Row wrap gap="xs">
+              {quick.map(id => <Button key={id} icon="star" size="sm" variant={id === s.voice ? 'solid' : 'ghost'}
+                onPress={() => pickVoice(id)}>{displayName(id)}</Button>)}
+            </Row>
+          </Box> : null}
           {setupStatus}
           {edge && view.edgeNoticeClosedFor !== s.voice ? (
             <Row gap="xs" align="start">
@@ -558,13 +569,13 @@ export default function Panel() {
             showValue
             onChange={(volume) => void savePatch({ volume })}
           />
-        </Stack>
+        </Box>
       </Section>
 
       <Stack gap="sm">
         <SectionTitle>Read again</SectionTitle>
         <Row gap="xs" wrap>
-          <Button variant="outline" size="sm" onPress={() => void speakLast('assistant')}>
+          <Button icon="agent" tone="accent" variant="solid" size="sm" onPress={() => void speakLast('assistant')}>
             Agent's last reply
           </Button>
           <Button variant="outline" size="sm" onPress={() => void speakLast('user')}>
@@ -575,14 +586,12 @@ export default function Panel() {
 
       <Stack gap="sm">
         <SectionTitle>Read selected text</SectionTitle>
-        <Row>
+        <Row align="center" gap="sm">
           <Button icon="play" variant="outline" size="sm" onPress={() => void speakSelection()}>
             Read
           </Button>
+          <Text muted size="xs">Copy any text, then press Read.</Text>
         </Row>
-        <Text muted size="xs">
-          Copy any text, then press Read.
-        </Text>
         {activity.platform === 'linux' ? (
           <Text muted size="xs">
             The current selection works without copying.
@@ -682,17 +691,22 @@ export default function Panel() {
         </Stack>
       </Section>
       </Box>
-      <Box shrink={false} gap="xs">
-        <PlaybackView activity={activity} busy={s.busy !== null} />
-        <Row gap="xs" align="center">
-          {quick.length ? <Box grow minWidth={0}>
-            <Select label="Favourites" value={saved ? s.voice : 'choose'} options={[
-              { value: 'choose', label: 'Choose voice' },
-              ...quick.map(value => ({ value, label: displayName(value) }))
-            ]} onChange={voice => { if (voice !== 'choose') pickVoice(voice) }} />
-          </Box> : null}
-          <Select label="Speed" value={s.rate} options={rateOptions} onChange={(rate) => void savePatch({ rate })} />
+      <Box shrink={false} background="accent" radius="lg" padding="md" gap="sm">
+        <Row gap="sm" align="center">
+          <Box background="card" radius="full" width={46} height={46} align="center" justify="center">
+            <Text tone="accent" size="xs">▃▇▅</Text>
+          </Box>
+          <Box grow minWidth={0}>
+            <Text weight="semibold" truncate>{displayName(s.voice)}</Text>
+            <Text size="xs" muted truncate>{activity.playback.phase === 'playing'
+              ? activity.playback.paused ? 'Paused' : 'Now reading'
+              : activity.requested !== null || activity.playback.phase === 'loading' ? 'Preparing' : 'Last reply'}</Text>
+          </Box>
+          <Select label="Speed" labelHidden value={s.rate} options={rateOptions} onChange={(rate) => void savePatch({ rate })} />
+          {activity.playback.phase !== 'playing' && activity.playback.phase !== 'loading' && activity.requested === null
+            ? <IconButton icon="play" label="Read last reply" tone="accent" variant="solid" onPress={() => void speakLast('assistant')} /> : null}
         </Row>
+        <PlaybackView activity={activity} busy={s.busy !== null} />
       </Box>
     </Box>
   )
