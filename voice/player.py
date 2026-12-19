@@ -281,6 +281,7 @@ def atempo_filters(tempo):
     return filters
 
 
+PARKED_SECONDS = 0.5  # how often a reply waiting for the panel or the user looks again
 BLOCK_SECONDS = 0.1  # PCM is written, and settings rechecked, in blocks this long
 LEAD_SECONDS = 0.5  # audio written ahead of playback; also how soon a live change is heard
 TAIL_SECONDS = 0.4  # silence after the last sentence so ffplay never cuts the final syllable
@@ -294,6 +295,7 @@ class _Clip:
         self.background = background
         self.generation = generation
         self.focus = focus
+        self.resume_at = 0  # the sentence to go on with after the hidden panel interrupted the read
 
     def current(self):
         """False once Stop was pressed, or this worker was skipped or replaced by a manual read."""
@@ -492,7 +494,7 @@ def _hold_while_paused(out, clip, on_pause):
                 on_pause(True)
         if not clip.live():
             return _end_reason(clip)
-        if time.monotonic() - since >= playqueue.PAUSE_GRACE and playqueue.waiting():
+        if time.monotonic() - since >= playqueue.PAUSE_GRACE and playqueue.ready(hidden_pause(store.load_state())):
             store.set_paused(None)
             return "shelved: paused while other replies waited (Read again resumes it from History)"
         out.silence(BLOCK_SECONDS)
@@ -795,6 +797,7 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=
             if (status or {}).get("source") in AUTOMATIC and hidden_pause(store.load_state()):
                 # The panel was hidden: finish the sentence already sent to ffplay, then stop.
                 hidden = True
+                clip.resume_at = played + 1 if played < len(speech.lines) else 0
                 break
         if out is None:
             return "no audio to play"
@@ -842,9 +845,19 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
         generation = store.read_stop_generation()
     clip = _Clip(source, background, generation, {"cwd": cwd, "workspaceId": workspaceId})
     try:
-        if queue_id and not _wait_for_turn(queue_id, clip, source):
-            return
-        _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entry, label, start, workspace, agent)
+        resumed = False
+        while True:
+            if queue_id and not _wait_for_turn(queue_id, clip, source):
+                return
+            clip.resume_at = 0
+            _read_when_ready(prose, ffplay, ffmpeg, clip, clip.source, cwd, workspaceId, entry, label, start, workspace,
+                             agent, resumed)
+            if not queue_id or not clip.resume_at or not clip.current():
+                return
+            # The panel was hidden: wait at the head of the queue and go on from that sentence.
+            resumed = clip.resume_at > 1
+            start = clip.resume_at
+            playqueue.park(queue_id)
     finally:
         if store.skipped_pid() == os.getpid():
             store.skip_path().unlink(missing_ok=True)
@@ -853,10 +866,14 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
 
 
 def _wait_for_turn(queue_id, clip, source):
-    """Wait in the queue until this reply is at its head and nothing else plays."""
+    """Wait in the queue until this reply is at its head and nothing else plays. While the panel is
+    hidden automatic replies stay there."""
     while True:
-        verdict = playqueue.claim(queue_id, os.getpid())
+        verdict = playqueue.claim(queue_id, os.getpid(), hidden_pause(store.load_state()))
         if verdict == "go":
+            return True
+        if verdict == "asked":
+            clip.source = "manual"  # picked by the user: no mute, focus or hidden panel rule applies
             return True
         if verdict == "gone":
             store.log_event(f"skip {source}: removed from the queue")
@@ -864,10 +881,11 @@ def _wait_for_turn(queue_id, clip, source):
         if not clip.current():
             store.log_event(f"skip {source}: {_end_reason(clip)}")
             return False
-        time.sleep(BLOCK_SECONDS)
+        time.sleep(PARKED_SECONDS if verdict == "parked" else BLOCK_SECONDS)
 
 
-def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entry, label, start, workspace, agent):
+def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entry, label, start, workspace, agent,
+                     resumed=False):
     with store.playback_lock():
         # Checked again after waiting, so cancelled or muted replies never leave the queue.
         with store.state_lock():
@@ -877,7 +895,7 @@ def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entr
                     store.log_event(f"skip {source}: {_end_reason(clip)}")
                 return
             if source in AUTOMATIC and hidden_pause(state):
-                store.log_event(f"skip {source}: {HIDDEN_REASON}")
+                clip.resume_at = max(1, start)  # hidden just now: back to the queue
                 return
             voice = state.get("voice") or store.DEFAULT_VOICE
             voice = store.VOICE_ALIASES.get(voice, voice)
@@ -899,7 +917,7 @@ def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entr
         try:
             speech = engines.start(prose, voice, rate, clip, ffmpeg)
             synth_rate = "+0%" if voice.startswith("system:") else rate
-            intro = _intro_audio(said, voice, rate, clip, ffmpeg) if said and start <= 1 else None
+            intro = _intro_audio(said, voice, rate, clip, ffmpeg) if said and (start <= 1 or resumed) else None
             reason = _play(ffplay, ffmpeg, clip, speech, synth_rate, status, start, intro)
         finally:
             if store.paused_pid() == os.getpid():

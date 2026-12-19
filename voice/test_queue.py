@@ -225,19 +225,142 @@ class HiddenPanelTests(unittest.TestCase):
         except AttributeError:
             pass  # nothing was spawned
 
-    def test_a_reply_while_hidden_is_saved_but_never_read_or_queued(self):
-        store.update_state({"panel_hidden": True})
-        self.reply(self.text(1), "a", "a:1")
-        self.spawn.assert_not_called()
-        self.assertEqual(playqueue.waiting(), [])
+    def hide(self, hidden=True):
+        store.update_state({"panel_hidden": hidden})
+
+    def claim(self, entry, n=0):
+        return playqueue.claim(entry, LIVE[n], player.hidden_pause(store.load_state()))
+
+    def age(self, entry, seconds):
+        with store.state_lock():
+            queue = playqueue._load()
+            next(e for e in queue if e["id"] == entry)["time"] -= seconds
+            playqueue._save(queue)
+
+    def queued(self, *sessions):
+        self.sent = getattr(self, "sent", 0)
+        ids = []
+        for session in sessions:
+            self.sent += 1
+            ids.append(QueueTests.reply(self, self.text(self.sent), session, f"{session}:{self.sent}"))
+        return ids
+
+    def test_replies_while_hidden_wait_and_play_in_order_on_return(self):
+        self.hide()
+        first, second = self.queued("a", "b")
         self.assertTrue(any(e.get("role") == "assistant" for e in store.load_history()))
         self.assertTrue(store.load_state()["enabled"])  # the saved preference is untouched
-        # Shown again: nothing is replayed; the next reply reads as usual.
-        store.update_state({"panel_hidden": False})
+        self.assertEqual([e["id"] for e in playqueue.waiting()], [first, second])
+        self.assertEqual(self.claim(first), "parked")
+        self.assertEqual(self.claim(second, 1), "parked")
+        self.assertIsNone(playqueue.playing())
+        self.assertEqual(playqueue.ready(hidden=True), [])  # never shelves a paused read
+        self.hide(False)
+        self.assertEqual(self.claim(second, 1), "wait")
+        self.assertEqual(self.claim(first), "go")
+        playqueue.finish(first)
+        self.assertEqual(self.claim(second, 1), "go")
+
+    def test_hidden_replies_keep_the_latest_per_session_and_the_cap(self):
+        self.hide()
+        old, other, new = self.queued("a", "b", "a")
+        self.assertEqual([e["id"] for e in playqueue.waiting()], [other, new])
+        self.assertEqual(self.claim(old), "gone")
+        self.queued(*"cdefghi")
+        self.assertEqual(len(playqueue.waiting()), playqueue.CAP)
+        self.assertNotIn(other, [e["id"] for e in playqueue.waiting()])
+
+    def test_a_reply_that_waited_too_long_is_held_and_blocks_nothing(self):
+        self.hide()
+        old, recent = self.queued("a", "b")
+        self.claim(old)
+        self.claim(recent, 1)
+        self.age(old, playqueue.HOLD_AFTER + 1)
+        self.hide(False)
+        self.assertEqual(self.claim(recent, 1), "go")  # whichever worker looks first
+        playqueue.finish(recent)
+        self.assertEqual(self.claim(old), "parked")
+        self.assertTrue(playqueue.waiting()[0]["held"])
+        self.assertEqual(playqueue.ready(), [])
+        # Picked by the user: it plays, even with the panel hidden again.
+        self.hide()
+        self.assertEqual(sr.play_queued(old), (True, "Reading the selected reply aloud."))
+        self.assertNotIn("held", playqueue.waiting()[0])
+        clip = player._Clip("orca", False, store.read_stop_generation(), {})
+        self.assertTrue(player._wait_for_turn(old, clip, "orca"))
+        self.assertEqual(clip.source, "manual")
+        self.assertFalse(sr.play_queued(old)[0])  # no longer waiting
+
+    def test_held_replies_are_the_first_to_go_past_the_cap(self):
+        self.hide()
+        old, = self.queued("a")
+        playqueue.hold()
+        self.queued(*"bcdefghi")
+        self.assertEqual(len(playqueue.waiting()), playqueue.CAP)
+        self.assertNotIn(old, [e["id"] for e in playqueue.waiting()])
+
+    def test_picking_a_reply_ends_the_current_read_and_goes_first(self):
+        current, second, third = self.queued("a", "b", "c")
+        self.assertEqual(self.claim(current), "go")
+        with mock.patch.object(player, "skip") as skip:
+            sr.play_queued(third)
+        skip.assert_called_once()
+        playqueue.finish(current)
+        self.assertEqual(self.claim(second), "wait")
+        self.assertEqual(self.claim(third, 1), "asked")
+
+    def test_waiting_long_with_the_panel_showing_is_not_held(self):
+        first, second = self.queued("a", "b")
+        self.claim(first)
+        self.claim(second, 1)
+        self.age(second, playqueue.HOLD_AFTER + 1)
+        playqueue.finish(first)
+        self.assertEqual(self.claim(second, 1), "go")
+
+    def test_clear_stop_and_auto_read_off_still_empty_it(self):
+        self.hide()
+        self.queued("a", "b")
+        self.assertEqual(playqueue.clear(), 2)
+        self.queued("c")
+        playqueue.hold()
+        player.stop_previous("test")
         self.assertEqual(playqueue.waiting(), [])
-        self.reply(self.text(2), "a", "a:2")
-        self.spawn.assert_called_once()
-        self.assertEqual(len(playqueue.waiting()), 1)
+        store.update_state({"enabled": False})
+        self.reply(self.text(9), "z", "z:9")
+        self.spawn.assert_not_called()
+        self.assertEqual(playqueue.waiting(), [])
+
+    def test_an_interrupted_read_goes_back_to_the_head_and_resumes(self):
+        current, second = self.queued("a", "b")
+        path = store.HERE / "reply.txt"
+        path.write_text("One. Two. Three.", encoding="utf-8")
+        reads = []
+
+        def read(prose, ffplay, ffmpeg, clip, source, cwd, ws, entry, label, start, workspace, agent, resumed):
+            reads.append((start, resumed))
+            if len(reads) == 1:
+                self.hide()
+                clip.resume_at = 2
+
+        def sleep(_seconds):
+            self.assertEqual([e["id"] for e in playqueue.waiting()], [current, second])
+            self.assertTrue(playqueue.waiting()[0]["parked"])
+            self.hide(False)
+
+        with mock.patch.object(player, "find_ffplay", return_value="ffplay"), \
+                mock.patch.object(player.engines, "find_ffmpeg", return_value=""), \
+                mock.patch.object(player, "_read_when_ready", side_effect=read), \
+                mock.patch.object(player.time, "sleep", side_effect=sleep):
+            player.worker_mode(str(path), source="orca", queue_id=current)
+        self.assertEqual(reads, [(1, False), (2, True)])
+        self.assertEqual([e["id"] for e in playqueue.waiting()], [second])
+
+    def test_an_interrupted_read_gives_way_to_a_newer_reply_of_its_session(self):
+        current, = self.queued("a")
+        self.assertEqual(self.claim(current), "go")
+        newer, = self.queued("a")
+        playqueue.park(current)
+        self.assertEqual([e["id"] for e in playqueue.waiting()], [newer])
 
     def test_keep_reading_overrides_the_hidden_panel(self):
         store.update_state({"panel_hidden": True, "read_when_hidden": True})
@@ -276,7 +399,7 @@ class HiddenPanelTests(unittest.TestCase):
                 mock.patch.object(player, "_wait_for_exit", return_value="finished"), \
                 mock.patch.object(store, "load_state", side_effect=load_state), \
                 mock.patch.object(store, "write_status", side_effect=write_status):
-            clip = mock.Mock()
+            clip = self.clip = mock.Mock()
             clip.live.return_value = True
             reason = player._play("", "", clip, speech, store.DEFAULT_RATE, {"preview": "x", "source": source}, 1)
         return reason, b"".join(written), output
@@ -284,6 +407,7 @@ class HiddenPanelTests(unittest.TestCase):
     def test_hiding_mid_read_finishes_the_sentence_then_stops(self):
         reason, audio, output = self.play("orca", hidden_after=1)
         self.assertEqual(reason, player.HIDDEN_REASON)
+        self.assertEqual(self.clip.resume_at, 2)
         self.assertIn(b"\1\0" * 1000, audio)  # the whole first sentence
         self.assertNotIn(b"\2\0", audio)
         output.proc.stdin.close.assert_called_once()  # ended by draining ffplay, not by a kill mid-sentence

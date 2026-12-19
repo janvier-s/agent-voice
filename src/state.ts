@@ -145,6 +145,7 @@ export function readQueue(voiceDir: string, withPreviews: boolean, now = Date.no
     const entry: QueuedReply = { id: raw.id, preview: withPreviews && typeof raw.preview === 'string' ? raw.preview : '' }
     if (typeof raw.workspace === 'string' && raw.workspace) entry.workspace = raw.workspace
     if (typeof raw.agent === 'string' && raw.agent) entry.agent = raw.agent
+    if (raw.held === true) entry.held = true
     queue.push(entry)
   }
   return queue

@@ -16,6 +16,8 @@ Modes:
   --stop                 Cancel current playback and queued replies; prints stopped|idle.
   --speak-entry ID       Replay one history entry (--start N begins at sentence N).
   --skip                 End the current read; the next queued reply starts.
+  --play-queued ID       Read one waiting (or held) reply now, ending the current read.
+  --hold-queue           Keep the waiting replies, but start none of them without being asked.
   --clear-queue          Drop the replies waiting in the queue.
   --transcript ID        Print the sentence rows a replay of that entry would show, as JSON.
   --speak-history ROLE   Replay the latest "user" prompt or "assistant" reply.
@@ -151,6 +153,14 @@ def speak_history_entry(entry_id, start=1):
     return True, "Reading the selected message aloud." if start == 1 else f"Reading from sentence {start}."
 
 
+def play_queued(queue_id):
+    """voice.playQueued: the user picked a reply in Up next."""
+    if not playqueue.play(queue_id):
+        return False, "That reply is no longer waiting."
+    player.skip("another queued reply was picked")
+    return True, "Reading the selected reply aloud."
+
+
 def speak_last_history(role):
     entry = next((item for item in reversed(store.load_history()) if item.get("role") == role), None)
     if entry is None:
@@ -200,8 +210,6 @@ def claim_response(data, prose, background=None):
         state = store.load_state()
         if not player.playback_allowed(str(data.get("source") or ""), background, state, data):
             return None
-        if player.hidden_pause(state):
-            return None  # the panel is hidden: kept in history, never read, queued or replayed
         h = response_hash(prose, data.get("messageID") or data.get("message_id"))
         if h == state.get("last_hash"):
             return None
@@ -378,6 +386,8 @@ def _parser():
     mode.add_argument("--speak-entry", metavar="ID")
     mode.add_argument("--transcript", metavar="ID")
     mode.add_argument("--skip", action="store_true")
+    mode.add_argument("--play-queued", metavar="ID")
+    mode.add_argument("--hold-queue", action="store_true")
     mode.add_argument("--clear-queue", action="store_true")
     mode.add_argument("--speak-history", choices=("user", "assistant"))
     mode.add_argument("--speak-selection", action="store_true")
@@ -425,6 +435,10 @@ def main():
             _report(speak_history_entry(args.speak_entry, args.start))
         elif args.skip:
             _report((True, "Skipped.") if player.skip("Skip") else (False, "Nothing is playing."))
+        elif args.play_queued:
+            _report(play_queued(args.play_queued))
+        elif args.hold_queue:
+            playqueue.hold()
         elif args.clear_queue:
             count = playqueue.clear()
             _report((True, f"Cleared {count} waiting repl{'y' if count == 1 else 'ies'}." if count else "The queue is empty."))

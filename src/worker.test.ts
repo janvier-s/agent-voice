@@ -748,7 +748,7 @@ test('panel heartbeats keep it visible, silence or a debounced hide report hides
   }
 })
 
-test('a hidden panel pauses auto-read: queue cleared, status bar and activity follow, enabled kept', async () => {
+test('a hidden panel pauses auto-read: queue kept, status bar and activity follow, enabled kept', async () => {
   const saved = { ...main.PANEL_TIMING }
   Object.assign(main.PANEL_TIMING, { silenceMs: 400, hideDebounceMs: 50 })
   const dir = stateDir('agent-voice-hidden-', { ...main.DEFAULT_STATE, voice: 'system:Fixture', opencode_integration: false, focused_workspace_only: false })
@@ -778,9 +778,8 @@ test('a hidden panel pauses auto-read: queue cleared, status bar and activity fo
     assert.equal(main.readVoiceState(dir).enabled, true)  // the saved preference is never written
     assert.equal(host.data().settings.enabled, true)
     assert.equal(activity()?.panelVisible, false)
-    await until(() => waiting() === '0')
-    assert.equal(waiting(), '0')
     await until(() => bar().text === 'Off')
+    assert.equal(waiting(), '1')  // kept for when the panel shows again
     assert.equal(bar().text, 'Off')
     assert.equal(bar().tone, 'neutral')
     assert.ok(bar().tooltip.includes(main.HIDDEN_TOOLTIP))
@@ -791,12 +790,19 @@ test('a hidden panel pauses auto-read: queue cleared, status bar and activity fo
     assert.equal(activity()?.autoReadActive, true)
     assert.equal(bar().text, '')
 
-    // Shown again: visible, nothing replayed, enabled still untouched.
+    // Shown again: visible, the queue is still there, enabled still untouched.
     await worker.request('voice.panelVisible', { visible: true })
     await until(() => !main.readVoiceState(dir).panel_hidden)
     assert.equal(main.readVoiceState(dir).panel_hidden, false)
-    assert.equal(waiting(), '0')
+    assert.equal(waiting(), '1')
     assert.equal(enabledWrites(), startupWrites)
+    // A held reply is published as such and plays when asked for.
+    spawnSync('python3', ['-c', 'import playqueue; playqueue.hold()'], { cwd: dir })
+    assert.deepEqual(main.readQueue(dir, true), [{ id: 'q1', preview: 'x', held: true }])
+    assert.equal((await worker.request('voice.playQueued', { id: 'q1' })).ok, true)
+    assert.deepEqual(main.readQueue(dir, true), [{ id: 'q1', preview: 'x' }])
+    assert.equal((await worker.request('voice.playQueued', { id: 'nope' })).ok, false)
+    assert.equal((await worker.request('voice.playQueued', { id: '--stop' })).ok, false)
     assert.deepEqual(await worker.request('voice.panelVisible', { visible: 'yes' } as never), { ok: false })
     await worker.deactivate()
   } finally {

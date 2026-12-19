@@ -417,10 +417,6 @@ class StateSync {
       )
     }
     await refreshStatusBar(this.orca, next)
-    if (panel && previous && autoReadActive(previous, panel.visible) && !autoReadActive(next, panel.visible) && next.enabled) {
-      // Keep reading was switched off while the panel is hidden: drop what waits.
-      await runSpeakScript(this.voiceDir, ['--clear-queue']).catch(() => undefined)
-    }
     feed?.nudge()
     if (next.opencode_integration) {
       try {
@@ -741,6 +737,15 @@ let active: StateSync | null = null
 let feed: ActivityFeed | null = null
 let panel: PanelVisibility | null = null
 
+/**
+ * Forget that the panel was hidden (the worker is starting or stopping, so nothing reports it).
+ * Replies still waiting for the panel are held first: they must not start talking by themselves.
+ */
+async function releaseHidden(dir: string): Promise<void> {
+  if (!readVoiceState(dir).read_when_hidden) await runSpeakScript(dir, ['--hold-queue']).catch(() => undefined)
+  await writeVoiceState(dir, { panel_hidden: false }).catch(() => {})
+}
+
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const sync = new StateSync(orca)
   active = sync
@@ -748,15 +753,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   feed = activity
   await sync.schedule().catch(() => {})
   // Visible until the panel reports, so clear a hidden flag a previous run left behind.
-  if (readVoiceState(sync.dir).panel_hidden) await writeVoiceState(sync.dir, { panel_hidden: false }).catch(() => {})
+  if (readVoiceState(sync.dir).panel_hidden) await releaseHidden(sync.dir)
   const visibility = new PanelVisibility((visible) => {
     void sync.run(async (dir) => {
       await writeVoiceState(dir, { panel_hidden: !visible })
       const state = sync.current
       if (!state) return
       // Hidden: the current read finishes its sentence and stops (the player checks
-      // panel_hidden between sentences); waiting replies are dropped, nothing new starts.
-      if (!visible && state.enabled && !state.read_when_hidden) await speak(dir, ['--clear-queue'], '')
+      // panel_hidden between sentences); replies wait in the queue and play when it shows again.
       await refreshStatusBar(orca, state, visible)
       activity.nudge()
     }).catch((err) => orca.log(`Panel visibility error: ${String(err)}`))
@@ -851,6 +855,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return { ok: true }
   })
   orca.panels.handle('voice.skip', skip)
+  orca.panels.handle('voice.playQueued', async (input) => {
+    const id = typeof input?.id === 'string' ? input.id : ''
+    // Queue ids are short hex strings; anything else never reaches the command line.
+    if (!/^\w[\w-]{0,63}$/.test(id)) return { ok: false, message: 'That reply is no longer waiting.' }
+    return tracked(null, () => speak(sync.dir, ['--play-queued', id], 'Reading the selected reply aloud.'))
+  })
   orca.panels.handle('voice.clearQueue', clearQueue)
   orca.panels.handle('voice.clearHistory', async () => {
     const result = await speak(sync.dir, ['--clear-history'], 'History cleared.')
@@ -915,7 +925,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 export function deactivate(): void {
   // Nothing reports visibility once the worker is gone: never leave automatic reading paused.
   const dir = active?.dir
-  if (panel && !panel.visible && dir) void writeVoiceState(dir, { panel_hidden: false }).catch(() => {})
+  if (panel && !panel.visible && dir) void releaseHidden(dir)
   stopCapture?.()
   stopCapture = null
   active?.dispose()

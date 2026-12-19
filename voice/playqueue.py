@@ -4,8 +4,13 @@ An automatic reply never interrupts what is playing: it joins this queue and its
 until it is at the head and nothing else plays. A manual read goes to the front and skips the
 current read. Stop empties the queue. Every change happens under the state lock.
 
+Automatic replies that wait while the AgentVoice panel is hidden are "parked": they play when it
+shows again, except those older than HOLD_AFTER, which become "held". A held reply stays in the
+list, never blocks the others, and plays only when asked for (`play`).
+
 Each entry: id, pid (of the waiting or playing worker, once started), session, workspace,
-agent, preview (empty when Save history is off), time, front (a manual read), playing.
+agent, preview (empty when Save history is off), time, front (a manual read, or one asked for), playing,
+parked, held, asked.
 """
 import json
 import os
@@ -15,6 +20,7 @@ import store
 
 CAP = 8  # waiting replies kept; the oldest is dropped (it stays in History)
 PAUSE_GRACE = 20  # seconds a paused read may hold back waiting replies before it is shelved
+HOLD_AFTER = 30 * 60  # seconds a reply may wait for a hidden panel and still play on its own
 UNSTARTED = 60  # seconds an entry may wait for its worker process to start
 
 
@@ -56,9 +62,15 @@ def _load():
 
 def _save(entries):
     target = path()
+    text = json.dumps({"entries": entries}, ensure_ascii=False)
+    try:
+        if target.read_text(encoding="utf-8") == text:
+            return  # waiting workers ask many times a second: write only changes
+    except (OSError, ValueError):
+        pass
     tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:
-        tmp.write_text(json.dumps({"entries": entries}, ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, target)
     except OSError:
         tmp.unlink(missing_ok=True)
@@ -67,6 +79,28 @@ def _save(entries):
 def entries():
     with store.state_lock():
         return _load()
+
+
+def _front(queue):
+    """Where a manual read goes: after what is playing and the manual reads before it."""
+    return max((k + 1 for k, e in enumerate(queue) if e.get("playing") or e.get("front")), default=0)
+
+
+def _trim(queue):
+    """Drop the oldest waiting entries past CAP, in place. Returns the ids removed."""
+    removed = []
+    waiting = [e for e in queue if not e.get("playing")]
+    while len(waiting) > CAP:
+        oldest = min((e for e in waiting if not e.get("front")), key=lambda e: e["time"], default=waiting[0])
+        removed.append(oldest["id"])
+        waiting.remove(oldest)
+        queue.remove(oldest)
+    return removed
+
+
+def _ready(queue, hidden):
+    """Entries that may play on their own, in order."""
+    return [e for e in queue if not e.get("playing") and not e.get("held") and (e.get("front") or not hidden)]
 
 
 def add(entry_id, session="", workspace="", agent="", preview="", front=False):
@@ -79,38 +113,89 @@ def add(entry_id, session="", workspace="", agent="", preview="", front=False):
         entry = {"id": entry_id, "pid": None, "session": session, "workspace": workspace, "agent": agent,
                  "preview": preview, "time": time.time(), "front": bool(front), "playing": False}
         if front:
-            at = sum(1 for e in queue if e.get("playing") or e.get("front"))
-            queue.insert(at, entry)
+            queue.insert(_front(queue), entry)
         else:
             queue.append(entry)
-        waiting = [e for e in queue if not e.get("playing")]
-        while len(waiting) > CAP:
-            oldest = min((e for e in waiting if not e.get("front")), key=lambda e: e["time"], default=waiting[0])
-            removed.append(oldest["id"])
-            waiting.remove(oldest)
-            queue.remove(oldest)
+        removed += _trim(queue)
         _save(queue)
     if removed:
         store.log_event(f"queue: dropped {len(removed)} waiting repl{'y' if len(removed) == 1 else 'ies'}")
     return removed
 
 
-def claim(entry_id, pid):
-    """"go" when this entry may play now (it is then marked playing), "wait", or "gone" when it
-    was removed (skipped, superseded, dropped or the queue was cleared)."""
+def claim(entry_id, pid, hidden=False):
+    """"go" when this entry may play now (it is then marked playing), "asked" when it may because
+    the user picked it, "wait", "parked" when only the panel or the user can start it, or "gone"
+    when it was removed (skipped, superseded, dropped or the queue was cleared). `hidden` is True
+    while automatic reading is paused by the hidden panel."""
     with store.state_lock():
         queue = _load()
         mine = next((e for e in queue if e["id"] == entry_id), None)
         if mine is None:
             return "gone"
         mine["pid"] = pid
+        now = time.time()
+        for e in queue:
+            if e.get("playing") or e.get("front"):
+                continue
+            if hidden:
+                e["parked"] = True
+            elif e.pop("parked", False) and now - e["time"] > HOLD_AFTER:
+                e["held"] = True  # the panel is back, but this one waited too long to start by itself
         busy = any(e.get("playing") for e in queue if e is not mine)
-        head = next((e for e in queue if not e.get("playing")), None)
-        verdict = "go" if mine.get("playing") or (not busy and head is mine) else "wait"
-        if verdict == "go":
+        ready = _ready(queue, hidden)
+        if mine.get("playing") or (not busy and ready and ready[0] is mine):
+            verdict = "asked" if mine.get("asked") else "go"
             mine["playing"] = True
+        else:
+            verdict = "wait" if mine in ready else "parked"
         _save(queue)
         return verdict
+
+
+def park(entry_id):
+    """Put a read the hidden panel interrupted back at the head of the queue, unless its session
+    has a newer reply waiting."""
+    with store.state_lock():
+        queue = _load()
+        mine = next((e for e in queue if e["id"] == entry_id), None)
+        if mine is None:
+            return
+        queue.remove(mine)
+        session = mine.get("session")
+        if not session or not any(e.get("session") == session for e in queue):
+            mine.update(playing=False, parked=True)
+            queue.insert(_front(queue), mine)
+            _trim(queue)
+        _save(queue)
+
+
+def play(entry_id):
+    """Let the user start a waiting (or held) entry next, ahead of everything else. False when it
+    is no longer waiting."""
+    with store.state_lock():
+        queue = _load()
+        mine = next((e for e in queue if e["id"] == entry_id and not e.get("playing")), None)
+        if mine is None:
+            return False
+        for key in ("held", "parked"):
+            mine.pop(key, None)
+        mine.update(front=True, asked=True)
+        queue.remove(mine)
+        queue.insert(0, mine)
+        _save(queue)
+        return True
+
+
+def hold():
+    """Hold every waiting automatic reply: the plugin stopped, so nothing may start by itself."""
+    with store.state_lock():
+        queue = _load()
+        for e in queue:
+            if not e.get("playing") and not e.get("front"):
+                e.pop("parked", None)
+                e["held"] = True
+        _save(queue)
 
 
 def finish(entry_id):
@@ -122,6 +207,11 @@ def finish(entry_id):
 def waiting():
     """Entries waiting for their turn."""
     return [e for e in entries() if not e.get("playing")]
+
+
+def ready(hidden=False):
+    """Waiting entries that would play on their own once nothing else does."""
+    return _ready(entries(), hidden)
 
 
 def playing():

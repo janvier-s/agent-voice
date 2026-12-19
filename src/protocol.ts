@@ -23,6 +23,11 @@ export type QueuedReply = {
   agent?: string
   /** Start of the spoken text; empty while Save history is off. */
   preview: string
+  /**
+   * Waited more than 30 minutes for a hidden panel: it stays listed but never starts by itself.
+   * `voice.playQueued` plays it.
+   */
+  held?: boolean
 }
 
 /** Progress published by the Python side (`.voice-status.json`, `.voice-setup.json`). */
@@ -110,6 +115,8 @@ declare module 'orca' {
     'voice.previous': { output: SpeakResult }
     /** Ends the current read (playing or paused); the next queued reply starts. */
     'voice.skip': { output: SpeakResult }
+    /** Reads one entry of `PlaybackStatus.queue` (held or not) now, ending the current read. */
+    'voice.playQueued': { input: { id: string }; output: SpeakResult }
     /** Drops the replies waiting in the queue; the current read goes on. */
     'voice.clearQueue': { output: SpeakResult }
     'voice.next': { output: SpeakResult }
