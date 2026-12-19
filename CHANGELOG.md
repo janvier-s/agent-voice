@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.28.3
+
+- The waiting-count circle on Next only shows when a reply is waiting.
+
 ## 1.28.2
 
 - Removed the Previous button and the separate Skip button. Next now skips to the next waiting reply (with the waiting count) and is off when none is waiting. Sentence stepping stays on the keys and global shortcuts.

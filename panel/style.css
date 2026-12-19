@@ -547,6 +547,7 @@ h2 { margin: 0; }
   box-shadow: 0 0 0 2px var(--card);
   animation: pop 160ms var(--ease);
 }
+.badge:empty { display: none; }
 .up-next {
   margin-top: 8px;
   padding: 8px 8px 6px 12px;
