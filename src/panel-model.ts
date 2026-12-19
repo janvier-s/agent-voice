@@ -607,19 +607,24 @@ export function verseRequest(rand: () => number, last?: string): { text: string;
 
 // ---------- up next ----------
 
-export type QueueRow = { id: string; title: string; preview: string }
+export type QueueRow = { id: string; title: string; preview: string; held: boolean }
 
-/** Replies waiting after the current read, oldest first; empty when nothing waits. */
-export function queueView(activity: Activity): { count: number; rows: QueueRow[] } {
+/**
+ * Replies waiting after the current read, oldest first; empty when nothing waits. `ready` leaves out
+ * held replies, which Skip never starts.
+ */
+export function queueView(activity: Activity): { count: number; ready: number; rows: QueueRow[] } {
   const raw = activity.playback.queue
   const list: QueuedReply[] = Array.isArray(raw) ? raw.filter((q) => q && typeof q.id === 'string') : []
   const count = Math.max(list.length, typeof activity.playback.queued === 'number' ? activity.playback.queued : 0)
   return {
     count,
+    ready: count - list.filter((q) => q.held === true).length,
     rows: list.map((q) => ({
       id: q.id,
       title: q.workspace || agentName(q.agent) || 'Agent reply',
-      preview: previewText(q.preview ?? '', 90)
+      preview: previewText(q.preview ?? '', 90),
+      held: q.held === true
     }))
   }
 }

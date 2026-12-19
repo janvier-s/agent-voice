@@ -797,23 +797,40 @@ function historyRow(entry: HistoryEntry, state: M.EntryState, when: string): HTM
 function renderQueue(): void {
   const q = M.queueView(activity)
   const skip = $<HTMLButtonElement>('skip')
-  skip.hidden = q.count === 0
-  $('queue-badge').textContent = q.count ? M.badgeText(q.count) : ''
-  const label = `Skip to the next reply, ${q.count} waiting`
+  skip.hidden = q.ready === 0
+  $('queue-badge').textContent = q.ready ? M.badgeText(q.ready) : ''
+  const label = `Skip to the next reply, ${q.ready} waiting`
   skip.setAttribute('aria-label', label)
   skip.title = K.withShortcut('Skip to the next reply', chord('agent-voice.skip'))
   $('up-next').hidden = q.count === 0
   $('up-next-count').textContent = q.count ? String(q.count) : ''
   once('queue', q.rows, () => {
     $('up-next-list').replaceChildren(
-      ...q.rows.map((row, i) =>
-        el('li', {},
+      ...q.rows.map((row, i) => {
+        const play = el('button', { class: 'round-btn icon-fill', type: 'button', title: 'Read now', 'aria-label': `Read now: ${row.title}` }, iconSpan('play'))
+        play.addEventListener('click', () => {
+          play.disabled = true
+          void playQueued(row.id).finally(() => { play.disabled = false })
+        })
+        return el('li', {},
           el('span', { class: 'n', text: String(i + 1), 'aria-hidden': 'true' }),
           el('span', { class: 't', text: row.title, title: row.title }),
-          el('span', { class: 'p', text: row.preview || 'Reply waiting', title: row.preview }))
-      )
+          el('span', { class: 'p', title: row.preview },
+            row.held ? el('span', { class: 'held', text: 'Waiting for you' }) : null,
+            row.preview || (row.held ? '' : 'Reply waiting')),
+          play)
+      })
     )
   })
+}
+
+async function playQueued(id: string): Promise<void> {
+  try {
+    const answer = await orca.plugin.request('voice.playQueued', { id })
+    if (!answer.ok) showError(answer.message)
+  } catch (error) {
+    showError(`Read now failed: ${errorText(error)}`)
+  }
 }
 
 async function queueCommand(name: 'voice.skip' | 'voice.clearQueue'): Promise<void> {

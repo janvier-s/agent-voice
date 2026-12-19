@@ -363,7 +363,7 @@ test('up next lists waiting replies by workspace or agent, and hides when empty'
   assert.deepEqual(q.rows.map((r) => r.title), ['calmet', 'Codex', 'Agent reply'])
   assert.ok(q.rows[0].preview.length <= 90 && q.rows[0].preview.endsWith('…'))
   assert.equal(q.rows[1].preview, '')
-  assert.deepEqual(M.queueView(activity()), { count: 0, rows: [] })
+  assert.deepEqual(M.queueView(activity()), { count: 0, ready: 0, rows: [] })
   assert.equal(M.queueView(activity({ phase: 'idle', queued: 2 })).count, 2, 'count without rows still shows the badge')
   assert.equal(M.badgeText(3), '3')
   assert.equal(M.badgeText(12), '9+')
@@ -406,4 +406,24 @@ test('Read tables aloud is off and Skip technical output is on by default, each 
     assert.match(html, new RegExp(`<strong>${title}</strong><small>[^<]+</small></span>\\s*<input data-setting="${key}"`))
     assert.ok(ts.includes(`\${config.${key}}`), `${key} changes the transcript, so it is asked for again`)
   }
+})
+
+test('held replies are marked, and Skip counts only the ones it can start', () => {
+  const held = { id: 'h1', workspace: 'calmet', preview: 'Old', held: true }
+  const mixed = M.queueView(activity({ phase: 'playing', queue: [held, { id: 'q2', preview: 'New' }], queued: 2 }))
+  assert.deepEqual([mixed.count, mixed.ready], [2, 1])
+  assert.deepEqual(mixed.rows.map((r) => r.held), [true, false])
+  const onlyHeld = M.queueView(activity({ phase: 'playing', queue: [held], queued: 1 }))
+  assert.deepEqual([onlyHeld.count, onlyHeld.ready], [1, 0])
+  assert.equal(M.queueView(activity({ phase: 'playing', queued: 2 })).ready, 2)
+  const ts = read('panel/panel.ts')
+  assert.ok(ts.includes('skip.hidden = q.ready === 0'), 'Skip hides when only held replies wait')
+  assert.ok(ts.includes('M.badgeText(q.ready)'))
+})
+
+test('every Up next entry has a play button that reads it now', () => {
+  const ts = read('panel/panel.ts')
+  assert.ok(ts.includes("orca.plugin.request('voice.playQueued', { id })"))
+  assert.ok(ts.includes('playQueued(row.id)'))
+  assert.ok(ts.includes("row.held ? el('span', { class: 'held', text: 'Waiting for you' }) : null"))
 })
