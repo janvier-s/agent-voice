@@ -556,3 +556,34 @@ test('voice.speakText sends clean text over stdin with its label, and rejects em
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
+
+test('voice.transcript returns the Python rows and voice.speakEntry passes startSentence', async () => {
+  const dir = stateDir('agent-voice-transcript-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  try {
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    // Stand in for the Python side: log each call, answer --transcript for one known id.
+    writeFileSync(join(dir, 'speak_response.py'), [
+      'import json, sys',
+      'open(sys.argv[0] + ".calls", "a").write(json.dumps(sys.argv[1:]) + "\\n")',
+      'if sys.argv[1] == "--transcript":',
+      '    known = sys.argv[2] == "abc"',
+      '    print(json.dumps({"ok": known, "message": "", "lines": ["One.", "Two."] if known else []}))',
+      'else:',
+      '    print("Reading.")'
+    ].join('\n'), 'utf8')
+    assert.deepEqual(await worker.request('voice.transcript', { id: 'abc' }), { ok: true, message: '', lines: ['One.', 'Two.'] })
+    assert.deepEqual((await worker.request('voice.transcript', { id: 'missing' })).lines, [])
+    assert.equal((await worker.request('voice.transcript', { id: 'missing' })).ok, false)
+    assert.equal((await worker.request('voice.transcript', { id: ' ' })).ok, false)
+    await worker.request('voice.speakEntry', { id: 'abc', startSentence: 3 })
+    await worker.request('voice.speakEntry', { id: 'abc', startSentence: 0 })
+    await worker.request('voice.speakEntry', { id: 'abc' })
+    const calls = readFileSync(join(dir, 'speak_response.py.calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(calls.filter(call => call[0] === '--speak-entry'),
+      [['--speak-entry', 'abc', '--start', '3'], ['--speak-entry', 'abc'], ['--speak-entry', 'abc']])
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})

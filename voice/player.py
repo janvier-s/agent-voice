@@ -95,7 +95,7 @@ def resume():
     return True
 
 
-def spawn_worker(prose, source="hook", background=False, generation=None, cwd="", workspaceId="", entry="", label=""):
+def spawn_worker(prose, source="hook", background=False, generation=None, cwd="", workspaceId="", entry="", label="", start=1):
     """Start a detached `--worker` process that waits its turn and plays `prose`.
 
     Voice and speed are read when the clip plays, so changes made while a reply waits in
@@ -125,6 +125,8 @@ def spawn_worker(prose, source="hook", background=False, generation=None, cwd=""
         cmd.extend(["--entry", entry])
     if label:
         cmd.append(f"--label={label}")
+    if start and start > 1:
+        cmd.append(f"--start={int(start)}")
 
     if os.name == "nt":
         detached, new_group, no_window = 0x00000008, 0x00000200, 0x08000000
@@ -472,13 +474,13 @@ def _wait_for_exit(proc, clip):
         time.sleep(0.05)
 
 
-def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
+def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1):
     """Play `speech` sentence by sentence through one ffplay. Returns why playback ended."""
     out = None
     cache = []
     exhausted = False
-    played = 0
-    played_seconds = 0.0
+    played = max(0, int(start or 1) - 1)  # starting sentence, zero based; clamped once the count is known
+    played_seconds = -1.0 if played else 0.0
     shown = None  # (progress, word starts, seconds) of the sentence on screen
     sought = False
     try:
@@ -495,6 +497,8 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
                         exhausted = True
                         break
                     cache.append(chunk)
+                if played >= len(cache) and out is None and cache and played == max(0, int(start or 1) - 1):
+                    played = len(cache) - 1  # a start past the end begins at the last sentence
                 if played >= len(cache):
                     break
                 pcm = cache[played]
@@ -631,7 +635,7 @@ def _read_and_delete(textfile):
             pass
 
 
-def worker_mode(textfile, source="hook", background=False, generation=None, cwd="", workspaceId="", entry="", label=""):
+def worker_mode(textfile, source="hook", background=False, generation=None, cwd="", workspaceId="", entry="", label="", start=1):
     """Wait for the playback queue, then synthesize the reply and play it sentence by sentence."""
     prose = _read_and_delete(textfile).strip()
     if not prose:
@@ -666,7 +670,7 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
         try:
             speech = engines.start(prose, voice, rate, clip, ffmpeg)
             synth_rate = "+0%" if voice.startswith("system:") else rate
-            reason = _play(ffplay, ffmpeg, clip, speech, synth_rate, status)
+            reason = _play(ffplay, ffmpeg, clip, speech, synth_rate, status, start)
         finally:
             if store.paused_pid() == os.getpid():
                 store.set_paused(None)

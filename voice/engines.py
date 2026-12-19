@@ -31,7 +31,6 @@ PIPER_PREFIX = "piper:"
 PIPER_VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 IDLE_TIMEOUT = 20  # seconds without anything from Edge before giving up
 EDGE_SAMPLE_RATE = 24_000
-MIN_SENTENCE_SECONDS = 0.3  # Edge sentence boundaries closer than this are merged
 CACHE_ENTRIES = 40
 PIPER_PYTHON_VERSIONS = ("3.13", "3.12", "3.11", "3.14", "3.10")
 
@@ -600,10 +599,18 @@ class _Decoder:
         self.proc.wait()
 
 
-def _split(pcm, starts):
-    """Cut PCM at sentence starts; the pieces always add up to the whole."""
+def _split(pcm, starts, keep_empty=False):
+    """Cut PCM at sentence starts; the pieces always add up to the whole. With `keep_empty`
+    there is one piece per start, a sentence with no audio of its own getting a short silence."""
+    if keep_empty:
+        cuts = [0] + [min(len(pcm), max(0, _offset_bytes(s))) for s in starts[1:]] + [len(pcm)]
+        cuts = [max(cuts[:i + 1]) for i in range(len(cuts))]
+        return [pcm[a:b] or _GAP for a, b in zip(cuts, cuts[1:])]
     cuts = [0] + [_offset_bytes(s) for s in starts[1:] if 0 < _offset_bytes(s) < len(pcm)] + [len(pcm)]
     return [pcm[a:b] for a, b in zip(cuts, cuts[1:]) if b > a]
+
+
+_GAP = b"\0\0" * (EDGE_SAMPLE_RATE // 50)  # 20 ms: a sentence Edge gave no words of its own
 
 
 def _valid_words(words, line):
@@ -638,17 +645,20 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
         if decoded.returncode == 0 and decoded.stdout:
             speech.engine += " (cached)"
             os.utime(mp3_path)
-            chunks = _split(decoded.stdout, starts)
-            labels = metadata.get("lines") or sentences(text)
-            speech.lines = labels if len(labels) == len(chunks) else []
-            words = metadata.get("words")
-            if not isinstance(words, list) or len(words) != len(chunks) or not speech.lines:
-                words = [None] * len(chunks)
-            for index, pcm in enumerate(chunks):
-                if not clip.live():
-                    return False
-                speech.put(pcm, _valid_words(words[index], speech.lines[index]) if speech.lines else None)
-            return True
+            chunks = _split(decoded.stdout, starts, keep_empty=True)
+            labels = metadata.get("lines") or []
+            # Audio cached before one row per sentence is fetched again, so rows always match.
+            if labels == sentences(text) and len(labels) == len(chunks):
+                speech.lines = labels
+                words = metadata.get("words")
+                if not isinstance(words, list) or len(words) != len(chunks):
+                    words = [None] * len(chunks)
+                for index, pcm in enumerate(chunks):
+                    if not clip.live():
+                        return False
+                    speech.put(pcm, _valid_words(words[index], labels[index]))
+                return True
+            speech.engine = speech.engine[:-len(" (cached)")]
 
     decoder = _Decoder(ffmpeg)
     audio = bytearray()
@@ -671,6 +681,7 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
         first[0] = upto
 
     def emit(index, pcm):
+        pcm = pcm or _GAP
         lo, hi = groups[index]
         label = " ".join(candidates[lo:hi])
         words = None
@@ -694,10 +705,13 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
         if placed is None or placed[0] <= first[0]:
             return
         begin = line_start(placed[0])
-        if begin is None or begin < starts[-1] + MIN_SENTENCE_SECONDS:
-            return  # too close to the last cut: this line joins the open sentence
-        close(placed[0])
-        starts.append(begin)
+        if begin is None:
+            return
+        begin = max(begin, starts[-1])
+        # One row per sentence: a sentence Edge gave no words of its own still gets its row.
+        while first[0] < placed[0]:
+            close(first[0] + 1)
+            starts.append(begin)
 
     async def stream():
         parts = _communicate(edge_tts, text, voice, rate).stream().__aiter__()
@@ -725,8 +739,13 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
         return False
     if not audio:
         raise RuntimeError("Edge TTS sent no audio")
-    emit_ready()
+    # Sentences after the last word Edge reported get a row of their own with a short silence.
+    end = decoder.length() / 2 / EDGE_SAMPLE_RATE
+    while first[0] < len(candidates) - 1:
+        close(first[0] + 1)
+        starts.append(max(end, starts[-1]))
     close(len(candidates))
+    emit_ready()
     emit(emitted[0], decoder.slice(_offset_bytes(starts[emitted[0]])))  # the last sentence runs to the end of the audio
     with store.state_lock():
         current = store.load_state()

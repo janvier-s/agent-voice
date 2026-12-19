@@ -14,7 +14,8 @@ Modes:
   --write-state          Merge a JSON settings patch from stdin into .voice-state.
   --toggle-state         Toggle a boolean from stdin ({"key": ...}) and print the state.
   --stop                 Cancel current playback and queued replies; prints stopped|idle.
-  --speak-entry ID       Replay one history entry.
+  --speak-entry ID       Replay one history entry (--start N begins at sentence N).
+  --transcript ID        Print the sentence rows a replay of that entry would show, as JSON.
   --speak-history ROLE   Replay the latest "user" prompt or "assistant" reply.
   --speak-selection      Read the clipboard (or primary selection) aloud.
   --speak-text           Read clean text from stdin as is (no cleanup, no history).
@@ -86,7 +87,7 @@ def _cleaned(prose, keep_code=False):
     return transcripts.to_prose(str(prose or ""), keep_code=keep_code, read_links=read_links)
 
 
-def speak_manual(prose, source="manual", entry="", clean=True, label=""):
+def speak_manual(prose, source="manual", entry="", clean=True, label="", start=1):
     """Queue an explicitly requested clip, bypassing automatic mute/focus rules.
 
     `clean=False` speaks text that is already clean (voice.speakText) exactly as given."""
@@ -95,7 +96,8 @@ def speak_manual(prose, source="manual", entry="", clean=True, label=""):
         return False
     # An explicit request replaces whatever is playing or queued instead of waiting behind it.
     player.stop_previous(f"new {source} read")
-    player.spawn_worker(text, source=source, generation=store.read_stop_generation(), entry=entry, label=label)
+    player.spawn_worker(text, source=source, generation=store.read_stop_generation(), entry=entry, label=label,
+                        start=start)
     return True
 
 
@@ -106,13 +108,36 @@ def speak_text(text, label=""):
     return True, "Reading."
 
 
-def speak_history_entry(entry_id):
-    entry = next((item for item in reversed(store.load_history()) if item.get("id") == entry_id), None)
+def _history_entry(entry_id):
+    return next((item for item in reversed(store.load_history()) if item.get("id") == entry_id), None)
+
+
+def _spoken_lines(text):
+    """The transcript rows the player publishes for `text`: same cleanup, same split."""
+    return engines.sentences(str(text or "").strip())
+
+
+def entry_transcript(entry_id):
+    """voice.transcript: the rows a read of this entry would show, without reading it."""
+    entry = _history_entry(entry_id)
+    if entry is None:
+        return {"ok": False, "message": "Message not found in readback history.", "lines": []}
+    lines = _spoken_lines(_cleaned(entry.get("text", "")))
+    if not lines:
+        return {"ok": False, "message": "That message has no speakable text.", "lines": []}
+    return {"ok": True, "message": f"{len(lines)} sentences.", "lines": lines}
+
+
+def speak_history_entry(entry_id, start=1):
+    entry = _history_entry(entry_id)
     if entry is None:
         return False, "Message not found in readback history."
-    if not speak_manual(entry.get("text", ""), source="manual", entry=entry_id):
+    text = _cleaned(entry.get("text", ""))
+    count = len(_spoken_lines(text))
+    start = min(max(1, int(start or 1)), max(1, count))
+    if not count or not speak_manual(text, source="manual", entry=entry_id, clean=False, start=start):
         return False, "That message has no speakable text."
-    return True, "Reading the selected message aloud."
+    return True, "Reading the selected message aloud." if start == 1 else f"Reading from sentence {start}."
 
 
 def speak_last_history(role):
@@ -325,6 +350,7 @@ def _parser():
     mode.add_argument("--toggle-state", action="store_true")
     mode.add_argument("--stop", action="store_true")
     mode.add_argument("--speak-entry", metavar="ID")
+    mode.add_argument("--transcript", metavar="ID")
     mode.add_argument("--speak-history", choices=("user", "assistant"))
     mode.add_argument("--speak-selection", action="store_true")
     mode.add_argument("--speak-text", action="store_true")
@@ -344,6 +370,7 @@ def _parser():
     parser.add_argument("--workspace-id", default="")
     parser.add_argument("--entry", default="")
     parser.add_argument("--label", default="")
+    parser.add_argument("--start", type=int, default=1)
     # Flags from workers queued by older versions (--voice, --rate) are ignored by parse_known_args.
     return parser
 
@@ -364,7 +391,9 @@ def main():
         elif args.stop:
             print("stopped" if player.stop_previous(args.reason, strict=True) else "idle")
         elif args.speak_entry:
-            _report(speak_history_entry(args.speak_entry))
+            _report(speak_history_entry(args.speak_entry, args.start))
+        elif args.transcript:
+            print(json.dumps(entry_transcript(args.transcript), ensure_ascii=False))
         elif args.speak_history:
             _report(speak_last_history(args.speak_history))
         elif args.speak_selection:
@@ -409,6 +438,7 @@ def main():
                 workspaceId=args.workspace_id,
                 entry=args.entry,
                 label=args.label,
+                start=args.start,
             )
         else:
             hook_mode()

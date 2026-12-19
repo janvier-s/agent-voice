@@ -111,6 +111,20 @@ function startTestVoice(voiceDir: string): SpeakResult {
   return { ok: true, message: `Reading the test line with ${voiceDisplayName(state.voice)} at ${speedLabel(state.rate)}.` }
 }
 
+/** The sentence rows a read of history entry `id` would publish, from the same Python cleanup and split. */
+export async function entryTranscript(voiceDir: string, id: unknown): Promise<{ ok: boolean; message: string; lines: string[] }> {
+  const entry = typeof id === 'string' ? id.trim() : ''
+  if (!entry) return { ok: false, message: 'No message selected.', lines: [] }
+  try {
+    const result = await runSpeakScript(voiceDir, ['--transcript', entry])
+    const parsed = JSON.parse(result.stdout) as { ok?: unknown; message?: unknown; lines?: unknown }
+    const lines = Array.isArray(parsed.lines) ? parsed.lines.filter((line): line is string => typeof line === 'string') : []
+    return { ok: parsed.ok === true && lines.length > 0, message: String(parsed.message ?? ''), lines }
+  } catch {
+    return { ok: false, message: 'Could not prepare that message.', lines: [] }
+  }
+}
+
 /** Longest text `voice.speakText` accepts, in characters. */
 export const SPEAK_TEXT_LIMIT = 20_000
 
@@ -629,8 +643,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.panels.handle('voice.speakEntry', async (input) => {
     const id = typeof input?.id === 'string' ? input.id.trim() : ''
     if (!id) return { ok: false, message: 'No message selected.' }
-    return tracked(id, () => speak(sync.dir, ['--speak-entry', id], 'Could not read that message.'))
+    const start = typeof input?.startSentence === 'number' && Number.isFinite(input.startSentence)
+      ? Math.max(1, Math.floor(input.startSentence)) : 1
+    const args = ['--speak-entry', id, ...(start > 1 ? ['--start', String(start)] : [])]
+    return tracked(id, () => speak(sync.dir, args, 'Could not read that message.'))
   })
+  orca.panels.handle('voice.transcript', async (input) => entryTranscript(sync.dir, input?.id))
   orca.panels.handle('voice.speakSelection', speakSelection)
   orca.panels.handle('voice.speakText', async (input) => {
     const text = typeof input?.text === 'string' ? input.text.trim() : ''

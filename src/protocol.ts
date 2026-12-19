@@ -81,7 +81,17 @@ declare module 'orca' {
     /** Recent prompts and replies captured from automatic readback. */
     'voice.history': { output: { entries: HistoryEntry[] } }
     /** Replays one saved prompt or reply by its history id. */
-    'voice.speakEntry': { input: { id: string }; output: SpeakResult }
+    /**
+     * `startSentence` is 1-based (default 1; below 1 reads as 1, past the end as the last
+     * sentence). `PlaybackStatus.lines` is still the full list and `sentence` the absolute index.
+     */
+    'voice.speakEntry': { input: { id: string; startSentence?: number }; output: SpeakResult }
+    /**
+     * The sentence rows a read of history entry `id` would publish as `PlaybackStatus.lines`
+     * (same cleanup, Read links and IDs setting and split). No audio, no state change.
+     * Unknown id or nothing speakable: ok false and no lines.
+     */
+    'voice.transcript': { input: { id: string }; output: { ok: boolean; message: string; lines: string[] } }
     /**
      * Reads clean text through the normal player (voice, speed, pause, sentence seeking and
      * transcript lines). No spoken-text cleanup, works with Save history off, never added to
