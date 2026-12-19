@@ -43,14 +43,16 @@ export function numberWords(n: number): string {
   return ONES[Math.floor(n / 100)] + ' hundred' + (n % 100 ? ' ' + numberWords(n % 100) : '')
 }
 
-/** "1 John 4:19" becomes "First John four colon nineteen" so the voice reads it naturally. */
+/** "1 John 4:19" becomes "First John, chapter four, verse nineteen"; psalms drop "chapter". */
 export function spokenReference(ref: string): string {
   const book = ref.match(/^([123]) /)
   const ordinal = book ? ['', 'First', 'Second', 'Third'][Number(book[1])] + ' ' : ''
   const rest = book ? ref.slice(2) : ref
-  return ordinal + rest.replace(/(\d+):(\d+)/, (_, c, v) => `${numberWords(Number(c))} colon ${numberWords(Number(v))}`)
+  return ordinal + rest.replace(/^(\D+?) (\d+):(\d+)$/, (_, name: string, c: string, v: string) =>
+    `${name}${name === 'Psalm' ? ' ' : ', chapter '}${numberWords(Number(c))}, verse ${numberWords(Number(v))}`)
 }
 
+/** The verse first, then its reference, the way it is quoted aloud. */
 export function verseSpeech(v: Verse): string {
-  return `${spokenReference(v.ref)}. ${v.text}`
+  return `${v.text} ${spokenReference(v.ref)}.`
 }
