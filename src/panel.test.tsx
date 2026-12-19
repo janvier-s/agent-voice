@@ -283,8 +283,11 @@ test('Speed keeps the saved rate until a preset is selected', async () => {
 test('header, favourites and sentence transport work during playback', async () => {
   const host = hostWith({ playback: { phase: 'playing', sentence: 2, sentences: 3 } })
   const view = await mount(panel, { host })
-  await view.toggle({ type: 'Switch', label: 'Read replies aloud' })
+  await view.press({ type: 'Button', text: 'ON' })
   assert.equal(host.data().settings.enabled, false)
+  await view.press({ type: 'Button', text: 'OFF' })
+  assert.equal(host.data().settings.enabled, true)
+  assert.ok(view.find({ type: 'Button', text: 'ON' }))
   await view.press({ type: 'IconButton', label: 'Add favourite' })
   assert.ok(view.find({ type: 'Select', label: 'Favourites' }))
   await view.press({ type: 'IconButton', label: 'Next sentence' })

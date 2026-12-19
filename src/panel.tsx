@@ -385,7 +385,15 @@ export default function Panel() {
       <Box grow minHeight={0} scroll="y" gap="md">
       <Row gap="sm" align="center">
         <Heading level={2}>AgentVoice</Heading>
-        <Switch label="Read replies aloud" checked={s.enabled} onChange={(enabled) => void savePatch({ enabled })} />
+        <Button
+          size="sm"
+          variant="outline"
+          tone={s.enabled ? 'success' : 'neutral'}
+          tooltip={s.enabled ? 'Turn off automatic readback' : 'Turn on automatic readback'}
+          onPress={() => void savePatch({ enabled: !s.enabled })}
+        >
+          {s.enabled ? 'ON' : 'OFF'}
+        </Button>
       </Row>
       {s.notice ? (
         <Text size="xs" tone="success">
