@@ -82,20 +82,29 @@
           </div>
 
           <div class="card">
-            <h2 class="label">Options</h2>
+            <h2 class="label">When to read</h2>
             <div class="options">
-              <label class="switch-row">
-                <span><strong>Save history</strong><small>Keeps recent prompts and replies for the History page.</small></span>
-                <input data-setting="recordHistory" class="switch" type="checkbox" role="switch" />
-              </label>
               <label class="switch-row">
                 <span><strong>Keep reading when the sidebar is collapsed</strong><small>When off, auto-read pauses while this panel is hidden. Replies still go to History.</small></span>
                 <input data-setting="readWhenSidebarHidden" class="switch" type="checkbox" role="switch" />
               </label>
               <label class="switch-row">
+                <span><strong>Current workspace only</strong><small>Skip replies from other workspaces.</small></span>
+                <input data-setting="focusedWorkspaceOnly" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="switch-row">
+                <span><strong>Skip background runs</strong><small>Automations, subagents and NO_REPLY turns.</small></span>
+                <input data-setting="muteBackground" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="switch-row">
                 <span><strong>Say the workspace name before a reply from another workspace</strong><small>So you know where a reply comes from when several agents work at once.</small></span>
                 <input data-setting="announceWorkspace" class="switch" type="checkbox" role="switch" />
               </label>
+            </div>
+          </div>
+          <div class="card">
+            <h2 class="label">What gets read</h2>
+            <div class="options">
               <label class="switch-row">
                 <span><strong>Read links and IDs</strong><small>Otherwise links, commit hashes and IDs are left out.</small></span>
                 <input data-setting="readLinksAndIds" class="switch" type="checkbox" role="switch" />
@@ -108,26 +117,31 @@
                 <span><strong>Skip technical output</strong><small>Command output, diffs, file lists and config are replaced by a short mention.</small></span>
                 <input data-setting="skipTechnicalOutput" class="switch" type="checkbox" role="switch" />
               </label>
+            </div>
+          </div>
+          <div class="card">
+            <h2 class="label">History and apps</h2>
+            <div class="options">
               <label class="switch-row">
-                <span><strong>Current workspace only</strong><small>Skip replies from other workspaces.</small></span>
-                <input data-setting="focusedWorkspaceOnly" class="switch" type="checkbox" role="switch" />
-              </label>
-              <label class="switch-row">
-                <span><strong>Skip background runs</strong><small>Automations, subagents and NO_REPLY turns.</small></span>
-                <input data-setting="muteBackground" class="switch" type="checkbox" role="switch" />
+                <span><strong>Save history</strong><small>Keeps recent prompts and replies for the History page.</small></span>
+                <input data-setting="recordHistory" class="switch" type="checkbox" role="switch" />
               </label>
               <label class="switch-row">
                 <span><strong>Include OpenCode</strong><small>Installs a small AgentVoice add-on in OpenCode.</small></span>
                 <input data-setting="opencodeIntegration" class="switch" type="checkbox" role="switch" />
               </label>
+            </div>
+          </div>
+          <div class="card">
+            <h2 class="label">Appearance</h2>
+            <div class="options">
               <label class="switch-row">
                 <span><strong>Flags in the language list</strong><small>Shows an emoji flag next to each language.</small></span>
                 <input id="flags" class="switch" type="checkbox" role="switch" />
               </label>
             </div>
-            <p class="hint">Changes save automatically.</p>
           </div>
-
+          <p class="hint">Changes save automatically.</p>
           <div class="card">
             <h2 class="label">Keyboard shortcuts</h2>
             <div id="shortcuts" class="shortcuts"></div>
