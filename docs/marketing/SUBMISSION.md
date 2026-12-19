@@ -32,8 +32,8 @@ permanent: a version number and its commit can never change once listed.
 2. Commit, push, then tag the release commit with the manifest version and push the tag:
 
    ```sh
-   git tag -a v1.25.18 -m v1.25.18
-   git push origin v1.25.18
+   git tag -a v1.25.22 -m v1.25.22
+   git push origin v1.25.22
    ```
 
 3. Add the topic that the catalog looks for:
@@ -68,7 +68,7 @@ item of:
 }
 ```
 
-The entry printed for the 1.25.18 listing commit is in `release-entry.json` next to this file.
+The entry printed for the 1.25.22 listing commit is in `release-entry.json` next to this file.
 Rerun the command after any later commit, because the commit and content hash change.
 
 ## Later releases

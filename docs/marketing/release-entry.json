@@ -1,7 +1,7 @@
 {
-  "version": "1.25.18",
-  "commit": "7f3240465dfe596672eae5b9707b9b98329d641a",
-  "contentHash": "32afa310db07c406a0a00d7e03bf3240064d864335c753112d90511fb7507ef7",
+  "version": "1.25.22",
+  "commit": "8c26e72bb53c98613b1ab7034b51536404ebba4f",
+  "contentHash": "4e16b902c5b67340ade15908f34329bf1d8a05a429118fd0ab1d33136c8fcde2",
   "execution": "trusted-worker",
   "minimumOrca": "1.4.300",
   "name": "AgentVoice",
@@ -131,44 +131,44 @@
     },
     "cover": {
       "path": "images/cover.png",
-      "alt": "The AgentVoice panel reading a reply aloud, the current sentence lit up and the spoken word marked, beside the headline Hear what your agents say",
-      "sha256": "87d5858b19b6cb52d99e0ae9f099d4b595b1ee6719d57bb2fa068b7c1bc61120",
+      "alt": "Hear your agents: a close-up of the AgentVoice player with a big pause button and the spoken word highlighted, beside the robot logo",
+      "sha256": "6d5541190b6674f1a56fb5792144887ed5b0bdd3c77175f529fdf15e4491d68e",
       "width": 1600,
       "height": 1000
     },
     "screenshots": [
       {
         "path": "images/screenshot-1-player.png",
-        "alt": "Close-up of the transcript with the sentence being read highlighted and the current word marked, above the round play button and player controls",
-        "sha256": "1e202c299b130433be579025c1bda13957f0186b9f19c71bbf73089dd428e26d",
+        "alt": "Follow every word: a close-up of the transcript with the spoken word highlighted above the player",
+        "sha256": "0d9af9a9a589b7fa502647287de0ec2027f23a4bb833995c77b62b6fa6fb8fc1",
         "width": 1600,
         "height": 1000
       },
       {
         "path": "images/screenshot-2-controls.png",
-        "alt": "Two light theme panels, one with the speed popup open and one with the voice popup showing engine, language and voice",
-        "sha256": "cba4c9bc65290516e2d9f955db4f39d2753313c874a795b8ee10d7f4f1a87016",
+        "alt": "Change voice live: a close-up of the voice popup with engine, language, voice and favourites",
+        "sha256": "541705721ae1a6f272fcd4f526364432a62f830681ded3557647b20049d7ab52",
         "width": 1600,
         "height": 1000
       },
       {
         "path": "images/screenshot-3-history.png",
-        "alt": "History page listing recent agent replies and prompts from several workspaces, each with a play button",
-        "sha256": "c585cef547a4cc48338b42a0c7d396a93349f731f43b6a70aa2c0be3d03e755d",
+        "alt": "Replay any reply: a close-up of the History page with recent replies and prompts",
+        "sha256": "dbcc71753dc2c2c84d0b1d61de421202e846d656e63468bf5f7f539b8e83611a",
         "width": 1600,
         "height": 1000
       },
       {
         "path": "images/screenshot-4-voices.png",
-        "alt": "Settings page with the voice picker and options such as current workspace only and skip background runs",
-        "sha256": "e8e10312ff1ed2cfdbb067477c9807f359e8828abff0965ca36845578b258cc8",
+        "alt": "Voices, even offline: a close-up of the voice picker on the Settings page",
+        "sha256": "8689d982cca984cb1da89e8aeb76113a28e2e76d3c595d5a43951d50953862e3",
         "width": 1600,
         "height": 1000
       },
       {
         "path": "images/screenshot-5-themes.png",
-        "alt": "The same panel side by side in a light theme and a dark theme",
-        "sha256": "ab9389ae8a535c39fc8ede776cffa784535a26cf3a96f8c2ed976e383f97dede",
+        "alt": "Fits your theme: the panel in a light theme beside the same panel in a dark theme",
+        "sha256": "88670caf644f6a5c27f6f428ec095f1e5ae3f4db8b04ab6f85d0a45b474e6598",
         "width": 1600,
         "height": 1000
       }
