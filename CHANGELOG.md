@@ -4,7 +4,7 @@ Notable changes to AgentVoice. Small fixes are grouped with the release they shi
 
 ## Unreleased
 
-- New plugin icon: the Lucide bot (ISC) with a speech bubble that holds a waveform. Cover and screenshots updated, and they now show the current settings page.
+- New plugin icon: the Lucide bot with the Lucide speech waves (ISC) beside its head at mouth level. Cover and screenshots updated, and they now show the current settings page.
 
 ## 1.25.15
 

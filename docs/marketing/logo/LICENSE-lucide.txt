@@ -1,7 +1,7 @@
-The AgentVoice marks in this folder and images/icon.png are derived from the Lucide "bot" icon
-(https://lucide.dev/icons/bot), whose geometry they keep. bot-mouth-waves also uses the sound waves
-of the Lucide "speech" icon (https://lucide.dev/icons/speech). The mouth, waveform bubble, bars and
-colours were added for AgentVoice. Lucide is licensed under the ISC License:
+The AgentVoice marks in this folder and images/icon.png are derived from the Lucide "bot" and
+"speech" icons (https://lucide.dev/icons/bot, https://lucide.dev/icons/speech): the bot is the
+Lucide bot geometry and the sound waves are the Lucide speech waves, arranged and coloured for
+AgentVoice. Lucide is licensed under the ISC License:
 
 ISC License
 
