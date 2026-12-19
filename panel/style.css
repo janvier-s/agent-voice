@@ -690,7 +690,8 @@ kbd {
 .popover {
   position: absolute;
   right: 6px;
-  bottom: calc(100% + 8px);
+  /* Above the control buttons (38px row + the card's 6px bottom padding), over the card. */
+  bottom: calc(6px + 38px + 6px);
   z-index: 10;
   width: min(220px, calc(100vw - 32px));
   max-height: min(60vh, 420px);

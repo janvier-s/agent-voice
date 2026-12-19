@@ -877,6 +877,23 @@ class SpeakResponseTests(unittest.TestCase):
             def silence(self, seconds):
                 writes.append(b"\0\0" * int(seconds * self.sample_rate))
 
+            def ahead(self):
+                return 0.0
+
+            frozen = False
+
+            def freeze(self):
+                self.frozen = True
+                writes.append(b"FREEZE")
+
+            def release(self):
+                if self.frozen:
+                    self.frozen = False
+                    writes.append(b"RELEASE")
+
+            def hold(self, seconds):
+                pass
+
         class Clip:
             def live(self, state=None):
                 return True
@@ -892,11 +909,13 @@ class SpeakResponseTests(unittest.TestCase):
                 mock.patch.object(player, "_render", side_effect=lambda _f, pcm, *_a: pcm):
             reason = player._speak_sentence(Out(), None, Clip(), sentence, "+0%", reports.append)
         self.assertIsNone(reason)
-        speech = b"".join(w for w in writes if w.strip(b"\0"))
+        speech = b"".join(w for w in writes if w.strip(b"\0") and w not in (b"FREEZE", b"RELEASE"))
         self.assertEqual(speech, sentence)
-        silent = [i for i, w in enumerate(writes) if not w.strip(b"\0")]
-        self.assertEqual(len(silent), 3)
-        self.assertEqual(silent, [2, 3, 4])
+        # ffplay is stopped once, nothing is fed to it while stopped, then it is resumed.
+        self.assertEqual(writes.count(b"FREEZE"), 1)
+        self.assertEqual(writes.count(b"RELEASE"), 1)
+        self.assertLess(writes.index(b"FREEZE"), writes.index(b"RELEASE"))
+        self.assertFalse(any(w and not w.strip(b"\0") for w in writes))
         self.assertEqual(reports, [True, False])
 
     def test_stop_and_new_reads_clear_pause(self):
