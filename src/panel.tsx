@@ -628,7 +628,7 @@ function Section(props: { title: string; open: boolean; onToggle: (open: boolean
           <Row justify="between" align="center">
             <SectionTitle>{props.title}</SectionTitle>
             <Text muted size="sm">
-              {props.open ? '▾' : '▸'}
+              {props.open ? '−' : '+'}
             </Text>
           </Row>
         </ListItem>
