@@ -19,6 +19,7 @@ import {
   Tab,
   Tabs,
   Text,
+  Toolbar,
   plugin,
   read,
   set,
@@ -284,13 +285,6 @@ function PlaybackView({ activity, busy }: { activity: Activity; busy: boolean })
       {status}
         <Row gap="sm" justify="center" align="center">
           {playing ? <Button size="sm" tooltip="Previous sentence" variant="outline" onPress={() => void playbackRequest('voice.previous')}>Prev</Button> : null}
-          {playing ? (
-            playback.paused ? (
-              <IconButton icon="play" label="Resume" variant="solid" onPress={() => void playbackRequest('voice.resume')} />
-            ) : (
-              <IconButton icon="pause" label="Pause" variant="solid" onPress={() => void playbackRequest('voice.pause')} />
-            )
-          ) : null}
           {playing ? <IconButton icon="next" label="Next sentence" variant="outline" disabled={!playback.estimated && playback.sentence === playback.sentences && !!playback.sentences} onPress={() => void playbackRequest('voice.next')} /> : null}
           <IconButton icon="stop" label="Stop" variant="outline" onPress={() => void stopVoice()} disabled={busy} />
         </Row>
@@ -407,7 +401,7 @@ export function setup(ctx: PanelContext): void {
 const PANEL_RATES = new Set(['-25%', '+0%', '+32%', '+50%', '+64%', '+100%'])
 
 type Cleanup = { phase: 'idle' | 'confirm' | 'running' | 'done' | 'error'; message?: string }
-const browsing = atom<boolean>(false)
+const drawer = atom<'speed' | 'volume' | 'voice' | null>(null)
 const cleanup = atom<Cleanup>({ phase: 'idle' })
 
 async function prepareUninstall(): Promise<void> {
@@ -454,7 +448,7 @@ export default function Panel() {
   const history = read(historyState)
   const activity = read(activityState)
   const view = read(viewState)
-  const browse = read(browsing)
+  const open = read(drawer)
   const screen = read(page)
   const last = history.entries.find(entry => entry.role === 'assistant')
   const extras = activity.extraVoices ?? []
@@ -503,6 +497,8 @@ export default function Panel() {
     (e) => (view.who === 'all' || e.role === view.who) && (workspace === 'all' || e.workspace === workspace)
   )
 
+  const playing = activity.playback.phase === 'playing'
+  const preparing = !playing && (activity.playback.phase === 'loading' || activity.requested !== null)
   const setupStatus = <SetupView setup={activity.setup} voice={s.voice} preparing={activity.preparingVoice} />
 
   return (
@@ -511,15 +507,20 @@ export default function Panel() {
         <Heading level={2}>AgentVoice</Heading>
         <List label="Automatic readback">
           <ListItem onPress={() => void savePatch({ enabled: !s.enabled })}>
-            <Badge tone={s.enabled ? 'success' : 'neutral'}>{s.enabled ? 'ON' : 'OFF'}</Badge>
+            <Row gap="xs" align="center">
+              <Text size="xs" muted>Auto-read</Text>
+              <Badge tone={s.enabled ? 'success' : 'neutral'}>{s.enabled ? 'ON' : 'OFF'}</Badge>
+            </Row>
           </ListItem>
         </List>
       </Row>
-      <Tabs label="Pages" value={screen} onChange={navigate}>
-        <Tab value="Player" label="Player" icon="play" />
-        <Tab value="History" label="History" icon="book" />
-        <Tab value="Settings" label="Settings" icon="settings" />
-      </Tabs>
+      <Box align="stretch" shrink={false}>
+        <Tabs label="Pages" value={screen} onChange={navigate}>
+          <Tab value="Player" label="Player" icon="play" />
+          <Tab value="History" label="History" icon="book" />
+          <Tab value="Settings" label="Settings" icon="settings" />
+        </Tabs>
+      </Box>
       <Box grow minHeight={0} scroll="y" gap="md" key={screen}>
       {s.notice ? (
         <Text size="xs" tone="success">
@@ -541,37 +542,28 @@ export default function Panel() {
         onToggle={(open) => updateView({ voiceOpen: open })}
       >
         <Box background="card" radius="lg" padding="md" gap="sm">
-          <Row justify="between" align="center" gap="xs">
-            <Box grow minWidth={0}>
-              <Text tone="accent" weight="semibold" truncate>{engines.find(e => e.value === engine)?.label}</Text>
-              <Text muted size="xs" truncate>{languageOptionLabel(lang, view.flags === true)}</Text>
-            </Box>
-            <Button variant="ghost" size="sm" onPress={() => set(browsing, !browse)}>{browse ? 'Done' : 'Browse'}</Button>
-          </Row>
-          {browse ? <Stack gap="sm">
-            <Row wrap gap="xs">
-              {engines.map(e => <Button key={e.value} size="sm" variant={engine === e.value ? 'solid' : 'outline'}
-                disabled={engine === e.value} onPress={() => changeEngine(e.value)}>{e.label}</Button>)}
-            </Row>
-            <Select
-              label="Language"
-              labelHidden
-              value={lang}
-              options={languageOptions}
-              onChange={(code) => {
-                set(panelState, { ...read(panelState), language: code })
-                // Moving a multilingual voice between its two lists keeps it.
-                const list = choices(code)
-                if (list.some(v => v.value === s.voice)) return
-                const first = list.find(v => !v.value.startsWith(DIVIDER))
-                if (first) pickVoice(first.value)
-              }}
-            />
-          </Stack> : null}
+          <Select
+            label="Engine"
+            value={engine}
+            options={engines}
+            onChange={changeEngine}
+          />
+          <Select
+            label="Language"
+            value={lang}
+            options={languageOptions}
+            onChange={(code) => {
+              set(panelState, { ...read(panelState), language: code })
+              // Moving a multilingual voice between its two lists keeps it.
+              const list = choices(code)
+              if (list.some(v => v.value === s.voice)) return
+              const first = list.find(v => !v.value.startsWith(DIVIDER))
+              if (first) pickVoice(first.value)
+            }}
+          />
             <Row gap="xs" align="center"><Box grow minWidth={0}>
             <Select
               label="Voice"
-              labelHidden
               value={s.voice}
               options={voiceChoices}
               onChange={(voice) => {
@@ -600,15 +592,6 @@ export default function Panel() {
               <IconButton icon="close" label="Hide this notice" variant="ghost" onPress={() => updateView({ edgeNoticeClosedFor: s.voice })} />
             </Row>
           ) : null}
-          <Slider
-            label="Volume"
-            value={s.volume}
-            min={0}
-            max={100}
-            step={5}
-            showValue
-            onChange={(volume) => void savePatch({ volume })}
-          />
         </Box>
       </Section>
 
@@ -717,9 +700,6 @@ export default function Panel() {
             ))
           )}
       </Stack> : <Stack gap="md">
-      {activity.playback.phase === 'playing' && activity.playback.lines?.length ? (
-        <Transcript playback={activity.playback} />
-      ) : <Stack gap="md">
       <Stack gap="sm">
         <SectionTitle>Read again</SectionTitle>
         <Row gap="xs" wrap>
@@ -747,10 +727,9 @@ export default function Panel() {
         ) : null}
       </Stack>
 
-      </Stack>}
-      {activity.playback.phase === 'playing' && !activity.playback.lines?.length ? (
+      {activity.playback.phase === 'playing' ? (
         <Transcript playback={activity.playback} />
-      ) : last && s.recordHistory && activity.playback.phase === 'idle' && !activity.requested ? (
+      ) : last && s.recordHistory && !activity.requested && activity.playback.phase === 'idle' ? (
         <Stack gap="sm">
           <Row justify="between" align="center">
             <SectionTitle>Latest saved reply</SectionTitle>
@@ -764,16 +743,37 @@ export default function Panel() {
       </Box>
       <Box shrink={false} background="accent" radius="lg" padding="md" gap="sm">
         <Row gap="sm" align="center">
-          <Box grow minWidth={0}>
-            <Text weight="semibold" truncate>{displayName(s.voice)}</Text>
-            <Text size="xs" muted truncate>{activity.playback.phase === 'playing'
-              ? activity.playback.paused ? 'Paused' : 'Now reading'
-              : activity.requested !== null || activity.playback.phase === 'loading' ? 'Preparing' : 'Last reply'}</Text>
+          <Box radius="full" background="accent" shrink={false}>
+            {playing ? (
+              <Button variant="solid" tone="accent" tooltip={activity.playback.paused ? 'Resume' : 'Pause'}
+                onPress={() => void playbackRequest(activity.playback.paused ? 'voice.resume' : 'voice.pause')}>
+                {activity.playback.paused ? '▶︎' : '❚❚'}
+              </Button>
+            ) : preparing ? <Spinner label="Preparing" labelHidden /> : (
+              <Button variant="solid" tone="accent" tooltip="Read last reply" onPress={() => void speakLast('assistant')}>▶︎</Button>
+            )}
           </Box>
-          <Select label="Speed" labelHidden value={s.rate} options={rateOptions} onChange={(rate) => void savePatch({ rate })} />
-          {activity.playback.phase !== 'playing' && activity.playback.phase !== 'loading' && activity.requested === null
-            ? <IconButton icon="play" label="Read last reply" tone="accent" variant="solid" onPress={() => void speakLast('assistant')} /> : null}
+          <Box grow minWidth={0}>
+            <Text weight="semibold" truncate>{playing ? (activity.playback.paused ? 'Paused' : 'Now reading') : preparing ? 'Preparing' : 'Last reply'}</Text>
+            <Text size="xs" muted truncate>{displayName(s.voice)}</Text>
+          </Box>
+          <Toolbar label="Playback options" gap="xs">
+            <IconButton icon="gauge" label="Speed" size="sm" variant={open === 'speed' ? 'solid' : 'ghost'}
+              onPress={() => set(drawer, open === 'speed' ? null : 'speed')} />
+            <IconButton icon="activity" label="Volume" size="sm" variant={open === 'volume' ? 'solid' : 'ghost'}
+              onPress={() => set(drawer, open === 'volume' ? null : 'volume')} />
+            <IconButton icon="bot" label="Voice" size="sm" variant={open === 'voice' ? 'solid' : 'ghost'}
+              onPress={() => set(drawer, open === 'voice' ? null : 'voice')} />
+          </Toolbar>
         </Row>
+        {open === 'speed' ? <Select label="Speed" value={s.rate} options={rateOptions} onChange={(rate) => void savePatch({ rate })} /> : null}
+        {open === 'volume' ? (
+          <Slider label="Volume" value={s.volume} min={0} max={100} step={5} showValue onChange={(volume) => void savePatch({ volume })} />
+        ) : null}
+        {open === 'voice' ? (
+          <Select label="Voice" value={s.voice} options={voiceChoices}
+            onChange={(voice) => { if (!voice.startsWith(DIVIDER)) pickVoice(voice) }} />
+        ) : null}
         <PlaybackView activity={activity} busy={s.busy !== null} />
       </Box>
     </Box>

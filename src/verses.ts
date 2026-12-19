@@ -33,6 +33,24 @@ export function pickVerse(rand: () => number = Math.random, lastRef?: string): V
   return pool[Math.min(pool.length - 1, Math.floor(rand() * pool.length))]
 }
 
+const ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
+  'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen']
+const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety']
+
+export function numberWords(n: number): string {
+  if (n < 20) return ONES[n]
+  if (n < 100) return TENS[Math.floor(n / 10)] + (n % 10 ? ' ' + ONES[n % 10] : '')
+  return ONES[Math.floor(n / 100)] + ' hundred' + (n % 100 ? ' ' + numberWords(n % 100) : '')
+}
+
+/** "1 John 4:19" becomes "First John four colon nineteen" so the voice reads it naturally. */
+export function spokenReference(ref: string): string {
+  const book = ref.match(/^([123]) /)
+  const ordinal = book ? ['', 'First', 'Second', 'Third'][Number(book[1])] + ' ' : ''
+  const rest = book ? ref.slice(2) : ref
+  return ordinal + rest.replace(/(\d+):(\d+)/, (_, c, v) => `${numberWords(Number(c))} colon ${numberWords(Number(v))}`)
+}
+
 export function verseSpeech(v: Verse): string {
-  return `${v.ref}. ${v.text}`
+  return `${spokenReference(v.ref)}. ${v.text}`
 }
