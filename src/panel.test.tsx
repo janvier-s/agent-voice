@@ -320,3 +320,22 @@ test('engine selection isolates Kokoro and installed system voices from Edge', a
   assert.equal(host.data().settings.voice, 'system:Samantha')
   assert.equal(view.find({ text: /Microsoft's free online service/ }), null)
 })
+
+test('uninstall preparation requires explicit confirmation and reports the result', async () => {
+  const host = hostWith({}, { 'voice.prepareUninstall': { ok: true, message: 'Integration removed.' } })
+  const view = await mount(panel, { host })
+  await view.press(view.findAll({ type: 'ListItem' }).find(item => item.text.startsWith('Options'))!)
+  const open = () => view.press({ type: 'Button', text: 'Clean up before uninstall' })
+  await open()
+  await view.press({ type: 'Button', text: 'Cancel' })
+  assert.equal(host.callsOf('plugin.request').length, 0)
+  await open()
+  await view.press({ type: 'Button', text: 'Clean up' })
+  assert.equal(host.callsOf('plugin.request').length, 1)
+  assert.ok(view.find({ text: 'Integration removed.' }))
+})
+
+test('Kokoro setup names the right engine', async () => {
+  const view = await mount(panel, { host: hostWith({ setup: { phase: 'installing', voice: 'kokoro:af_heart' } }) })
+  assert.ok(view.find({ type: 'Spinner', label: 'Installing Kokoro…' }))
+})

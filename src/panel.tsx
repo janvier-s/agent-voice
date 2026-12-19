@@ -93,6 +93,8 @@ function markReadRequested(entry: string | null = null): void {
 }
 
 function voiceName(voiceId: string | undefined): string {
+  const extra = read(activityState).extraVoices?.find(v => v.id === voiceId)
+  if (extra) return extra.label
   return VOICES.find((v) => v.id === voiceId)?.label ?? (voiceId ?? '').replace(/^piper:/, '')
 }
 
@@ -218,7 +220,7 @@ async function stopVoice(): Promise<void> {
 }
 
 function pickVoice(voice: string, notice?: string): void {
-  if (isLocal(voice)) set(activityState, { ...read(activityState), preparingVoice: voice })
+  if (isLocal(voice) || voice.startsWith('kokoro:')) set(activityState, { ...read(activityState), preparingVoice: voice })
   // A newly picked Edge voice shows its notice again, even if it was closed before.
   if (read(viewState).edgeNoticeClosedFor) updateView({ edgeNoticeClosedFor: null })
   void savePatch({ voice }, notice)
@@ -226,9 +228,10 @@ function pickVoice(voice: string, notice?: string): void {
 
 /** Install and download progress for local voices, shown under the voice picker. */
 function SetupView({ setup, voice, preparing }: { setup: SetupStatus; voice: string; preparing: string | null }) {
-  const name = voiceName(setup.voice ?? voice)
+  const kokoro = (setup.voice ?? voice).startsWith('kokoro:')
+  const name = kokoro ? 'Kokoro' : voiceName(setup.voice ?? voice)
   if (setup.phase === 'installing') {
-    return <Spinner label="Installing Piper…" />
+    return <Spinner label={kokoro ? "Installing Kokoro…" : "Installing Piper…"} />
   }
   if (setup.phase === 'downloading') {
     const percent = Math.round((setup.progress ?? 0) * 100)
@@ -373,6 +376,48 @@ export function setup(ctx: PanelContext): void {
 }
 
 const PANEL_RATES = new Set(['-25%', '+0%', '+32%', '+50%', '+64%', '+100%'])
+
+type Cleanup = { phase: 'idle' | 'confirm' | 'running' | 'done' | 'error'; message?: string }
+const cleanup = atom<Cleanup>({ phase: 'idle' })
+
+async function prepareUninstall(): Promise<void> {
+  if (read(cleanup).phase !== 'confirm') return
+  set(cleanup, { phase: 'running' })
+  try {
+    const result = await plugin.request('voice.prepareUninstall', { confirm: true })
+    set(cleanup, { phase: result.ok ? 'done' : 'error', message: result.message })
+  } catch (error) {
+    set(cleanup, { phase: 'error', message: String(error) })
+  }
+}
+
+function CleanupAction() {
+  const state = read(cleanup)
+  if (state.phase === 'running') return <Spinner label="Preparing to uninstall…" />
+  if (state.phase === 'confirm') return (
+    <Stack gap="xs">
+      <Text size="xs" tone="warning">
+        Stop playback, turn off automatic readback and remove this installation’s OpenCode integration?
+        Orca removes downloads and history from its default folder when you uninstall.
+      </Text>
+      <Row gap="xs" wrap>
+        <Button size="sm" variant="outline" onPress={() => set(cleanup, { phase: 'idle' })}>Cancel</Button>
+        <Button size="sm" onPress={() => void prepareUninstall()}>Clean up</Button>
+      </Row>
+    </Stack>
+  )
+  return (
+    <Stack gap="xs">
+      {state.message ? <Text size="xs" tone={state.phase === 'done' ? 'success' : 'warning'}>{state.message}</Text> : null}
+      {state.phase === 'done' ? (
+        <Text size="xs">Remove AgentVoice in Orca’s plugin settings. Custom voice folders stay in place.</Text>
+      ) : null}
+      <Button size="sm" variant="outline" onPress={() => set(cleanup, { phase: 'confirm' })}>
+        Clean up before uninstall
+      </Button>
+    </Stack>
+  )
+}
 
 export default function Panel() {
   const s = read(panelState)
@@ -601,7 +646,10 @@ export default function Panel() {
           )}
       </Section>
 
-      <Section title="Options" open={view.optionsOpen} onToggle={(open) => updateView({ optionsOpen: open })}>
+      <Section title="Options" open={view.optionsOpen} onToggle={(open) => {
+        if (!open && read(cleanup).phase === 'confirm') set(cleanup, { phase: 'idle' })
+        updateView({ optionsOpen: open })
+      }}>
         <Stack gap="sm">
           <OptionSwitch
             label="Current workspace only"
@@ -630,6 +678,7 @@ export default function Panel() {
           <Text muted size="xs">
             Changes save automatically.
           </Text>
+          <CleanupAction />
         </Stack>
       </Section>
       </Box>

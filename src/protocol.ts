@@ -61,6 +61,7 @@ declare module 'orca' {
     'voice.seek': { input: { pid: number; sentence: number }; output: SpeakResult }
     'voice.previous': { output: SpeakResult }
     'voice.next': { output: SpeakResult }
+    'voice.prepareUninstall': { input: { confirm: true }; output: SpeakResult }
     'voice.clearHistory': { output: SpeakResult }
     /** Plays the short sample line using the current voice, speed and volume. */
     'voice.test': { output: SpeakResult }

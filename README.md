@@ -1,10 +1,13 @@
 # AgentVoice
 
-An Orca plugin that reads your AI agents' final replies aloud, with local Piper voices (the default) or Microsoft Edge neural voices.
+An Orca plugin that reads your AI agents' final replies aloud, with Piper (the default), Kokoro, system voices or online Microsoft Edge voices.
 
 ## Features
 
 - **Sidebar panel** with a speaker icon: choose language and voice, adjust speed and volume, mute background runs, play a test line, stop playback, and replay recent replies or prompts.
+- **Kokoro** offers seven English voices offline after the initial download. Install uv or Python 3.12 for first use.
+- **System voices** use macOS speech, Windows speech or eSpeak NG / eSpeak on Linux. This option appears when voices are available.
+- **Sentence navigation** lets you select a sentence during playback. Turn on Save history to see the transcript. With history off, use the previous and next controls.
 - **Local Piper voices** (32, about 20 languages): run on your machine, start instantly, work offline and are never rate limited. Each is downloaded once on first use (about 60–120 MB).
 - **64 online Edge neural voices across 21 languages**, including English (US, UK, Australia), French, Spanish, German, Italian, Portuguese, Dutch, Polish, Russian, Japanese, Chinese, Korean, Arabic, Hindi, Turkish and Swedish. The **Multilingual** language lists every multilingual voice (Andrew, Ava, Brian, Emma, William, Remy, Vivienne, Florian, Seraphina, Giuseppe, Thalita, Hyunsu), which read mixed-language text in one voice.
 - **Status bar toggle** and hotkeys (`Mod+Alt+V` toggles readback, `Mod+Alt+X` stops playback, `Mod+Alt+S` reads selected text, `Mod+Alt+R` reads the last reply, `Mod+Alt+U` reads the last prompt).
@@ -17,7 +20,7 @@ An Orca plugin that reads your AI agents' final replies aloud, with local Piper 
 - Orca 1.4.300 or later
 - Python 3 with `edge-tts` (for online voices)
 - `ffplay` and `ffmpeg` from FFmpeg on `PATH`
-- For local voices: [uv](https://docs.astral.sh/uv/) or Python 3.10–3.14 (Piper's onnxruntime does not support newer Pythons yet). Piper installs itself into `voice/piper/` the first time a local voice is selected.
+- For Piper: [uv](https://docs.astral.sh/uv/) or Python 3.10–3.14 (Piper's onnxruntime does not support newer Pythons yet). Piper installs itself into `voice/piper/` the first time a local voice is selected.
 - OpenCode 1.18.29+ or OpenCode 2 for OpenCode readback (optional)
 
 ## Install
@@ -118,7 +121,9 @@ MIT
 
 ## Uninstall
 
-Remove AgentVoice in Orca's plugin settings. Orca removes the installed plugin and its default data directory, including voice downloads, runtime files, history and caches.
+Open **Options → Clean up before uninstall** and confirm. This stops playback, disables automatic readback and removes the OpenCode integration if its files still match this installation. Restart OpenCode if it was running.
+
+Then remove AgentVoice in Orca's plugin settings. Orca removes the installed plugin and its default data directory, including voice downloads, runtime files, history and caches.
 
 If you enabled OpenCode, check its plugins folder (normally `~/.config/opencode/plugins/`). Remove only `agent-voice.js` and `agent-voice.config.json` if they belong to this installation, then restart OpenCode. Turning off the integration stops readback but leaves those files in place.
 
