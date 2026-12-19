@@ -88,6 +88,7 @@ const activityState = atom<Activity>(
 
 /** Shows "Preparing speech…" at once, before the worker's first update arrives. */
 function markReadRequested(entry: string | null = null): void {
+  set(panelState, { ...read(panelState), notice: null, error: null })
   set(activityState, { ...read(activityState), requested: { entry } })
 }
 
@@ -142,35 +143,32 @@ function previewText(text: string): string {
 
 type Answer = { ok?: boolean; message?: string }
 
-async function speakRequest(run: () => Promise<Answer>, fallback: string): Promise<void> {
+function readFailed(error: string): void {
+  const activity = read(activityState)
+  if (activity.requested) set(activityState, { ...activity, requested: null })
+  set(panelState, { ...read(panelState), notice: null, error })
+}
+
+async function speakRequest(run: () => Promise<Answer>, entry: string | null = null): Promise<void> {
+  markReadRequested(entry)
   try {
     const answer = await run()
-    set(panelState, {
-      ...read(panelState),
-      notice: answer?.message || fallback,
-      error: answer?.ok === false ? (answer.message || fallback) : null
-    })
+    if (answer?.ok === false) readFailed(answer.message || 'Could not read the text.')
   } catch (err) {
-    set(panelState, { ...read(panelState), notice: null, error: `Readback failed: ${String(err)}` })
+    readFailed(`Could not read the text: ${String(err)}`)
   }
 }
 
 function speakEntry(id: string): Promise<void> {
-  markReadRequested(id)
-  return speakRequest(() => plugin.request('voice.speakEntry', { id }), 'Reading the selected message aloud.')
+  return speakRequest(() => plugin.request('voice.speakEntry', { id }), id)
 }
 
 function speakSelection(): Promise<void> {
-  markReadRequested()
-  return speakRequest(() => plugin.request('voice.speakSelection'), 'Reading the selected text aloud.')
+  return speakRequest(() => plugin.request('voice.speakSelection'))
 }
 
 function speakLast(role: 'user' | 'assistant'): Promise<void> {
-  markReadRequested()
-  return speakRequest(
-    () => plugin.request('voice.speakLast', { role }),
-    role === 'user' ? 'Reading the last prompt aloud.' : 'Reading the last reply aloud.'
-  )
+  return speakRequest(() => plugin.request('voice.speakLast', { role }))
 }
 
 async function savePatch(patch: Partial<Config>, notice?: string): Promise<void> {
@@ -231,11 +229,11 @@ function pickVoice(voice: string, notice?: string): void {
 function SetupView({ setup, voice, preparing }: { setup: SetupStatus; voice: string; preparing: string | null }) {
   const name = voiceName(setup.voice ?? voice)
   if (setup.phase === 'installing') {
-    return <Spinner label="Installing the local voice engine (one time only)…" />
+    return <Spinner label="Installing Piper…" />
   }
   if (setup.phase === 'downloading') {
     const percent = Math.round((setup.progress ?? 0) * 100)
-    return <Progress label={`Downloading ${name} voice… ${percent}%`} value={percent} />
+    return <Progress label={`Downloading ${name}… ${percent}%`} value={percent} />
   }
   if (setup.phase === 'error' && setup.voice === voice) {
     return (
@@ -260,7 +258,7 @@ function PlaybackView({ activity, busy }: { activity: Activity; busy: boolean })
     status = <Progress label={label} value={total ? Math.round(((at - 1) / total) * 100) : undefined} />
   } else if (playback.phase === 'loading' || activity.requested !== null) {
     const waitingForSetup = activity.setup.phase === 'installing' || activity.setup.phase === 'downloading'
-    status = <Spinner label={waitingForSetup ? 'Waiting for the voice to finish downloading…' : 'Preparing speech…'} />
+    status = <Spinner label={waitingForSetup ? 'Waiting for voice setup…' : 'Preparing speech…'} />
   }
   if (!status) return null
   const playing = playback.phase === 'playing'
@@ -281,7 +279,7 @@ function PlaybackView({ activity, busy }: { activity: Activity; busy: boolean })
       </Row>
       {playback.preview ? (
         <Text muted size="xs">
-          {playback.preview}
+          {previewText(playback.preview)}
         </Text>
       ) : null}
     </Stack>
@@ -378,8 +376,10 @@ export default function Panel() {
     (e) => (view.who === 'all' || e.role === view.who) && (workspace === 'all' || e.workspace === workspace)
   )
 
+  const setupStatus = <SetupView setup={activity.setup} voice={s.voice} preparing={activity.preparingVoice} />
+
   return (
-    <Stack gap="lg">
+    <Stack gap="md">
       <Stack gap="xs">
         <Row gap="sm" align="center">
           <Heading level={2}>AgentVoice</Heading>
@@ -402,11 +402,12 @@ export default function Panel() {
         </Text>
       ) : null}
 
+      {!view.voiceOpen ? setupStatus : null}
       <Section title="Voice" open={view.voiceOpen} onToggle={(open) => updateView({ voiceOpen: open })}>
         <Stack gap="md">
           <OptionSwitch
             label="Edge voices"
-            hint="Microsoft's online voices: more natural, but they can be slow or cut out."
+            hint="Include online voices from Microsoft."
             checked={edge}
             onChange={(checked) => setEdgeVoices(checked, lang)}
           />
@@ -441,13 +442,12 @@ export default function Panel() {
               Try this voice
             </Button>
           </Row>
-          <SetupView setup={activity.setup} voice={s.voice} preparing={activity.preparingVoice} />
+          {setupStatus}
           {!isLocal(s.voice) && view.edgeNoticeClosedFor !== s.voice ? (
             <Row gap="xs" align="start">
               <Box grow>
                 <Text size="xs" tone="warning">
-                  Edge voices sound the most natural but come from Microsoft's free online service, which can be slow or
-                  cut out. Piper voices run on this computer and always start at once.
+                  Edge sends text to Microsoft's free online service. Playback may lag or cut out. Piper runs locally.
                 </Text>
               </Box>
               <IconButton icon="close" label="Hide this notice" variant="ghost" onPress={() => updateView({ edgeNoticeClosedFor: s.voice })} />
@@ -483,7 +483,7 @@ export default function Panel() {
       <Stack gap="sm">
         <SectionTitle>Read selected text</SectionTitle>
         <Row>
-          <Button icon="play" size="sm" onPress={() => void speakSelection()}>
+          <Button icon="play" variant="outline" size="sm" onPress={() => void speakSelection()}>
             Read
           </Button>
         </Row>
@@ -519,7 +519,7 @@ export default function Panel() {
           />
           {history.entries.length === 0 ? (
             <Text muted size="xs">
-              Replies and prompts appear here once an agent answers.
+              History starts with the first agent reply.
             </Text>
           ) : shown.length === 0 ? (
             <Text muted size="xs">
@@ -529,14 +529,16 @@ export default function Panel() {
             shown.map((entry) => (
               <Stack key={entry.id} gap="xs">
                 <Row justify="between" align="center">
-                  <Row gap="xs" align="center">
-                    <Badge tone={entry.role === 'user' ? 'accent' : 'success'}>{entry.role === 'user' ? 'Me' : 'Agent'}</Badge>
-                    {entry.workspace ? (
-                      <Text muted size="xs">
-                        {entry.workspace}
-                      </Text>
-                    ) : null}
-                  </Row>
+                  <Box grow>
+                    <Row gap="xs" align="center">
+                      <Badge tone={entry.role === 'user' ? 'accent' : 'success'}>{entry.role === 'user' ? 'Me' : 'Agent'}</Badge>
+                      {entry.workspace ? (
+                        <Text muted size="xs" truncate>
+                          {entry.workspace}
+                        </Text>
+                      ) : null}
+                    </Row>
+                  </Box>
                   <EntryButton entry={entry} activity={activity} />
                 </Row>
                 <Text muted size="xs">
@@ -553,11 +555,11 @@ export default function Panel() {
             label="Read replies aloud"
             hint="Speak each final reply as it arrives."
             checked={s.enabled}
-            onChange={(checked) => void savePatch({ enabled: checked }, checked ? 'Readback is on.' : 'Readback is paused.')}
+            onChange={(checked) => void savePatch({ enabled: checked })}
           />
           <OptionSwitch
-            label="Only the workspace I'm in"
-            hint="Stay quiet for agents in other workspaces."
+            label="Current workspace only"
+            hint="Skip replies from other workspaces."
             checked={s.focusedWorkspaceOnly}
             onChange={(checked) => void savePatch({ focusedWorkspaceOnly: checked })}
           />
@@ -580,7 +582,7 @@ export default function Panel() {
             onChange={(checked) => void savePatch({ opencodeIntegration: checked })}
           />
           <Text muted size="xs">
-            Changes save immediately. All settings also live in Settings → Plugins → AgentVoice.
+            Changes save automatically.
           </Text>
         </Stack>
       </Section>

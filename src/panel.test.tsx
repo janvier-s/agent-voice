@@ -234,3 +234,19 @@ test('Voice, History and Options fold away when their whole title line is presse
   await view.press(header('History'))
   assert.ok(view.find({ text: /Posting of Vol. 2/ }))
 })
+
+test('a failed read shows one error and clears pending playback', async () => {
+  const host = hostWith({}, { 'voice.speakSelection': { ok: false, message: 'Copy some text first.' } })
+  const view = await mount(panel, { host })
+  await view.press(view.findAll({ type: 'Button', text: 'Read' })[0])
+  assert.equal(view.findAll({ type: 'Text', text: 'Copy some text first.' }).length, 1)
+  assert.equal(view.find({ type: 'Spinner' }), null)
+})
+
+test('setup errors stay visible once when Voice is folded or open', async () => {
+  const host = hostWith({ setup: { phase: 'error', voice: settings.voice, message: 'Download failed.' } })
+  const view = await mount(panel, { host })
+  assert.equal(view.findAll({ type: 'Text', text: 'Download failed.' }).length, 1)
+  await view.press(view.findAll({ type: 'ListItem' })[0])
+  assert.equal(view.findAll({ type: 'Text', text: 'Download failed.' }).length, 1)
+})
