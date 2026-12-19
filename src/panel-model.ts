@@ -31,6 +31,8 @@ export type Config = {
   readLinksAndIds: boolean
   announceWorkspace: boolean
   readWhenSidebarHidden: boolean
+  readTables: boolean
+  skipTechnicalOutput: boolean
 }
 
 export const DEFAULTS: Config = {
@@ -44,7 +46,9 @@ export const DEFAULTS: Config = {
   focusedWorkspaceOnly: true,
   readLinksAndIds: false,
   announceWorkspace: true,
-  readWhenSidebarHidden: false
+  readWhenSidebarHidden: false,
+  readTables: false,
+  skipTechnicalOutput: true
 }
 
 const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback)
@@ -62,7 +66,9 @@ export function parseSettings(values: Record<string, unknown>, current: Config =
     focusedWorkspaceOnly: bool(values.focusedWorkspaceOnly, current.focusedWorkspaceOnly),
     readLinksAndIds: bool(values.readLinksAndIds, current.readLinksAndIds),
     announceWorkspace: bool(values.announceWorkspace, current.announceWorkspace),
-    readWhenSidebarHidden: bool(values.readWhenSidebarHidden, current.readWhenSidebarHidden)
+    readWhenSidebarHidden: bool(values.readWhenSidebarHidden, current.readWhenSidebarHidden),
+    readTables: bool(values.readTables, current.readTables),
+    skipTechnicalOutput: bool(values.skipTechnicalOutput, current.skipTechnicalOutput)
   }
 }
 

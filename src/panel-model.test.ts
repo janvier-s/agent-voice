@@ -391,3 +391,19 @@ test('readWhenSidebarHidden is off by default, has a switch, and the panel sends
   assert.ok(ts.includes("'voice.panelVisible', { visible }"))
   assert.ok(ts.includes("addEventListener('pagehide'"))
 })
+
+test('Read tables aloud is off and Skip technical output is on by default, each with a switch', () => {
+  const html = read('panel/index.html')
+  const ts = read('panel/panel.ts')
+  for (const [key, title, on] of [
+    ['readTables', 'Read tables aloud', false],
+    ['skipTechnicalOutput', 'Skip technical output', true]
+  ] as const) {
+    assert.equal(M.DEFAULTS[key], on)
+    assert.equal(M.parseSettings({})[key], on)
+    assert.equal(M.parseSettings({ [key]: !on })[key], !on)
+    assert.equal(M.parseSettings({ [key]: 'yes' })[key], on)
+    assert.match(html, new RegExp(`<strong>${title}</strong><small>[^<]+</small></span>\\s*<input data-setting="${key}"`))
+    assert.ok(ts.includes(`\${config.${key}}`), `${key} changes the transcript, so it is asked for again`)
+  }
+})

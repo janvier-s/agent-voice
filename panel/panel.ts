@@ -544,7 +544,7 @@ let askedLinesFor = ''
 
 function ensureWorkerLines(entry: HistoryEntry): void {
   if (transcriptSupported === false) return
-  const key = `${entry.id}:${config.readLinksAndIds}`
+  const key = `${entry.id}:${config.readLinksAndIds}:${config.readTables}:${config.skipTechnicalOutput}`
   if (askedLinesFor === key) return
   askedLinesFor = key
   orca.plugin.request('voice.transcript', { id: entry.id })
