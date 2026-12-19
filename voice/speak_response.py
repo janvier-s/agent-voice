@@ -239,6 +239,8 @@ def _parser():
     mode.add_argument("--speak-history", choices=("user", "assistant"))
     mode.add_argument("--speak-selection", action="store_true")
     mode.add_argument("--prepare", action="store_true")
+    mode.add_argument("--voices", action="store_true")
+    mode.add_argument("--jump", type=int, nargs=2)
     mode.add_argument("--seek", type=int, choices=(-1, 1))
     mode.add_argument("--clear-history", action="store_true")
     mode.add_argument("--pause", action="store_true")
@@ -287,6 +289,10 @@ def main():
                 store.HISTORY.unlink(missing_ok=True)
                 store.HISTORY.with_suffix(".tmp").unlink(missing_ok=True)
             _report((True, "History cleared."))
+        elif args.voices:
+            print(json.dumps(engines.local_voices.catalogue()))
+        elif args.jump:
+            _report((True, "Moved.") if player.jump(*args.jump) else (False, "Playback changed or sentence unavailable."))
         elif args.seek:
             _report((True, "Moved.") if player.seek(args.seek) else (False, "Nothing is playing."))
         elif args.pause:
@@ -295,7 +301,9 @@ def main():
             _report((True, "Resumed.") if player.resume() else (False, "Nothing is paused."))
         elif args.prepare:
             voice = store.load_state().get("voice") or store.DEFAULT_VOICE
-            if engines.is_piper(voice):
+            if voice.startswith("kokoro:"):
+                engines.local_voices.ensure_kokoro(voice)
+            elif engines.is_piper(voice):
                 engines.ensure_piper(voice[len(engines.PIPER_PREFIX):])
         elif args.worker:
             player.worker_mode(
@@ -314,7 +322,7 @@ def main():
     except Exception as exc:
         store.log_error(f"speak_response {' '.join(sys.argv[1:2]) or 'hook'} failed", exc)
         # State writes must report failure to the Orca worker; hooks must never fail.
-        sys.exit(1 if args.clear_history or args.seek or args.write_state or args.toggle_state else 0)
+        sys.exit(1 if args.jump or args.clear_history or args.seek or args.write_state or args.toggle_state else 0)
     sys.exit(0)
 
 

@@ -249,7 +249,7 @@ test('on startup an existing .voice-state wins over stale Orca settings', async 
 })
 
 test('voice.py CLI changes reach Orca settings and the status bar', async () => {
-  const dir = stateDir('agent-voice-cli-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  const dir = stateDir('agent-voice-cli-', { ...main.DEFAULT_STATE, voice: 'system:Fixture', opencode_integration: false, focused_workspace_only: false })
   try {
     const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
     const worker = await mountWorker(main, { host })
@@ -270,12 +270,16 @@ test('voice.py CLI changes reach Orca settings and the status bar', async () => 
 })
 
 test('pause and resume reach the playing worker, and activity reports the platform', async () => {
-  const dir = stateDir('agent-voice-pause-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  const dir = stateDir('agent-voice-pause-', { ...main.DEFAULT_STATE, voice: 'system:Fixture', opencode_integration: false, focused_workspace_only: false })
   try {
     const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
     const worker = await mountWorker(main, { host })
     assert.equal((await worker.request('voice.pause')).ok, false)
-    writeFileSync(join(dir, '.voice-status.json'), JSON.stringify({ phase: 'playing', pid: process.pid }), 'utf8')
+    writeFileSync(join(dir, '.voice-status.json'), JSON.stringify({ phase: 'playing', pid: process.pid, sentence: 1, sentences: 3 }), 'utf8')
+    assert.equal((await worker.request('voice.seek', { pid: process.pid + 1, sentence: 2 })).ok, false)
+    assert.equal((await worker.request('voice.seek', { pid: process.pid, sentence: 4 })).ok, false)
+    assert.equal((await worker.request('voice.seek', { pid: process.pid, sentence: 3 })).ok, true)
+    assert.equal(readFileSync(join(dir, `.voice-seek-${process.pid}`), 'utf8'), '3')
     const paused = await worker.request('voice.pause')
     assert.equal(paused.ok, true)
     assert.equal(readFileSync(join(dir, '.voice-pause'), 'utf8').trim(), String(process.pid))
@@ -283,6 +287,9 @@ test('pause and resume reach the playing worker, and activity reports the platfo
     assert.equal(existsSync(join(dir, '.voice-pause')), false)
     for (let i = 0; i < 20 && !host.data().storage.voiceActivity; i++) await sleep(50)
     assert.equal((host.data().storage.voiceActivity as { platform: string }).platform, process.platform)
+    const extras = () => (host.data().storage.voiceActivity as { extraVoices?: { id: string }[] }).extraVoices
+    for (let i = 0; i < 80 && !extras()?.length; i++) await sleep(50)
+    assert.ok(extras()?.some(v => v.id === 'kokoro:af_heart'))
     await worker.deactivate()
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
@@ -290,7 +297,7 @@ test('pause and resume reach the playing worker, and activity reports the platfo
 })
 
 test('publishes history to the panel whenever the file changes', async () => {
-  const dir = stateDir('agent-voice-hist-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  const dir = stateDir('agent-voice-hist-', { ...main.DEFAULT_STATE, voice: 'system:Fixture', opencode_integration: false, focused_workspace_only: false })
   try {
     const host = mockHost({
       settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir },

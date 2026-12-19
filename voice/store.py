@@ -90,6 +90,20 @@ def write_status(kind, data):
     """Publish progress for the panel (via the Orca worker). Never raises."""
     try:
         payload = dict(data, pid=os.getpid(), updated=time.time())
+        if kind == "playback" and ("lines" in data or "preview" in data):
+            with state_lock():
+                if not load_state().get("record_history", True):
+                    payload.pop("lines", None)
+                    payload.pop("preview", None)
+                _publish_status(kind, payload)
+        else:
+            _publish_status(kind, payload)
+    except OSError:
+        pass
+
+
+def _publish_status(kind, payload):
+    try:
         path = status_file(kind)
         tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps(payload), encoding="utf-8")
@@ -242,7 +256,16 @@ def mutate_state(mutator):
 
 
 def update_state(updates):
-    return mutate_state(lambda state: state.update(updates))
+    def apply(state):
+        state.update(updates)
+        if updates.get("record_history") is False:
+            # Drop even a paused transcript without transferring ownership to the settings process.
+            status = read_status("playback")
+            if "lines" in status or "preview" in status:
+                status.pop("lines", None)
+                status.pop("preview", None)
+                _publish_status("playback", status)
+    return mutate_state(apply)
 
 
 def toggle_state(key):

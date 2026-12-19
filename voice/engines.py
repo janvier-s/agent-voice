@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 
 import store
+import local_voices
 
 PIPER_PREFIX = "piper:"
 PIPER_VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
@@ -99,6 +100,7 @@ class Speech:
         self._queue = queue.Queue()
         self.sample_rate = None
         self.engine = ""
+        self.lines = []
         self.count = 0
         self.seconds = 0.0
         self.first_after = None
@@ -135,6 +137,22 @@ def estimate_sentences(text):
     return max(1, len([piece for piece in _SENTENCE_END.split(str(text or "")) if piece.strip()]))
 
 
+def sentences(text):
+    """Split once for both the transcript and local engines, keeping punctuation."""
+    result = []
+    start = 0
+    for end in re.finditer(r"""(?:[.!?]+["'”’)]*(?=\s|$)|[。！？]+[”’」]*|\n+)""", text):
+        line = text[start:end.end()].strip()
+        if re.search(r"(?i)\b(?:mr|mrs|ms|dr|prof|sr|jr|e\.g|i\.e|[A-Z])\.$", line):
+            continue
+        if line:
+            result.append(line)
+        start = end.end()
+    if text[start:].strip():
+        result.append(text[start:].strip())
+    return result
+
+
 def start(text, voice, rate, clip, ffmpeg):
     """Begin producing `text` as sentences in the background."""
     speech = Speech()
@@ -147,7 +165,30 @@ def _produce(speech, text, voice, rate, clip, ffmpeg):
     started = time.monotonic()
     outcome = "done"
     try:
-        if is_piper(voice):
+        if voice.startswith("kokoro:"):
+            speech.engine = voice
+            cmd = local_voices.ensure_kokoro(voice)
+            done = _framed(speech, text, cmd + [str(rate_multiplier(rate))], clip)
+        elif voice.startswith("system:"):
+            speech.engine = voice
+            name = voice[7:]
+            if not ffmpeg or name not in {key for key, _, _ in local_voices.system_voices()}:
+                raise RuntimeError("Install ffmpeg and select an available system voice")
+            speech.sample_rate = 24000
+            speech.lines = sentences(text)
+            speech.expected = len(speech.lines)
+            done = True
+            for line in speech.lines:
+                if not clip.live():
+                    done = False
+                    break
+                pcm = local_voices.system_audio(name, line, ffmpeg)
+                if not pcm:
+                    raise RuntimeError("Empty system audio")
+                speech.put(pcm)
+            if done:
+                store.write_status("setup", {"phase": "ready", "voice": voice})
+        elif is_piper(voice):
             done = _piper(speech, text, voice, rate, clip)
         else:
             try:
@@ -163,7 +204,13 @@ def _produce(speech, text, voice, rate, clip, ffmpeg):
     except Exception as exc:
         outcome = f"failed ({type(exc).__name__})"
         if clip.current():
-            store.log_error(f"Speech synthesis failed ({speech.engine or voice})", exc)
+            if voice.startswith(("kokoro:", "system:")):
+                prior = store.read_status("setup")
+                if prior.get("phase") != "error" or prior.get("voice") != voice:
+                    store.write_status("setup", {"phase": "error", "voice": voice,
+                        "message": "Check the selected local voice, runtime and ffmpeg, then retry."})
+            store.log_error(f"Speech synthesis failed ({speech.engine or voice})",
+                            exc if store.load_state().get("record_history", True) else None)
     finally:
         speech.finish()
         first = f"{speech.first_after:.1f}s" if speech.first_after is not None else "never"
@@ -365,22 +412,26 @@ def _piper(speech, text, voice, rate, clip):
     prune_voices(keep=name)
     script = pathlib.Path(__file__).resolve().with_name("piper_synth.py")
     length_scale = 1.0 / rate_multiplier(rate)
+    return _framed(speech, text, [str(piper_python()), str(script), str(model), f"{length_scale:.4f}"], clip)
+
+
+def _framed(speech, text, command, clip):
+    speech.lines = sentences(text)
+    speech.expected = len(speech.lines)
     proc = subprocess.Popen(
-        [str(piper_python()), str(script), str(model), f"{length_scale:.4f}"],
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         **_quiet(),
     )
-    errors = []
-    threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True).start()
     try:
-        proc.stdin.write(text.encode("utf-8"))
+        proc.stdin.write(json.dumps(speech.lines).encode("ascii"))
         proc.stdin.close()
         header = proc.stdout.readline()
         if not header:
             proc.wait()
-            raise RuntimeError(f"Piper did not start: {_tail(errors)}")
+            raise RuntimeError(f"{speech.engine} did not start")
         speech.sample_rate = int(json.loads(header)["sample_rate"])
         while True:
             head = _read_exact(proc.stdout, 4)
@@ -388,23 +439,18 @@ def _piper(speech, text, voice, rate, clip):
                 break
             size = struct.unpack(">I", head)[0]
             pcm = _read_exact(proc.stdout, size)
-            if len(pcm) < size:
-                raise RuntimeError(f"Piper stopped mid-sentence: {_tail(errors)}")
+            if not size or len(pcm) < size:
+                raise RuntimeError(f"{speech.engine} stopped mid-sentence")
             if not clip.live():
                 return False
             speech.put(pcm)
-        if proc.wait() != 0:
-            raise RuntimeError(f"Piper exited with code {proc.returncode}: {_tail(errors)}")
+        if proc.wait() != 0 or speech.count != len(speech.lines):
+            raise RuntimeError(f"{speech.engine} returned incomplete speech")
         return True
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-
-
-def _tail(errors):
-    text = b"".join(e for e in errors if e).decode("utf-8", "replace").strip()
-    return text[-400:] or "no error output"
 
 
 # --- Edge TTS ------------------------------------------------------------------------------
@@ -419,11 +465,11 @@ def _cache_paths(text, voice, rate):
     return _cache_dir() / f"{key}.mp3", _cache_dir() / f"{key}.json"
 
 
-def _save_cache(mp3_path, meta_path, audio, starts):
+def _save_cache(mp3_path, meta_path, audio, starts, lines):
     try:
         _cache_dir().mkdir(exist_ok=True)
         mp3_path.write_bytes(bytes(audio))
-        meta_path.write_text(json.dumps({"starts": starts}), encoding="utf-8")
+        meta_path.write_text(json.dumps({"starts": starts, "lines": lines}), encoding="utf-8")
         entries = sorted(_cache_dir().glob("*.mp3"), key=lambda p: p.stat().st_mtime, reverse=True)
         for old in entries[CACHE_ENTRIES:]:
             old.unlink(missing_ok=True)
@@ -504,12 +550,16 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
     initial = store.load_state()
     mp3_path, meta_path = _cache_paths(text, voice, rate)
     if mp3_path.is_file() and meta_path.is_file():
-        starts = json.loads(meta_path.read_text(encoding="utf-8"))["starts"]
+        metadata = json.loads(meta_path.read_text(encoding="utf-8"))
+        starts = metadata["starts"]
         decoded = subprocess.run(_decode_args(ffmpeg), input=mp3_path.read_bytes(), capture_output=True, **_quiet())
         if decoded.returncode == 0 and decoded.stdout:
             speech.engine += " (cached)"
             os.utime(mp3_path)
-            for pcm in _split(decoded.stdout, starts):
+            chunks = _split(decoded.stdout, starts)
+            labels = metadata.get("lines") or sentences(text)
+            speech.lines = labels if len(labels) == len(chunks) else []
+            for pcm in chunks:
                 if not clip.live():
                     return False
                 speech.put(pcm)
@@ -543,8 +593,14 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
                 decoder.write(part["data"])
             elif part["type"] == "SentenceBoundary":
                 offset = part["offset"] / 10_000_000
-                if offset >= starts[-1] + MIN_SENTENCE_SECONDS:
+                label = part.get("text", "").strip()
+                if speech.lines and offset >= starts[-1] + MIN_SENTENCE_SECONDS:
                     starts.append(offset)
+                    speech.lines.append(label)
+                elif speech.lines:
+                    speech.lines[-1] += " " + label
+                else:
+                    speech.lines.append(label)
             emit_ready()
 
     try:
@@ -561,5 +617,5 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
         current = store.load_state()
         if (initial.get("record_history", True) and current.get("record_history", True)
                 and initial.get("history_epoch") == current.get("history_epoch")):
-            _save_cache(mp3_path, meta_path, audio, starts)
+            _save_cache(mp3_path, meta_path, audio, starts, speech.lines)
     return True

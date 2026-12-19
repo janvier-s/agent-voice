@@ -37,6 +37,8 @@ const TOGGLE_HOTKEY = process.platform === 'darwin' ? 'Cmd+Alt+V' : 'Ctrl+Alt+V'
 
 /** The name the panel shows: "HFC", "Andrew". Unknown ids fall back to the speaker part. */
 export function voiceDisplayName(voice: string): string {
+  if (voice.startsWith('system:')) return voice.slice(7)
+  if (voice.startsWith('kokoro:')) return voice.slice(10).replace(/^./, c => c.toUpperCase())
   const known = VOICES.find((v) => v.id === voice)
   if (known) return known.label
   if (isLocal(voice)) return voice.slice(PIPER_PREFIX.length).split('-')[1] ?? voice // piper:<lang>-<speaker>-<quality>
@@ -206,11 +208,11 @@ class StateSync {
     if (previous && sameSynced(previous, next)) return
     this.applied = next
     if (!next.enabled && (previous?.enabled ?? true)) await stopPlayback(this.voiceDir, 'readback turned off').catch(() => false)
-    if (isLocal(next.voice) && next.voice !== previous?.voice) {
-      // Install Piper and download the voice now, so the first read does not wait for it.
+    if ((isLocal(next.voice) || next.voice.startsWith('kokoro:')) && next.voice !== previous?.voice) {
+      // Install the runtime and download the voice now, so the first read does not wait for it.
       feed?.pickVoice(next.voice)
       void runSpeakScript(this.voiceDir, ['--prepare'], { timeoutMs: 15 * 60_000 }).catch((err) =>
-        this.orca.log(`Piper setup error: ${String(err)}`)
+        this.orca.log(`Voice setup error: ${String(err)}`)
       )
     }
     await refreshStatusBar(this.orca, next)
@@ -246,6 +248,8 @@ class ActivityFeed {
   private published = ''
   private historyStamp = ''
   private historyBusy = false
+  private extraVoices: Activity['extraVoices'] = []
+
   private listener: { dispose(): void } | null = null
   private watcher: FSWatcher | null = null
   private watchedDir = ''
@@ -255,6 +259,19 @@ class ActivityFeed {
     private readonly orca: OrcaWorkerApi,
     private readonly dir: () => string
   ) {}
+
+  async discover(): Promise<void> {
+    const dir = this.dir()
+    try {
+      const result = await runSpeakScript(dir, ['--voices'], { timeoutMs: 20000 })
+      if (dir !== this.dir() || !this.timer) return
+      const voices = JSON.parse(result.stdout)
+      if (Array.isArray(voices)) this.extraVoices = voices
+      await this.tick()
+    } catch (err) {
+      this.orca.log(`Voice discovery failed: ${String(err)}`)
+    }
+  }
 
   start(): void {
     this.timer = setInterval(() => void this.tick(), TICK_MS)
@@ -386,6 +403,7 @@ class ActivityFeed {
       ...status,
       requested: this.requested ? { entry: this.requested.entry } : null,
       preparingVoice: this.picked?.voice ?? null,
+      extraVoices: this.extraVoices,
       platform: process.platform
     }
     const json = JSON.stringify(activity)
@@ -432,8 +450,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   active = sync
   const activity = new ActivityFeed(orca, () => sync.dir)
   feed = activity
-  activity.start()
   await sync.schedule().catch(() => {})
+  activity.start()
+  void activity.discover()
   orca.settings.onDidChange(() => void sync.schedule())
 
   orca.events.on('workspace.changed', () => {
@@ -477,6 +496,15 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return tracked(id, () => speak(sync.dir, ['--speak-entry', id], 'Could not read that message.'))
   })
   orca.panels.handle('voice.speakSelection', speakSelection)
+  orca.panels.handle('voice.seek', async (input) => {
+    const { pid, sentence } = input ?? {}
+    const current = readVoiceStatus(sync.dir).playback
+    if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(sentence) || pid !== current.pid ||
+        current.phase !== 'playing' || sentence < 1 || sentence > (current.sentences ?? 0)) {
+      return { ok: false, message: 'Playback changed or sentence unavailable.' }
+    }
+    return speak(sync.dir, ['--jump', String(pid), String(sentence)], 'Could not move to that sentence.')
+  })
   orca.panels.handle('voice.previous', () => speak(sync.dir, ['--seek', '-1'], 'Previous sentence.'))
   orca.panels.handle('voice.next', () => speak(sync.dir, ['--seek', '1'], 'Next sentence.'))
   orca.panels.handle('voice.clearHistory', async () => {

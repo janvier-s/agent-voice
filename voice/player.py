@@ -39,27 +39,42 @@ def find_ffplay():
     return ""
 
 
-def seek(delta):
+def _seek_path(pid):
+    return store.HERE / f".voice-seek-{pid}"
+
+
+def jump(pid, sentence):
     status = store.read_status("playback")
-    if status.get("phase") != "playing" or not status.get("pid"):
+    if (pid <= 0 or status.get("pid") != pid or status.get("phase") != "playing"
+            or sentence < 1 or sentence > (status.get("sentences") or 0)):
         return False
-    path = store.HERE / ".voice-seek"
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(f"{status['pid']} {delta}", encoding="ascii")
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+    path = _seek_path(pid)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(str(sentence), encoding="ascii")
     os.replace(tmp, path)
     return True
 
 
+def seek(delta):
+    status = store.read_status("playback")
+    return jump(status.get("pid", 0), max(1, status.get("sentence", 1) + delta))
+
+
 def _take_seek():
-    path = store.HERE / ".voice-seek"
+    path = _seek_path(os.getpid())
+    claimed = path.with_name(path.name + ".reading")
     try:
-        pid, delta = path.read_text(encoding="ascii").split()
-        if int(pid) == os.getpid():
-            path.unlink()
-            return "previous" if delta == "-1" else "next"
+        os.replace(path, claimed)
+        target = int(claimed.read_text(encoding="ascii"))
+        claimed.unlink()
+        return target if target > 0 else None
     except (OSError, ValueError):
-        pass
-    return None
+        return None
 
 
 def pause():
@@ -86,15 +101,17 @@ def spawn_worker(prose, source="hook", background=False, generation=None, cwd=""
     the queue apply to it.
     """
     store.set_paused(None)  # a new read never starts paused
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
-        tf.write(prose)
+    private = not store.load_state().get("record_history", True)
+    if not private:
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
+            tf.write(prose)
 
     exe = sys.executable
     pyw = pathlib.Path(exe).with_name("pythonw.exe")
     if pyw.exists():
         exe = str(pyw)
     script = pathlib.Path(__file__).resolve().with_name("speak_response.py")
-    cmd = [exe, str(script), "--worker", tf.name, "--source", source]
+    cmd = [exe, str(script), "--worker", "-" if private else tf.name, "--source", source]
     if background:
         cmd.append("--background")
     if generation is not None:
@@ -112,14 +129,17 @@ def spawn_worker(prose, source="hook", background=False, generation=None, cwd=""
     else:
         platform_args = {"start_new_session": True}
     try:
-        subprocess.Popen(
+        child = subprocess.Popen(
             cmd,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if private else subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             close_fds=True,
             **platform_args,
         )
+        if private:
+            with child.stdin:
+                child.stdin.write(prose.encode("utf-8"))
     except OSError as exc:
         store.log_error("Could not start the playback worker", exc)
 
@@ -415,9 +435,11 @@ def _needs_buffer(speech, played, ahead):
 
 def _progress(speech, sentence):
     """Sentence `sentence` of the total: exact once synthesis has finished, estimated before."""
+    if speech.lines and not speech.engine.startswith("Edge"):
+        return {"sentence": sentence, "sentences": len(speech.lines), "estimated": False}
     if speech.finished:
         return {"sentence": sentence, "sentences": speech.count, "estimated": False}
-    return {"sentence": sentence, "sentences": max(speech.expected, speech.count, sentence), "estimated": True}
+    return {"sentence": sentence, "sentences": max(speech.expected, speech.count, len(speech.lines), sentence), "estimated": True}
 
 
 def _wait_for_exit(proc, clip):
@@ -434,16 +456,24 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
     """Play `speech` sentence by sentence through one ffplay. Returns why playback ended."""
     out = None
     cache = []
+    exhausted = False
     played = 0
     played_seconds = 0.0
     try:
         while True:
             try:
-                if played == len(cache):
+                move = _take_seek()
+                if move:
+                    played = move - 1
+                    played_seconds = -1
+                while not exhausted and played >= len(cache):
                     chunk = speech.get(timeout=BLOCK_SECONDS)
                     if chunk is None:
+                        exhausted = True
                         break
                     cache.append(chunk)
+                if played >= len(cache):
+                    break
                 pcm = cache[played]
             except queue.Empty:
                 if not clip.live():
@@ -451,8 +481,8 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
                 if out is not None:
                     out.silence(BLOCK_SECONDS)  # the next sentence is not ready: keep ffplay fed
                 continue
-            if pcm is None:
-                break
+            if played_seconds < 0:
+                played_seconds = sum(map(len, cache[:played])) / 2 / speech.sample_rate
             # A slow engine: wait here (silently) until the rest can play without gaps.
             while _needs_buffer(speech, played_seconds, out.ahead() if out else 0.0):
                 if not clip.live():
@@ -479,19 +509,20 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
 
             def report(paused=False):
                 if status is not None:
-                    store.write_status("playback", dict(status, phase="playing", paused=paused, **progress))
+                    info = dict(status, phase="playing", paused=paused, **progress)
+                    if status.get("preview") and speech.lines:
+                        info["lines"] = speech.lines.copy()
+                    store.write_status("playback", info)
 
             progress = _progress(speech, played + 1)
             report(store.paused_pid() == os.getpid())
             reason = _hold_while_paused(out, clip, report)
             if not reason:
                 reason = _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, report)
-            if reason == "previous":
-                played = max(0, played - 1)
-                played_seconds = sum(map(len, cache[:played])) / 2 / speech.sample_rate
+            if isinstance(reason, int):
+                played = reason - 1
+                played_seconds = -1
                 continue
-            if reason == "next":
-                reason = None
             played += 1
             played_seconds += len(pcm) / 2 / speech.sample_rate
             if reason:
@@ -512,6 +543,8 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
 
 
 def _read_and_delete(textfile):
+    if textfile == "-":
+        return sys.stdin.buffer.read().decode("utf-8")
     try:
         return pathlib.Path(textfile).read_text(encoding="utf-8")
     except OSError:
@@ -550,13 +583,16 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
             rate = state.get("rate") or store.DEFAULT_RATE
         store.log_event(f"play {source}: {len(prose)} chars, {voice} @ {rate}")
         status = {"source": source, "voice": voice, "preview": " ".join(prose.split())[:90] if state.get("record_history", True) else "", "entry": entry or None}
+        _seek_path(os.getpid()).unlink(missing_ok=True)
         store.write_status("playback", dict(status, phase="loading"))
         started = time.monotonic()
         try:
             speech = engines.start(prose, voice, rate, clip, ffmpeg)
-            reason = _play(ffplay, ffmpeg, clip, speech, rate, status)
+            synth_rate = "+0%" if voice.startswith("system:") else rate
+            reason = _play(ffplay, ffmpeg, clip, speech, synth_rate, status)
         finally:
             if store.paused_pid() == os.getpid():
                 store.set_paused(None)
             store.clear_status("playback")
+            _seek_path(os.getpid()).unlink(missing_ok=True)
         store.log_event(f"end {source} after {time.monotonic() - started:.1f}s: {reason}")

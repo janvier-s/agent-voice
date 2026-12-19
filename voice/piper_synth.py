@@ -20,12 +20,15 @@ def main():
         from piper import PiperVoice, SynthesisConfig
 
     voice = PiperVoice.load(model)
-    text = sys.stdin.read()
+    lines = json.load(sys.stdin)
     out = sys.stdout.buffer
     out.write(json.dumps({"sample_rate": voice.config.sample_rate}).encode("utf-8") + b"\n")
     out.flush()
-    for chunk in voice.synthesize(text, syn_config=SynthesisConfig(length_scale=length_scale)):
-        data = chunk.audio_int16_bytes
+    config = SynthesisConfig(length_scale=length_scale)
+    for line in lines:
+        data = b"".join(chunk.audio_int16_bytes for chunk in voice.synthesize(line, syn_config=config))
+        if not data:
+            data = bytes(voice.config.sample_rate // 10 * 2)
         out.write(struct.pack(">I", len(data)))
         out.write(data)
         out.flush()

@@ -41,7 +41,7 @@ export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
 const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
-const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'engines.py', 'piper_synth.py', 'samples.py', 'voice.py']
+const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py']
 
 export const ALLOWED_RATES = new Set([
   '-25%', '-15%', '-5%', '+0%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
@@ -103,8 +103,13 @@ function settled(status: Record<string, unknown>): Record<string, unknown> {
 
 /** Current playback and Piper setup progress, as published by the Python side. */
 export function readVoiceStatus(voiceDir: string): VoiceStatus {
+  const playback = settled(readStatusFile(join(voiceDir, '.voice-status.json'))) as PlaybackStatus
+  if (!readVoiceState(voiceDir).record_history) {
+    delete playback.lines
+    delete playback.preview
+  }
   return {
-    playback: settled(readStatusFile(join(voiceDir, '.voice-status.json'))) as PlaybackStatus,
+    playback,
     setup: settled(readStatusFile(join(voiceDir, '.voice-setup.json'))) as SetupStatus
   }
 }
@@ -173,7 +178,7 @@ export function runSpeakScript(
   const script = join(voiceDir, 'speak_response.py')
   if (!existsSync(script)) return Promise.reject(new Error(`speak_response.py not found at ${script}`))
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(pythonFor(voiceDir), [script, ...args], {
+    const child = spawn(pythonFor(voiceDir), ['-B', script, ...args], {
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true
     })
