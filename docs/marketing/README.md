@@ -18,13 +18,16 @@ screenshots 1536 KB each and 8 MB together, icon 256 KB.
 
 ## Logo
 
-The mark is an original drawing of a friendly bot head that is speaking, inspired by the Lucide
-`bot` and `speech` icons. `logo/` holds three variations, each as a 24 px monochrome stroke icon
-(`<name>.svg`, `currentColor`), a 512 px app icon source (`<name>-app.svg`) and its PNG preview:
+The mark is the Lucide `bot` icon (its exact head, antenna, ears and eyes, 2 px stroke) speaking
+with the sound waves of the Lucide `speech` icon. Both are ISC licensed, Copyright (c) 2026 Lucide
+Icons and Contributors; see `logo/LICENSE-lucide.txt`. The marks are drawn in a 30 x 30 grid so the
+bot keeps its 24 px proportions with room for the waves. `logo/` holds three variations, each as a
+monochrome stroke icon (`<name>.svg`, `currentColor`), a 512 px app icon source (`<name>-app.svg`)
+and its PNG preview:
 
-- `bot-waves` (chosen, `images/icon.png`): front-facing head, antenna, ear and two eyes, sound waves to the right.
-- `bot-bubble`: bot head with a speech bubble.
-- `bot-profile`: bot in profile with its mouth open and waves coming out.
+- `bot-waves` (chosen, `images/icon.png`): the whole bot with the speech waves beside its right ear.
+- `bot-bubble`: the bot with a small speech bubble above it.
+- `bot-voice`: the bot speaking from its side; the right ear becomes the waves.
 
 `logo/legibility.png` shows each app icon and stroke icon at 256, 128, 64, 32 and 16 px on light
 and dark. The panel tab icon in `orca-plugin.json` is Lucide `volume-2`, and the panel header
@@ -43,8 +46,8 @@ The tooling lives outside the plugin, in
   `settings`) at 2x in Orca's built-in browser and saves it to `shots/`.
 - `compose.html` and `compose.sh <pageId>`: lays the shots on 1600 x 1000 canvases with a
   headline (`cover`, `s1` to `s5`) and saves them to `out/`.
-- `logo2/make.py` writes the logo SVGs; `logo/render.sh`: renders an SVG with a transparent background (shot on black and white,
-  alpha recovered by `matte.py`); `logo2/sheet2.py` makes the legibility sheet.
+- `logo3/make.py` writes the logo SVGs; `logo/render.sh`: renders an SVG with a transparent background (shot on black and white,
+  alpha recovered by `matte.py`); `logo3/sheet2.py` makes the legibility sheet.
 
 Steps: `./build.sh`, `python3 serve.py &`, open a tab with
 `orca tab create --url http://127.0.0.1:8765/harness/index.html --json`, run `shoot.sh` for each

@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## Unreleased
+
+- Plugin icon redrawn on the Lucide bot icon with the Lucide speech waves (ISC). Cover and screenshots updated.
+
 ## 1.25.14
 
 - Up next: replies waiting to be read are listed under the player with their workspace and a short preview, with Clear queue. The player bar gets a Skip button with a count badge (`Ctrl+Alt+Shift+.`, `Cmd+Option+Shift+.` on macOS).
