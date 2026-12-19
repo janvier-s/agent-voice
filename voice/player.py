@@ -39,6 +39,29 @@ def find_ffplay():
     return ""
 
 
+def seek(delta):
+    status = store.read_status("playback")
+    if status.get("phase") != "playing" or not status.get("pid"):
+        return False
+    path = store.HERE / ".voice-seek"
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(f"{status['pid']} {delta}", encoding="ascii")
+    os.replace(tmp, path)
+    return True
+
+
+def _take_seek():
+    path = store.HERE / ".voice-seek"
+    try:
+        pid, delta = path.read_text(encoding="ascii").split()
+        if int(pid) == os.getpid():
+            path.unlink()
+            return "previous" if delta == "-1" else "next"
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def pause():
     """Pause what is playing, keeping its exact position. True if something was playing."""
     status = store.read_status("playback")
@@ -305,6 +328,9 @@ def _hold_while_paused(out, clip, on_pause):
     if playback was stopped meanwhile, else None (resumed, or never paused)."""
     paused = False
     while store.paused_pid() == os.getpid():
+        move = _take_seek()
+        if move:
+            return move
         if not paused:
             paused = True
             if on_pause:
@@ -334,6 +360,9 @@ def _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, on_pause=None):
         sent = 0
         change = None
         while sent < len(rendered):
+            move = _take_seek()
+            if move:
+                return move
             out.write(rendered[sent:sent + block])
             sent = min(len(rendered), sent + block)
             reason = _hold_while_paused(out, clip, on_pause)
@@ -404,12 +433,18 @@ def _wait_for_exit(proc, clip):
 def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
     """Play `speech` sentence by sentence through one ffplay. Returns why playback ended."""
     out = None
+    cache = []
     played = 0
     played_seconds = 0.0
     try:
         while True:
             try:
-                pcm = speech.get(timeout=BLOCK_SECONDS)
+                if played == len(cache):
+                    chunk = speech.get(timeout=BLOCK_SECONDS)
+                    if chunk is None:
+                        break
+                    cache.append(chunk)
+                pcm = cache[played]
             except queue.Empty:
                 if not clip.live():
                     return _end_reason(clip)
@@ -447,8 +482,16 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
                     store.write_status("playback", dict(status, phase="playing", paused=paused, **progress))
 
             progress = _progress(speech, played + 1)
-            report()
-            reason = _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, report)
+            report(store.paused_pid() == os.getpid())
+            reason = _hold_while_paused(out, clip, report)
+            if not reason:
+                reason = _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, report)
+            if reason == "previous":
+                played = max(0, played - 1)
+                played_seconds = sum(map(len, cache[:played])) / 2 / speech.sample_rate
+                continue
+            if reason == "next":
+                reason = None
             played += 1
             played_seconds += len(pcm) / 2 / speech.sample_rate
             if reason:
@@ -505,8 +548,8 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
             voice = state.get("voice") or store.DEFAULT_VOICE
             voice = store.VOICE_ALIASES.get(voice, voice)
             rate = state.get("rate") or store.DEFAULT_RATE
-        store.log_event(f"play {source}: {len(prose)} chars, {voice} @ {rate}, {prose[:60]!r}")
-        status = {"source": source, "voice": voice, "preview": " ".join(prose.split())[:90], "entry": entry or None}
+        store.log_event(f"play {source}: {len(prose)} chars, {voice} @ {rate}")
+        status = {"source": source, "voice": voice, "preview": " ".join(prose.split())[:90] if state.get("record_history", True) else "", "entry": entry or None}
         store.write_status("playback", dict(status, phase="loading"))
         started = time.monotonic()
         try:

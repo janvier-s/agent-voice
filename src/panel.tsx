@@ -43,6 +43,7 @@ import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type Playb
 
 type Config = {
   enabled: boolean
+  recordHistory: boolean
   voice: string
   rate: string
   volume: number
@@ -53,6 +54,7 @@ type Config = {
 
 const DEFAULTS: Config = {
   enabled: true,
+  recordHistory: true,
   voice: DEFAULT_VOICE,
   rate: '-5%',
   volume: 100,
@@ -117,6 +119,7 @@ function applySettings(values: Record<string, unknown>): void {
   set(panelState, {
     ...current,
     enabled: asBoolean(values.enabled, current.enabled),
+    recordHistory: asBoolean(values.recordHistory, current.recordHistory),
     voice,
     rate: typeof values.rate === 'string' && RATE_VALUES.includes(values.rate) ? values.rate : DEFAULTS.rate,
     volume: Math.max(0, Math.min(100, Math.round(asNumber(values.volume, current.volume)))),
@@ -139,8 +142,6 @@ function previewText(text: string): string {
   const compact = text.replace(/\s+/g, ' ').trim()
   return compact.length > 180 ? `${compact.slice(0, 177)}…` : compact
 }
-
-
 type Answer = { ok?: boolean; message?: string }
 
 function readFailed(error: string): void {
@@ -267,6 +268,7 @@ function PlaybackView({ activity, busy }: { activity: Activity; busy: boolean })
       <Row gap="sm" align="center" justify="between">
         <Box grow>{status}</Box>
         <Row gap="xs" align="center">
+          {playing ? <Button size="sm" tooltip="Previous sentence" variant="outline" onPress={() => void playbackRequest('voice.previous')}>Prev</Button> : null}
           {playing ? (
             playback.paused ? (
               <IconButton icon="play" label="Resume" variant="outline" onPress={() => void playbackRequest('voice.resume')} />
@@ -274,6 +276,7 @@ function PlaybackView({ activity, busy }: { activity: Activity; busy: boolean })
               <IconButton icon="pause" label="Pause" variant="outline" onPress={() => void playbackRequest('voice.pause')} />
             )
           ) : null}
+          {playing ? <IconButton icon="next" label="Next sentence" variant="outline" disabled={!playback.estimated && playback.sentence === playback.sentences && !!playback.sentences} onPress={() => void playbackRequest('voice.next')} /> : null}
           <IconButton icon="stop" label="Stop" variant="outline" onPress={() => void stopVoice()} disabled={busy} />
         </Row>
       </Row>
@@ -288,6 +291,7 @@ function PlaybackView({ activity, busy }: { activity: Activity; busy: boolean })
 
 type Who = 'all' | 'assistant' | 'user'
 type ViewState = {
+  favourites?: string[]
   voiceOpen: boolean
   optionsOpen: boolean
   who: Who
@@ -316,12 +320,12 @@ function updateView(patch: Partial<ViewState>): void {
   set(viewState, { ...read(viewState), ...patch })
 }
 
-async function playbackRequest(name: 'voice.pause' | 'voice.resume'): Promise<void> {
+async function playbackRequest(name: 'voice.pause' | 'voice.resume' | 'voice.previous' | 'voice.next' | 'voice.clearHistory'): Promise<void> {
   try {
     const answer = await plugin.request(name)
     set(panelState, { ...read(panelState), notice: null, error: answer.ok ? null : answer.message })
   } catch (err) {
-    set(panelState, { ...read(panelState), error: `${name === 'voice.pause' ? 'Pause' : 'Resume'} failed: ${String(err)}` })
+    set(panelState, { ...read(panelState), error: `${name.slice(6)} failed: ${String(err)}` })
   }
 }
 
@@ -356,6 +360,9 @@ export default function Panel() {
   const view = read(viewState)
   // Edge voices are opt-in; a voice already set to Edge (e.g. from the CLI) still shows.
   const edge = view.edgeVoices === true || !isLocal(s.voice)
+  const favourites = view.favourites ?? []
+  const saved = favourites.includes(s.voice)
+  const quick = favourites.filter(v => edge || isLocal(v))
   const lang = languageForVoice(s.voice, s.language)
   const languageOptions = languagesWithVoices(edge).map((l) => ({
     value: l.code,
@@ -374,13 +381,12 @@ export default function Panel() {
   const setupStatus = <SetupView setup={activity.setup} voice={s.voice} preparing={activity.preparingVoice} />
 
   return (
-    <Stack gap="md">
+    <Box height="100%" gap="sm">
+      <Box grow minHeight={0} scroll="y" gap="md">
       <Row gap="sm" align="center">
         <Heading level={2}>AgentVoice</Heading>
-        <Badge tone={s.enabled ? 'success' : 'neutral'}>{s.enabled ? 'ON' : 'OFF'}</Badge>
+        <Switch label="Read replies aloud" checked={s.enabled} onChange={(enabled) => void savePatch({ enabled })} />
       </Row>
-
-      <PlaybackView activity={activity} busy={s.busy !== null} />
       {s.notice ? (
         <Text size="xs" tone="success">
           {s.notice}
@@ -422,6 +428,7 @@ export default function Panel() {
             />
           </Field>
           <Field label="Voice">
+            <Row gap="xs" align="center"><Box grow minWidth={0}>
             <Select
               label="Voice"
               labelHidden
@@ -431,12 +438,12 @@ export default function Panel() {
                 if (!voice.startsWith(DIVIDER)) pickVoice(voice)
               }}
             />
+            </Box>
+            <IconButton icon="play" label="Try this voice" size="sm" variant="outline" onPress={() => void testVoice()} disabled={s.busy !== null} />
+            <IconButton icon="star" label={saved ? 'Remove favourite' : 'Add favourite'} size="sm" variant={saved ? 'solid' : 'outline'}
+              onPress={() => updateView({ favourites: saved ? favourites.filter(v => v !== s.voice) : [...favourites, s.voice] })} />
+            </Row>
           </Field>
-          <Row>
-            <Button icon="play" variant="outline" size="sm" onPress={() => void testVoice()} disabled={s.busy !== null}>
-              Try this voice
-            </Button>
-          </Row>
           {setupStatus}
           {!isLocal(s.voice) && view.edgeNoticeClosedFor !== s.voice ? (
             <Row gap="xs" align="start">
@@ -448,9 +455,6 @@ export default function Panel() {
               <IconButton icon="close" label="Hide this notice" variant="ghost" onPress={() => updateView({ edgeNoticeClosedFor: s.voice })} />
             </Row>
           ) : null}
-          <Field label="Speed">
-            <Select label="Speed" labelHidden value={s.rate} options={rateOptions} onChange={(rate) => void savePatch({ rate })} />
-          </Field>
           <Slider
             label="Volume"
             value={s.volume}
@@ -493,6 +497,10 @@ export default function Panel() {
       </Stack>
 
       <Section title="History" open={view.historyOpen === true} onToggle={(open) => updateView({ historyOpen: open })}>
+          <Row align="center" justify="between">
+            <Switch label="Save history" checked={s.recordHistory} onChange={(recordHistory) => void savePatch({ recordHistory })} />
+            <Button size="sm" variant="outline" disabled={!history.entries.length} onPress={() => void playbackRequest('voice.clearHistory')}>Clear history</Button>
+          </Row>
           <RadioGroup
             label="Who"
             labelHidden
@@ -547,12 +555,6 @@ export default function Panel() {
       <Section title="Options" open={view.optionsOpen} onToggle={(open) => updateView({ optionsOpen: open })}>
         <Stack gap="sm">
           <OptionSwitch
-            label="Read replies aloud"
-            hint="Speak each final reply as it arrives."
-            checked={s.enabled}
-            onChange={(checked) => void savePatch({ enabled: checked })}
-          />
-          <OptionSwitch
             label="Current workspace only"
             hint="Skip replies from other workspaces."
             checked={s.focusedWorkspaceOnly}
@@ -581,7 +583,20 @@ export default function Panel() {
           </Text>
         </Stack>
       </Section>
-    </Stack>
+      </Box>
+      <Box shrink={false} gap="xs">
+        <PlaybackView activity={activity} busy={s.busy !== null} />
+        <Row gap="xs" align="center">
+          {quick.length ? <Box grow minWidth={0}>
+            <Select label="Favourites" value={saved ? s.voice : 'choose'} options={[
+              { value: 'choose', label: 'Choose voice' },
+              ...quick.map(value => ({ value, label: voiceName(value) + (isLocal(value) ? '' : ' • Edge') }))
+            ]} onChange={voice => { if (voice !== 'choose') pickVoice(voice) }} />
+          </Box> : null}
+          <Select label="Speed" value={s.rate} options={rateOptions} onChange={(rate) => void savePatch({ rate })} />
+        </Row>
+      </Box>
+    </Box>
   )
 }
 

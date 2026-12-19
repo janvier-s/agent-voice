@@ -307,6 +307,9 @@ test('publishes history to the panel whenever the file changes', async () => {
     const entries = () => (host.data().storage.voiceHistory as { entries?: { id: string; workspace?: string }[] } | undefined)?.entries ?? []
     for (let i = 0; i < 60 && !entries().some((e) => e.id === 'r1'); i++) await sleep(100)
     assert.equal(entries().find((e) => e.id === 'r1')?.workspace, 'Scratch')
+    assert.equal((await worker.request('voice.clearHistory')).ok, true)
+    assert.deepEqual(entries(), [])
+    assert.deepEqual(main.readHistory(dir), [])
     await worker.deactivate()
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })

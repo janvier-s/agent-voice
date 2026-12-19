@@ -239,6 +239,8 @@ def _parser():
     mode.add_argument("--speak-history", choices=("user", "assistant"))
     mode.add_argument("--speak-selection", action="store_true")
     mode.add_argument("--prepare", action="store_true")
+    mode.add_argument("--seek", type=int, choices=(-1, 1))
+    mode.add_argument("--clear-history", action="store_true")
     mode.add_argument("--pause", action="store_true")
     mode.add_argument("--resume", action="store_true")
     parser.add_argument("--reason", default="stop command")
@@ -273,6 +275,20 @@ def main():
             _report(speak_last_history(args.speak_history))
         elif args.speak_selection:
             _report(speak_selection())
+        elif args.clear_history:
+            with store.state_lock():
+                state = store.load_state()
+                state["history_epoch"] = state.get("history_epoch", 0) + 1
+                store.save_state(state)
+                store._playback_log().unlink(missing_ok=True)
+                for pattern in ("*.mp3", "*.json"):
+                    for path in (store.HERE / ".voice-cache").glob(pattern):
+                        path.unlink(missing_ok=True)
+                store.HISTORY.unlink(missing_ok=True)
+                store.HISTORY.with_suffix(".tmp").unlink(missing_ok=True)
+            _report((True, "History cleared."))
+        elif args.seek:
+            _report((True, "Moved.") if player.seek(args.seek) else (False, "Nothing is playing."))
         elif args.pause:
             _report((True, "Paused.") if player.pause() else (False, "Nothing is playing."))
         elif args.resume:
@@ -298,7 +314,7 @@ def main():
     except Exception as exc:
         store.log_error(f"speak_response {' '.join(sys.argv[1:2]) or 'hook'} failed", exc)
         # State writes must report failure to the Orca worker; hooks must never fail.
-        sys.exit(1 if args.write_state or args.toggle_state else 0)
+        sys.exit(1 if args.clear_history or args.seek or args.write_state or args.toggle_state else 0)
     sys.exit(0)
 
 

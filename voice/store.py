@@ -56,6 +56,7 @@ ALLOWED_RATES = (
 
 
 DEFAULT_STATE = {
+    "record_history": True,
     "enabled": True,
     "voice": DEFAULT_VOICE,
     "rate": DEFAULT_RATE,
@@ -299,6 +300,8 @@ def record_history(user_text="", assistant_text="", source="", session_id="", cw
     if not user_text and not assistant_text:
         return
     with state_lock():
+        if not load_state().get("record_history", True):
+            return
         entries = load_history()
         if (
             user_text

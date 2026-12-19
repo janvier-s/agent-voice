@@ -339,7 +339,13 @@ class ActivityFeed {
   }
 
   /** Publishes recent history whenever `.voice-history.json` changes, so the panel list stays current. */
-  private async publishHistory(): Promise<void> {
+  async refreshHistory(): Promise<void> {
+    while (this.historyBusy) await new Promise((resolve) => setTimeout(resolve, 10))
+    this.historyStamp = ''
+    await this.publishHistory(true)
+  }
+
+  private async publishHistory(strict = false): Promise<void> {
     if (this.historyBusy) return
     let stamp = 'missing'
     try {
@@ -354,6 +360,7 @@ class ActivityFeed {
       await this.orca.storage.set(HISTORY_KEY, { entries: await labelledHistory(this.orca, this.dir()) })
       this.historyStamp = stamp
     } catch (err) {
+      if (strict) throw err
       this.orca.log(`History publish error: ${String(err)}`)
     } finally {
       this.historyBusy = false
@@ -470,6 +477,13 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return tracked(id, () => speak(sync.dir, ['--speak-entry', id], 'Could not read that message.'))
   })
   orca.panels.handle('voice.speakSelection', speakSelection)
+  orca.panels.handle('voice.previous', () => speak(sync.dir, ['--seek', '-1'], 'Previous sentence.'))
+  orca.panels.handle('voice.next', () => speak(sync.dir, ['--seek', '1'], 'Next sentence.'))
+  orca.panels.handle('voice.clearHistory', async () => {
+    const result = await speak(sync.dir, ['--clear-history'], 'History cleared.')
+    if (result.ok) await activity.refreshHistory()
+    return result
+  })
   orca.panels.handle('voice.pause', () => speak(sync.dir, ['--pause'], 'Paused.'))
   orca.panels.handle('voice.resume', () => speak(sync.dir, ['--resume'], 'Resumed.'))
   orca.panels.handle('voice.speakLast', async (input) => speakLast(input?.role === 'user' ? 'user' : 'assistant'))

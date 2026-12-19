@@ -143,6 +143,27 @@ class SpeakResponseTests(unittest.TestCase):
         history_patcher.start()
         self.addCleanup(history_patcher.stop)
 
+    def test_opt_out_keeps_existing_entries_without_appending(self):
+        with mock.patch.object(store, "STATE_LOCK", store.HISTORY.parent / "lock"), mock.patch.object(
+                store, "STATE", store.HISTORY.parent / "state"):
+            store.record_history("before")
+            store.update_state({"record_history": False})
+            store.record_history("private", "private reply")
+            self.assertEqual([e["text"] for e in store.load_history()], ["before"])
+
+    def test_sentence_transport_reuses_audio_and_retains_order(self):
+        speech = engines.Speech()
+        speech.sample_rate = 24000
+        for pcm in (b"aa", b"bb", b"cc"):
+            speech.put(pcm)
+        speech.finish()
+        with mock.patch.object(player, "_Output"), mock.patch.object(player, "_wait_for_exit"), \
+                mock.patch.object(store, "PIDFILE", store.HISTORY.parent / "pid"), \
+                mock.patch.object(store, "STATE_LOCK", store.HISTORY.parent / "lock"), \
+                mock.patch.object(player, "_speak_sentence", side_effect=[None, "previous", "next", None, None]) as play:
+            player._play("ffplay", "ffmpeg", mock.Mock(), speech, "+0%")
+            self.assertEqual([c.args[3] for c in play.call_args_list], [b"aa", b"bb", b"aa", b"bb", b"cc"])
+
     def test_opencode_background_flag_is_honored(self):
         self.assertTrue(transcripts.is_background_run({"background": True}))
         self.assertFalse(transcripts.is_background_run({"background": False}))

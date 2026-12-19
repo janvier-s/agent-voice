@@ -501,6 +501,7 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
     speech.sample_rate = EDGE_SAMPLE_RATE
     if not ffmpeg:
         raise RuntimeError("ffmpeg was not found; it comes with FFmpeg, next to ffplay")
+    initial = store.load_state()
     mp3_path, meta_path = _cache_paths(text, voice, rate)
     if mp3_path.is_file() and meta_path.is_file():
         starts = json.loads(meta_path.read_text(encoding="utf-8"))["starts"]
@@ -556,5 +557,9 @@ def _edge(speech, text, voice, rate, clip, ffmpeg):
         raise RuntimeError("Edge TTS sent no audio")
     emit_ready()
     speech.put(decoder.slice(_offset_bytes(starts[emitted[0]])))  # the last sentence runs to the end of the audio
-    _save_cache(mp3_path, meta_path, audio, starts)
+    with store.state_lock():
+        current = store.load_state()
+        if (initial.get("record_history", True) and current.get("record_history", True)
+                and initial.get("history_epoch") == current.get("history_epoch")):
+            _save_cache(mp3_path, meta_path, audio, starts)
     return True

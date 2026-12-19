@@ -9,6 +9,7 @@ import type { HistoryEntry, PlaybackStatus, SetupStatus, VoiceStatus } from './p
 import { DEFAULT_VOICE } from './voices'
 
 export type VoiceState = {
+  record_history: boolean
   enabled: boolean
   voice: string
   rate: string
@@ -25,6 +26,7 @@ export type ToggleKey = 'enabled' | 'opencode_integration' | 'mute_background'
 
 /** State key → Orca setting key. */
 export const SETTING_KEYS: { [K in keyof SyncedState]: string } = {
+  record_history: 'recordHistory',
   enabled: 'enabled',
   voice: 'voice',
   rate: 'rate',
@@ -45,6 +47,7 @@ export const ALLOWED_RATES = new Set([
   '-25%', '-15%', '-5%', '+0%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
 ])
 export const DEFAULT_STATE: VoiceState = {
+  record_history: true,
   enabled: true,
   voice: DEFAULT_VOICE,
   rate: '-5%',

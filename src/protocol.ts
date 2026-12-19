@@ -55,6 +55,9 @@ export type Activity = VoiceStatus & {
 
 declare module 'orca' {
   interface PluginRequests {
+    'voice.previous': { output: SpeakResult }
+    'voice.next': { output: SpeakResult }
+    'voice.clearHistory': { output: SpeakResult }
     /** Plays the short sample line using the current voice, speed and volume. */
     'voice.test': { output: SpeakResult }
     /** Stops any readback that is playing right now. */
