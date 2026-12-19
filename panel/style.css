@@ -477,12 +477,15 @@ h2 { margin: 0; }
 }
 .progress-bar {
   height: 100%;
-  width: 0;
+  width: 100%;
   background: var(--primary);
   border-radius: 3px;
-  transition: width 500ms var(--ease);
+  /* Moved every frame by the panel (--p is 0 to 1); a transform keeps it smooth and cheap. */
+  transform: scaleX(var(--p, 0));
+  transform-origin: left center;
+  will-change: transform;
 }
-.player.indeterminate .progress-bar { width: 30%; animation: slide 1.3s var(--ease) infinite; }
+.player.indeterminate .progress-bar { transform: none; width: 30%; animation: slide 1.3s var(--ease) infinite; }
 .player-main { display: flex; align-items: center; gap: 12px; padding: 8px 2px 4px 2px; min-width: 0; }
 .play-circle {
   position: relative;
@@ -515,7 +518,7 @@ h2 { margin: 0; }
 }
 .now { flex: 1; min-width: 0; }
 .now-title { font-weight: 650; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.now-status { color: var(--muted-fg); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-status { color: var(--muted-fg); font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .player-controls { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .transport, .extras { display: flex; align-items: center; gap: 2px; }
 .transport svg, .extras svg { width: 18px; height: 18px; }

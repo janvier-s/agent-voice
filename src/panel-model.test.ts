@@ -45,9 +45,11 @@ test('idle player names the latest reply workspace and plays nothing on its own'
   const p = M.playerView(activity(), history, config({ enabled: false }), null)
   assert.equal(p.state, 'idle')
   assert.equal(p.title, 'calmet')
-  assert.match(p.status, /Auto-read off/)
+  assert.equal(p.status, '', 'the normal state shows no status word')
+  assert.match(p.description, /auto-read off/)
   assert.equal(p.canStop, false)
-  assert.equal(M.playerView(activity(), [], config(), null).status, 'Nothing to read yet')
+  assert.equal(M.playerView(activity(), [], config(), null).description, 'Nothing to read yet')
+  assert.equal(M.playerView(activity({ phase: 'idle' }, { setup: { phase: 'error', voice: M.DEFAULTS.voice } }), history, config(), null).status, 'Voice setup failed')
 })
 
 test('playing player shows the workspace being read, not the voice', () => {
@@ -55,7 +57,8 @@ test('playing player shows the workspace being read, not the voice', () => {
   const p = M.playerView(playing, history, config(), null)
   assert.equal(p.state, 'playing')
   assert.equal(p.title, 'lectio')
-  assert.equal(p.status, 'Speaking · sentence 2 of 4')
+  assert.equal(p.status, '', 'no Speaking or sentence count in the bar')
+  assert.equal(p.description, 'Reading lectio, sentence 2 of 4')
   assert.ok(p.progress! > 0 && p.progress! < 1)
   assert.equal(p.canNext, true)
   const last = M.playerView(activity({ phase: 'playing', paused: true, sentence: 4, sentences: 4 }), history, config(), null)
@@ -74,7 +77,9 @@ test('preparing and setup states come from the request, the worker or voice setu
   assert.equal(M.playerView(activity({ phase: 'idle' }, { requested: { entry: null } }), history, config(), null).state, 'preparing')
   const setup = M.playerView(activity({ phase: 'loading' }, { setup: { phase: 'downloading', progress: 0.5 } }), history, config(), null)
   assert.equal(setup.state, 'setup')
-  assert.equal(setup.status, 'Waiting for voice setup…')
+  assert.equal(setup.status, 'Setting up voice')
+  assert.equal(M.playerView(activity(), history, config(), { entry: 'u1' }).status, 'Preparing')
+  assert.equal(M.playerView(activity(), history, config(), { entry: 'u1' }).title, 'lectio')
   assert.equal(setup.canStop, true)
 })
 
@@ -324,4 +329,9 @@ test('rows invite a click: pointer, hover and focus tint, and a Read from here t
   assert.ok(ts.includes("title: 'Read from here'"))
   assert.ok(ts.includes("'voice.transcript'"))
   assert.ok(ts.includes('startSentence'))
+})
+
+test('the bar title never says Now reading', () => {
+  assert.equal(M.playbackTitle({ phase: 'playing', entry: 'gone' }, history), 'Agent reply')
+  assert.equal(M.playbackTitle({ phase: 'playing' }, history), 'AgentVoice')
 })

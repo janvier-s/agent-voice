@@ -271,8 +271,12 @@ export type PlayerState = 'idle' | 'preparing' | 'setup' | 'playing' | 'paused'
 
 export type PlayerView = {
   state: PlayerState
+  /** Workspace of what is read (or ready to read); the bar truncates it. */
   title: string
+  /** A status word only when it is not the normal state: Paused, Preparing, Setting up voice, an error. */
   status: string
+  /** Full description for screen readers, with the sentence position. */
+  description: string
   /** 0 to 1, or null when unknown. */
   progress: number | null
   canPrevious: boolean
@@ -300,7 +304,7 @@ export function playbackTitle(playback: PlaybackStatus, history: readonly Histor
   const source = (playback.source ?? '').toLowerCase()
   if (source.includes('select')) return 'Selected text'
   if (source.includes('test')) return 'Voice sample'
-  return 'Now reading'
+  return playback.entry ? 'Agent reply' : 'AgentVoice'
 }
 
 export function sentencePosition(playback: PlaybackStatus): string {
@@ -311,14 +315,17 @@ export function sentencePosition(playback: PlaybackStatus): string {
 
 export function playerView(activity: Activity, history: readonly HistoryEntry[], config: Config, pending: Pending): PlayerView {
   const playback = activity.playback
+  const last = history.find((e) => e.role === 'assistant')
   if (playback.phase === 'playing') {
     const total = playback.sentences ?? null
     const at = playback.sentence ?? 1
+    const title = playbackTitle(playback, history)
     return {
       state: playback.paused ? 'paused' : 'playing',
-      title: playbackTitle(playback, history),
-      status: `${playback.paused ? 'Paused' : 'Speaking'} · sentence ${sentencePosition(playback)}`,
-      progress: total ? Math.min(1, Math.max(0, (at - 1 + (playback.paused ? 0 : 0.5)) / total)) : null,
+      title,
+      status: playback.paused ? 'Paused' : '',
+      description: `${playback.paused ? 'Paused' : 'Reading'} ${title}, sentence ${sentencePosition(playback)}`,
+      progress: total ? Math.min(1, Math.max(0, (at - 1) / total)) : null,
       canPrevious: true,
       canNext: !!playback.estimated || !total || at < total,
       canStop: true
@@ -326,21 +333,30 @@ export function playerView(activity: Activity, history: readonly HistoryEntry[],
   }
   if (isPreparing(activity, pending)) {
     const waiting = setupBusy(activity.setup)
+    const asked = pending?.entry ?? activity.requested?.entry ?? playback.entry ?? null
+    const entry = asked ? history.find((e) => e.id === asked) : undefined
+    const title = playback.phase === 'loading' && (playback.entry || playback.label)
+      ? playbackTitle(playback, history)
+      : entry?.workspace ?? last?.workspace ?? 'AgentVoice'
     return {
       state: waiting ? 'setup' : 'preparing',
-      title: playback.phase === 'loading' ? playbackTitle(playback, history) : 'Getting ready',
-      status: waiting ? 'Waiting for voice setup…' : 'Preparing speech…',
+      title,
+      status: waiting ? 'Setting up voice' : 'Preparing',
+      description: waiting ? `Waiting for voice setup before reading ${title}` : `Preparing to read ${title}`,
       progress: null,
       canPrevious: false,
       canNext: false,
       canStop: true
     }
   }
-  const last = history.find((e) => e.role === 'assistant')
+  const failed = activity.setup.phase === 'error' && activity.setup.voice === config.voice
   return {
     state: 'idle',
     title: last?.workspace ?? 'AgentVoice',
-    status: last ? `Latest reply ready · ${config.enabled ? 'Auto-read on' : 'Auto-read off'}` : 'Nothing to read yet',
+    status: failed ? 'Voice setup failed' : '',
+    description: last
+      ? `Latest reply from ${last.workspace ?? 'an agent'} ready to read, auto-read ${config.enabled ? 'on' : 'off'}`
+      : 'Nothing to read yet',
     progress: null,
     canPrevious: false,
     canNext: false,

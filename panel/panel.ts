@@ -5,6 +5,7 @@
  */
 import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type SpeakResult } from '../src/protocol.ts'
 import * as M from '../src/panel-model.ts'
+import * as P from '../src/panel-progress.ts'
 import type { JsonValue } from 'orca/host'
 import { drawIcons, iconSvg, setIcon } from './icons.ts'
 
@@ -387,9 +388,11 @@ function renderPlayer(): void {
   play.setAttribute('aria-label', label)
   play.title = label
   $('now-title').textContent = p.title
-  $('now-status').textContent = p.status
+  playerStatus = p.status
+  playerDescription = p.description
   $('player').classList.toggle('indeterminate', busy)
-  $('progress-bar').style.width = busy ? '' : `${Math.round((p.progress ?? 0) * 100)}%`
+  anchor = P.nextAnchor(anchor, activity.playback, P.speedOf(config.rate), performance.now(), Date.now())
+  paintProgress()
   $<HTMLButtonElement>('prev').disabled = !p.canPrevious
   $<HTMLButtonElement>('next').disabled = !p.canNext
   $<HTMLButtonElement>('stop').disabled = !p.canStop
@@ -409,6 +412,49 @@ function renderPlayer(): void {
   if (popover === 'speed') renderSpeed()
   if (popover === 'volume') renderVolume()
   if (popover === 'voice') renderPicker(popPicker, 'pop')
+}
+
+// ---------- smooth progress ----------
+
+let anchor: P.Anchor = P.NO_ANCHOR
+let progressFrame = 0
+let progressTimer: ReturnType<typeof setTimeout> | undefined
+/** Status word for the bar's second line, empty in the normal state. */
+let playerStatus = ''
+let playerDescription = ''
+
+/** Draws the bar now and keeps it moving between worker updates while playing. */
+function paintProgress(): void {
+  cancelAnimationFrame(progressFrame)
+  clearTimeout(progressTimer)
+  progressFrame = 0
+  const bar = $('progress-bar')
+  const wall = Date.now()
+  const value = P.overallProgress(anchor, performance.now(), wall)
+  const time = P.timeText(anchor, wall)
+  const elapsed = P.elapsedOf(anchor, wall)
+  if (elapsed !== null) anchor.shownElapsed = elapsed
+  // Second line: a status word when something is not normal, else the real time, else nothing.
+  const line = playerStatus || time?.text || ''
+  const status = $('now-status')
+  if (status.textContent !== line) status.textContent = line
+  status.hidden = !line
+  const progress = $('progress')
+  const text = [playerDescription, time?.spoken].filter(Boolean).join(', ')
+  if (progress.getAttribute('aria-valuetext') !== text) progress.setAttribute('aria-valuetext', text)
+  if (value === null) {
+    bar.style.setProperty('--p', '0')
+    progress.removeAttribute('aria-valuenow')
+    return
+  }
+  anchor.shown = value
+  bar.style.setProperty('--p', value.toFixed(4))
+  const percent = String(Math.round(value * 100))
+  if (progress.getAttribute('aria-valuenow') !== percent) progress.setAttribute('aria-valuenow', percent)
+  if (anchor.paused || activity.playback.phase !== 'playing') return
+  // Reduced motion: a quiet step once a second instead of continuous movement.
+  if (reducedMotion()) progressTimer = setTimeout(paintProgress, 1000)
+  else progressFrame = requestAnimationFrame(paintProgress)
 }
 
 function onPlay(): void {
