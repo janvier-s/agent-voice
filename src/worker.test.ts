@@ -185,7 +185,7 @@ test('syncs bundled voice scripts into a custom voice folder without touching st
   try {
     writeFileSync(join(dir, '.voice-state'), '{"enabled":true}', 'utf8')
     main.syncVoiceScripts(dir)
-    for (const name of ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'voice.py', 'voice_sample.py']) {
+    for (const name of ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'voice.py']) {
       assert.equal(
         readFileSync(join(dir, name), 'utf8'),
         readFileSync(join(main.BUNDLED_VOICE_DIR, name), 'utf8')
