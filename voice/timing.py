@@ -127,6 +127,22 @@ def phoneme_word_starts(alignments, sample_rate):
     return starts
 
 
+def timed_word_starts(phonemes):
+    """Engine word starts (seconds) from phonemes that carry their own start time, as Kokoro's
+    [(phoneme, start), ...] for one sentence: a word starts at its first sounding phoneme."""
+    starts = []
+    after_space = True
+    for phoneme, start in phonemes:
+        if phoneme is None or phoneme == " ":
+            after_space = True
+        elif phoneme in _SILENT_PHONEMES or phoneme in _PUNCTUATION:
+            pass
+        elif after_space:
+            starts.append(round(float(start), 3))
+            after_space = False
+    return starts
+
+
 def word_at(starts, seconds):
     """Index of the word being heard `seconds` into its sentence."""
     if not starts:

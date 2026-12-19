@@ -2,11 +2,12 @@
 // source of truth; every write goes through speak_response.py so it shares the hook's lock.
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, statSync, openSync, readdirSync, readSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { HistoryEntry, PlaybackStatus, QueuedReply, SetupStatus, VoiceStatus, WorkspaceVoice } from './protocol'
+import { isPiperCatalogVoice, type PiperCatalogVoice } from './piper-catalog'
 import { DEFAULT_VOICE, PIPER_PREFIX, isLocal } from './voices'
 import { parseWorkspaceVoices } from './workspace-voices'
 
@@ -31,6 +32,9 @@ export type VoiceState = {
   read_technical_output: boolean
   /** Give each workspace its own voice (kept in `.voice-workspaces.json`). */
   workspace_voices: boolean
+  /** Voice-library preferences; private to the plugin, not mirrored to Orca settings. */
+  disabled_voices: string[]
+  piper_voices: PiperCatalogVoice[]
   last_hash: string
   /** Quiet mode for calls: epoch milliseconds when it ends, -1 until turned off, 0 when off. Written by Python. */
   quiet_until: number
@@ -42,7 +46,7 @@ export type VoiceState = {
 }
 
 /** The user-facing part of the state, mirrored in Orca settings. */
-export type SyncedState = Omit<VoiceState, 'last_hash' | 'panel_hidden' | 'quiet_until'>
+export type SyncedState = Omit<VoiceState, 'last_hash' | 'panel_hidden' | 'quiet_until' | 'disabled_voices' | 'piper_voices'>
 export type ToggleKey = 'enabled' | 'opencode_integration' | 'mute_background'
 
 /** State key → Orca setting key. */
@@ -68,7 +72,7 @@ export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
 const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
-const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'technical.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py', 'timing.py', 'playqueue.py', 'workspace_voices.py']
+const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'technical.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'kokoro_timed.py', 'samples.py', 'voice.py', 'timing.py', 'playqueue.py', 'workspace_voices.py']
 
 export const ALLOWED_RATES = new Set([
   '-25%', '-15%', '-5%', '+0%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
@@ -88,6 +92,8 @@ export const DEFAULT_STATE: VoiceState = {
   read_tables: false,
   read_technical_output: false,
   workspace_voices: false,
+  disabled_voices: [],
+  piper_voices: [],
   last_hash: '',
   quiet_until: 0,
   panel_hidden: false
@@ -195,10 +201,38 @@ export function validValue<K extends keyof SyncedState>(key: K, value: unknown):
   }
 }
 
+let stateCache: { key: string; state: VoiceState } | null = null
+
+/**
+ * The state file, parsed. It is read on every activity update and voice-library check, so the
+ * parsed result is kept until the file's path, modification time or size changes.
+ */
 export function readVoiceState(voiceDir: string): VoiceState {
+  const path = statePath(voiceDir)
+  let key = ''
+  try {
+    const info = statSync(path)
+    key = `${path}\0${info.mtimeMs}\0${info.size}`
+  } catch {
+    // Missing: parse (to defaults) and do not cache.
+  }
+  if (!key || stateCache?.key !== key) {
+    const state = parseVoiceState(path)
+    stateCache = key ? { key, state } : null
+    return copyState(state)
+  }
+  return copyState(stateCache.state)
+}
+
+/** Callers may change what they get back; the cached copy must stay as read. */
+function copyState(state: VoiceState): VoiceState {
+  return { ...state, disabled_voices: [...state.disabled_voices], piper_voices: [...state.piper_voices] }
+}
+
+function parseVoiceState(path: string): VoiceState {
   let raw: Record<string, unknown> = {}
   try {
-    const parsed = JSON.parse(readFileSync(statePath(voiceDir), 'utf8')) as unknown
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) raw = parsed as Record<string, unknown>
   } catch {
     // Missing or corrupt state falls back to defaults.
@@ -209,6 +243,10 @@ export function readVoiceState(voiceDir: string): VoiceState {
   }
   const state: VoiceState = {
     ...DEFAULT_STATE,
+    disabled_voices: Array.isArray(raw.disabled_voices)
+      ? [...new Set(raw.disabled_voices.filter((id): id is string => typeof id === 'string' && id.length <= 200))]
+      : [],
+    piper_voices: Array.isArray(raw.piper_voices) ? raw.piper_voices.filter(isPiperCatalogVoice) : [],
     last_hash: typeof raw.last_hash === 'string' ? raw.last_hash : '',
     quiet_until: typeof raw.quiet_until === 'number' && Number.isFinite(raw.quiet_until) ? raw.quiet_until : 0,
     panel_hidden: raw.panel_hidden === true
@@ -221,7 +259,10 @@ export function readVoiceState(voiceDir: string): VoiceState {
 }
 
 export function pickSynced(state: VoiceState): SyncedState {
-  const { last_hash: _ignored, panel_hidden: _worker, quiet_until: _quiet, ...synced } = state
+  const {
+    last_hash: _ignored, panel_hidden: _worker, quiet_until: _quiet,
+    disabled_voices: _disabled, piper_voices: _piper, ...synced
+  } = state
   return synced
 }
 

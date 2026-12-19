@@ -1,3 +1,5 @@
+import type { PiperCatalogVoice } from './piper-catalog.ts'
+
 /** One saved prompt or reply from automatic readback (`.voice-history.json`). */
 export type HistoryEntry = {
   id: string
@@ -104,6 +106,16 @@ export type WorkspaceVoice = {
   auto: boolean
 }
 export type QuietMode = '30' | '60' | 'on' | 'off'
+export type ExtraVoice = {
+  id: string
+  label: string
+  lang: string
+  engine: 'kokoro' | 'system' | 'piper'
+  languageLabel?: string
+  quality?: string
+  sizeBytes?: number
+  modelCardUrl?: string
+}
 
 /** Storage key the worker publishes `Activity` under; panels read it as a `storage` atom. */
 export const ACTIVITY_KEY = 'voiceActivity'
@@ -123,7 +135,9 @@ export type Activity = VoiceStatus & {
   quietUntil?: number
   /** Known workspaces and their voices, while A different voice for each workspace is on. */
   workspaceVoices?: WorkspaceVoice[]
-  extraVoices?: { id: string; label: string; lang: string; engine: 'kokoro' | 'system' }[]
+  extraVoices?: ExtraVoice[]
+  /** Voices disabled in the Settings voice library. */
+  disabledVoices?: string[]
 }
 
 declare module 'orca' {
@@ -143,6 +157,12 @@ declare module 'orca' {
     'voice.quiet': { input: { mode: QuietMode }; output: SpeakResult }
     /** Saves the voice of one entry of `Activity.workspaceVoices`: `auto`, `main` or a voice id. */
     'voice.setWorkspaceVoice': { input: { path: string; voice: string }; output: SpeakResult }
+    /** Search the official Piper model registry. */
+    'voice.piperCatalog': { input: { query: string }; output: { ok: boolean; message?: string; voices: PiperCatalogVoice[] } }
+    /** Add a Piper model from the official catalog to the voice library. */
+    'voice.addPiperVoice': { input: { id: string }; output: SpeakResult }
+    /** Enable or disable a voice everywhere, including workspace-specific assignments. */
+    'voice.setVoiceEnabled': { input: { id: string; enabled: boolean }; output: SpeakResult }
     'voice.next': { output: SpeakResult }
     /**
      * Panel heartbeat: visible true on load and every 2 s, visible false on pagehide (best
@@ -177,8 +197,8 @@ declare module 'orca' {
      * History. `label` (80 characters at most) is published as `PlaybackStatus.label`.
      */
     'voice.speakText': { input: { text: string; label?: string }; output: SpeakResult }
-    /** Reads the current clipboard selection aloud. */
-    'voice.speakSelection': { output: SpeakResult }
+    /** Reads the current clipboard selection aloud; `toggleCurrent` toggles a matching quick read. */
+    'voice.speakSelection': { input: { toggleCurrent?: boolean }; output: SpeakResult }
     /** What playback and Piper setup are doing right now, for loading indicators. */
     'voice.status': { output: VoiceStatus }
     /** Pauses what is playing, keeping its exact position. */
@@ -186,6 +206,9 @@ declare module 'orca' {
     /** Resumes paused playback. */
     'voice.resume': { output: SpeakResult }
     /** Reads the most recent saved prompt or reply for a role. */
-    'voice.speakLast': { input: { role: 'user' | 'assistant' }; output: SpeakResult }
+    'voice.speakLast': {
+      input: { role: 'user' | 'assistant'; workspaceOnly?: boolean; toggleCurrent?: boolean }
+      output: SpeakResult
+    }
   }
 }

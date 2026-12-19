@@ -1,5 +1,6 @@
 """Play replies with ffplay, one clip at a time, from Piper or Edge TTS (see engines.py)."""
 import glob
+import hashlib
 import os
 import re
 import pathlib
@@ -79,6 +80,11 @@ def _take_seek():
         return target if target > 0 else None
     except (OSError, ValueError):
         return None
+
+
+def text_digest(text):
+    """Short fingerprint of spoken text (whitespace-insensitive); never the text itself."""
+    return hashlib.sha256(" ".join(str(text or "").split()).encode("utf-8")).hexdigest()[:16]
 
 
 def pause():
@@ -933,6 +939,9 @@ def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entr
         status = {"source": source, "voice": voice, "preview": " ".join(prose.split())[:90] if state.get("record_history", True) else "", "entry": entry or None}
         if label:
             status["label"] = label
+        if source == "selection":
+            # Lets a second "read selection" pause this read only when the same text is selected.
+            status["digest"] = text_digest(prose)
         if source in AUTOMATIC and (workspace or cwd):
             status["workspace"] = re.split(r"[\\/]", (workspace or cwd).rstrip("/\\"))[-1]
         _seek_path(os.getpid()).unlink(missing_ok=True)

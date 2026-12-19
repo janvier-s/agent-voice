@@ -37,6 +37,8 @@ test('view preferences survive junk and keep favourites', () => {
   assert.equal(v.who, 'user')
   assert.deepEqual(v.favourites, ['x'])
   assert.equal(v.lastVolume, 100)
+  assert.equal(M.parseView({ voiceGender: 'female' }).voiceGender, 'female')
+  assert.equal(M.parseView({ voiceGender: 'invalid' }).voiceGender, 'all')
   assert.equal(M.parseView({ page: 'nope' }).page, 'player')
 })
 
@@ -244,6 +246,50 @@ test('switching engine keeps the language when it can, else the default Piper vo
   const picker = M.voicePicker(config({ voice: 'kokoro:af_heart' }), M.VIEW_DEFAULTS, kokoro, null)
   assert.deepEqual(picker.engines.map((e) => e.value), ['piper', 'kokoro', 'edge'])
   assert.deepEqual(picker.voices, [{ label: null, options: [{ value: 'kokoro:af_heart', label: 'Heart' }] }])
+})
+
+test('voice selector filters by gender but keeps the current voice visible', () => {
+  const view = { ...M.VIEW_DEFAULTS, voiceGender: 'female' as const }
+  const picker = M.voicePicker(config(), view, [], null)
+  const options = picker.voices.flatMap((group) => group.options)
+  assert.equal(picker.voices[0].label, 'Current voice')
+  assert.ok(options.some((option) => option.value === M.DEFAULTS.voice))
+  assert.ok(options.some((option) => option.value === 'piper:en_US-lessac-medium'))
+  assert.ok(options.every((option) => option.value === M.DEFAULTS.voice || M.voiceLibraryGender(option.value) === 'Female'))
+})
+
+test('voice library exposes added Piper voices, filters disabled choices, and keeps language labels', () => {
+  const custom = [{
+    id: 'piper:ca_ES-upc_ona-medium', label: 'Ona · medium', lang: 'ca-ES',
+    languageLabel: 'Catalan (Spain)', engine: 'piper' as const
+  }]
+  const disabled = ['piper:en_US-ryan-high']
+  const view = { ...M.VIEW_DEFAULTS, favourites: disabled }
+  const picker = M.voicePicker(config(), view, custom, null, disabled)
+  assert.deepEqual(picker.languages.find((language) => language.value === 'ca-ES'), {
+    value: 'ca-ES', label: 'Catalan (Spain)', flag: 'es'
+  })
+  assert.ok(M.voiceChoices('piper', 'ca-ES', custom).some((group) => group.options.some((option) => option.value === custom[0].id)))
+  assert.equal(picker.quick.some((option) => option.value === disabled[0]), false)
+  assert.deepEqual(M.engineSwitch('piper', 'en-US', [], [M.DEFAULTS.voice]), {
+    voice: 'piper:en_US-lessac-medium', language: 'en-US'
+  })
+})
+
+test('voice library filters by engine, language, gender and search', () => {
+  const entries: M.VoiceLibraryEntry[] = [
+    { id: 'piper:en_US-hfc_male-medium', label: 'HFC', lang: 'en-US', languageLabel: 'English (US)', engine: 'piper', gender: 'Male' },
+    { id: 'en-US-AvaMultilingualNeural', label: 'Ava', lang: 'en-US', languageLabel: 'English (US)', engine: 'edge', gender: 'Female' },
+    { id: 'kokoro:af_heart', label: 'Heart', lang: 'en-US', languageLabel: 'English (US)', engine: 'kokoro', gender: M.voiceLibraryGender('kokoro:af_heart') },
+    { id: 'piper:ca_ES-upc_ona-medium', label: 'Ona', lang: 'ca-ES', languageLabel: 'Catalan (Spain)', engine: 'piper', gender: null }
+  ]
+  const filtered = M.filterVoiceLibrary(entries, { query: '', engine: 'piper', language: 'en-US', gender: 'Male' })
+  assert.deepEqual(filtered.map((entry) => entry.id), ['piper:en_US-hfc_male-medium'])
+  assert.deepEqual(M.filterVoiceLibrary(entries, { query: 'heart', engine: 'all', language: 'all', gender: 'Female' }).map((entry) => entry.id), ['kokoro:af_heart'])
+  assert.deepEqual(M.filterVoiceLibrary(entries, { query: '', engine: 'piper', language: 'all', gender: 'unspecified' }).map((entry) => entry.id), ['piper:ca_ES-upc_ona-medium'])
+  assert.equal(M.voiceLibraryGender('kokoro:am_michael'), 'Male')
+  assert.equal(M.voiceLibraryGender('piper:en_US-new_male-medium'), 'Male')
+  assert.equal(M.voiceLibraryGender('system:Daniel'), 'Male')
 })
 
 test('changing language keeps a voice that is in both lists', () => {

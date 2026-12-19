@@ -180,10 +180,21 @@ def speak_last_history(role):
     return True, f"Reading the last {'prompt' if role == 'user' else 'reply'} aloud."
 
 
-def speak_selection():
+def speak_selection(toggle=False):
+    """Read the clipboard. With `toggle`, the same text already being read pauses or resumes
+    instead of starting over; different text starts reading at once."""
     text = read_clipboard_text()
     if not text.strip():
-        return False, "No selected text found on the clipboard."
+        return False, "No selected text found. Select some text, copy it, then try again."
+    if toggle:
+        status = store.read_status("playback")
+        if (status.get("source") == "selection" and status.get("phase") in ("loading", "playing")
+                and status.get("digest") == player.text_digest(_cleaned(text, keep_code=True))):
+            if store.paused_pid() is not None:
+                player.resume()
+                return True, "Resumed."
+            player.pause()
+            return True, "Paused."
     if not speak_manual(text, source="selection"):
         return False, "The selected text is empty after cleanup."
     return True, "Reading the selected text aloud."
@@ -356,7 +367,7 @@ def hook_mode():
             return
         # Recorded before the mute checks on purpose: muted and background replies can
         # still be replayed from the panel.
-        store.record_history(
+        entry_id = store.record_history(
             user_text=user_text,
             assistant_text=reply,
             source=str(data.get("source") or ""),
@@ -394,6 +405,7 @@ def hook_mode():
             queue_id=queue_id,
             workspace=workspace,
             agent=agent,
+            entry=entry_id or "",
         )
     finally:
         if is_agy:
@@ -423,6 +435,7 @@ def _parser():
     mode.add_argument("--prepare-voice", metavar="ID")
     mode.add_argument("--speak-history", choices=("user", "assistant"))
     mode.add_argument("--speak-selection", action="store_true")
+    parser.add_argument("--toggle", action="store_true", help="With --speak-selection: pause/resume the same text")
     mode.add_argument("--speak-text", action="store_true")
     mode.add_argument("--prepare", action="store_true")
     mode.add_argument("--capture", action="store_true")
@@ -487,7 +500,7 @@ def main():
         elif args.speak_history:
             _report(speak_last_history(args.speak_history))
         elif args.speak_selection:
-            _report(speak_selection())
+            _report(speak_selection(args.toggle))
         elif args.speak_text:
             _report(speak_text(sys.stdin.buffer.read().decode("utf-8", "replace"), args.label))
         elif args.clear_history:

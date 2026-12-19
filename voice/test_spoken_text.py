@@ -162,6 +162,13 @@ class TimingTests(unittest.TestCase):
         self.assertIsNone(timing.fill([None, None]))
         self.assertEqual(timing.relative([1.0, 1.25], 1.0), [0.0, 0.25])
 
+    def test_kokoro_phoneme_timings_give_word_starts(self):
+        # Kokoro reports each phoneme's start in the final audio, pauses included.
+        phonemes = [("h", 0.094), ("ə", 0.14), ("ˈ", 0.27), ("o", 0.32), (" ", 0.42), ("ð", 0.47), ("ɛ", 0.57),
+                    (",", 0.69), (" ", 0.8), ("a", 0.85), (".", 1.0), (" ", 1.1), ("ɪ", 1.17)]
+        self.assertEqual(timing.timed_word_starts(phonemes), [0.094, 0.47, 0.85, 1.17])
+        self.assertEqual(timing.timed_word_starts([]), [])
+
     def test_piper_phoneme_alignments_give_word_starts(self):
         alignments = [(None, 0), ("^", 100), ("h", 200), ("ə", 300), (" ", 50), ("w", 250), ("ɜː", 100), (",", 0),
                       (" ", 50), ("f", 200), ("ɔː", 100), ("$", 0)]

@@ -72,6 +72,13 @@ class WorkspaceVoiceTests(unittest.TestCase):
         wv.path().write_text('{"roots": 3, "workspaces": [1], "pool": "x"}', encoding="utf-8")
         self.assertEqual(wv.voice_for(ON, "/w/one"), "")
 
+    def test_disabled_workspace_voices_fall_back_to_the_main_voice(self):
+        wv.sync(ROOTS, POOL, ["/w/one", "/w/two"])
+        store.update_state({"disabled_voices": ["piper:f1"]})
+        state = store.load_state()
+        state["workspace_voices"] = True
+        self.assertEqual(wv.voice_for(state, "/w/two"), "")
+
     def read(self, source="orca", cwd="/w/two", available=True):
         """The voice and fallback the player starts with."""
         clip = player._Clip(source, False, store.read_stop_generation(), {"cwd": cwd})
@@ -129,12 +136,31 @@ class WorkspaceVoiceTests(unittest.TestCase):
         self.assertEqual(self.produce("system:Gone", MAIN), [(MAIN, "+0%")])  # the player sets the speed
         self.assertEqual(self.produce("piper:f1", ""), [("piper:f1", "+50%")])
 
+    def test_disabled_fallback_voices_are_never_synthesized(self):
+        store.update_state({"disabled_voices": [MAIN]})
+        self.assertEqual(self.produce("piper:f1", MAIN), [("piper:f1", "+50%")])
+        self.assertEqual(self.produce("en-US-AvaNeural", ""), [])
+
     def test_what_is_available_without_a_download(self):
         self.assertFalse(engines.available("piper:f1"))
         self.assertFalse(engines.available("kokoro:af_heart"))
         with mock.patch.object(local_voices, "system_voices", return_value=[("Daniel", "Daniel", "en-GB")]):
             self.assertTrue(engines.available("system:Daniel"))
             self.assertFalse(engines.available("system:Gone"))
+
+    def test_disabled_voices_are_not_available_and_invalid_piper_ids_are_refused(self):
+        store.update_state({"disabled_voices": ["piper:en_US-hfc_male-medium"]})
+        self.assertFalse(engines.available("piper:en_US-hfc_male-medium"))
+        with self.assertRaisesRegex(ValueError, "not a Piper voice name"):
+            engines.ensure_piper("../outside")
+        with self.assertRaisesRegex(ValueError, "not a Piper voice name"):
+            engines._voice_url("en_US-x-medium/../../y", ".onnx")
+
+    def test_the_main_voice_reads_even_when_disabled(self):
+        store.update_state({"disabled_voices": [MAIN]})
+        self.assertEqual(self.produce(MAIN, ""), [(MAIN, "+50%")])
+        with mock.patch.object(engines.threading, "Thread"):
+            self.assertIsInstance(engines.start("Hello.", MAIN, "+0%", mock.Mock(), "ffmpeg"), engines.Speech)
 
     def test_downloads_of_workspace_voices_are_listed_and_kept(self):
         wv.sync(ROOTS, POOL, ["/w/one", "/w/two", "/w/three"])

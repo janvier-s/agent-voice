@@ -37,7 +37,7 @@ Piper and Kokoro install themselves the first time you pick one of their voices.
 
 1. Run `orca plugin install janvier-s/agent-voice` and approve it when Orca asks. It runs a local worker, so it needs your approval. A path to a local checkout works too.
 2. [Connect your agents](#connect-your-agents). OpenCode needs nothing.
-3. Open **AgentVoice** in the right sidebar and press **Agent's last reply**. The default Piper voice downloads once (about 60 to 120 MB).
+3. Open **AgentVoice** in the right sidebar and press **Last reply here** to hear the latest reply from the current workspace. The default Piper voice downloads once (about 60 to 120 MB).
 4. Leave **Auto-read** on, at the top right of the panel, to hear new replies as they arrive.
 
 ## Connect your agents
@@ -62,8 +62,8 @@ The voice folder is `<Orca data>/plugins-data/janvier-s.agent-voice/voice`, unle
 
 | Engine | Offline | Voices | Highlighting |
 | --- | --- | --- | --- |
-| **Piper** (default) | Yes, after download | 32 in 15 languages | Word by word |
-| **Kokoro** | Yes, after download | 7 English | By sentence |
+| **Piper** (default) | Yes, after download | 32 starter voices; browse the official catalog in Settings | Word by word |
+| **Kokoro** | Yes, after download | 54 voices in 9 languages | By sentence |
 | **System** | Yes | Your computer's own: macOS, Windows or eSpeak on Linux (tested on macOS only) | By sentence |
 | **Microsoft Edge** | No | 63 in 16 languages, 12 of them multilingual | Word by word |
 
@@ -168,6 +168,8 @@ A stop button appears while reading. Setup progress and errors show here too.
 
 Change them on the panel's **Settings** page or in **Settings > Plugins > AgentVoice**. Both stay in step. Speed and volume changes are heard within about half a second, without losing your place.
 
+Open **Voice library** in the panel Settings to turn voices on or off; disabled voices are not used by workspace assignments. Filter the library by engine, language or gender, or search by name or voice ID. Browse the official Piper catalog there by voice, language or model ID. Adding a Piper voice does not download it immediately: its model and matching config download from the official repository the first time you use it. Check the linked model card for its license and attribution. Kokoro's full voice set is included in its shared model archive.
+
 <details>
 <summary>Advanced: command line and OpenCode overrides</summary>
 
@@ -185,7 +187,7 @@ The OpenCode add-on (`agent-voice.js` and `agent-voice.config.json`) speaks only
 ## Privacy
 
 - **Only Edge voices send your text anywhere.** They send the text being read to Microsoft's online speech service, and the panel says so when you pick one.
-- **Piper, Kokoro and system voices speak on your computer.** The internet is used only to download them.
+- **Piper, Kokoro and system voices speak on your computer.** The internet is used to fetch Piper catalog metadata and download voice models.
 - **History stays on your computer**: the last 60 prompts and replies, in the voice folder. Turn off **Save history** or press **Clear** at any time.
 - No tracking, no analytics, no account.
 

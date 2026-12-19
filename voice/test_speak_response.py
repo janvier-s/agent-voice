@@ -829,6 +829,10 @@ class SpeakResponseTests(unittest.TestCase):
         ))
         self.assertTrue(samples.test_line("piper:fr_FR-siwis-medium").startswith("Ceci est un test"))
         self.assertTrue(samples.test_line("de-DE-ConradNeural").startswith("Dies ist ein Stimmtest"))
+        self.assertTrue(samples.test_line("kokoro:ef_dora").startswith(samples.TEST_LINES["es"][:10]))
+        self.assertTrue(samples.test_line("kokoro:ff_siwis").startswith("Ceci est un test"))
+        with mock.patch.object(samples.local_voices, "system_voices", return_value=[("Claire", "Claire", "fr-FR")]):
+            self.assertTrue(samples.test_line("system:Claire").startswith("Ceci est un test"))
         self.assertEqual(samples.test_line("xx-YY-Foo"), samples.TEST_LINES["en"])
         voices_ts = (pathlib.Path(__file__).resolve().parent.parent / "src" / "voices.ts").read_text(encoding="utf-8")
         languages = set(_re.findall(r"code: '([a-z]{2})-", voices_ts))
@@ -1180,6 +1184,26 @@ class SpeakResponseTests(unittest.TestCase):
                 ok, message = sr.speak_selection()
                 self.assertFalse(ok)
                 self.assertIn("No selected text", message)
+            # Toggle: the same selection pauses, then resumes; a new selection starts reading.
+            digest = player.text_digest("Selected  words")
+            with mock.patch.object(store, "read_status", return_value={
+                        "source": "selection", "phase": "playing", "pid": 42, "digest": digest}), \
+                    mock.patch.object(store, "set_paused") as set_paused, \
+                    mock.patch.object(player, "spawn_worker") as spawn:
+                with mock.patch.object(sr, "read_clipboard_text", return_value="Selected words"), \
+                        mock.patch.object(store, "paused_pid", return_value=None):
+                    self.assertEqual(sr.speak_selection(toggle=True), (True, "Paused."))
+                    set_paused.assert_called_with(42)
+                with mock.patch.object(sr, "read_clipboard_text", return_value="Selected words"), \
+                        mock.patch.object(store, "paused_pid", return_value=42):
+                    self.assertEqual(sr.speak_selection(toggle=True), (True, "Resumed."))
+                    set_paused.assert_called_with(None)
+                spawn.assert_not_called()
+                with mock.patch.object(sr, "read_clipboard_text", return_value="Other words"), \
+                        mock.patch.object(player, "stop_previous"):
+                    ok, _ = sr.speak_selection(toggle=True)
+                    self.assertTrue(ok)
+                    self.assertEqual(spawn.call_args.args[0], "Other words")
             state = store.load_state()
             self.assertTrue(player.playback_allowed("selection", False, state, {}))
             self.assertTrue(player.playback_allowed("manual", False, state, {}))

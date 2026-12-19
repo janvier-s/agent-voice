@@ -5,7 +5,7 @@
  */
 import { displayName, engineOf, voiceChoices, type Extra, type Option, type OptionGroup } from './panel-model.ts'
 import type { WorkspaceVoice } from './protocol.ts'
-import { VOICES, voiceLang, voicesForLanguage } from './voices.ts'
+import { VOICES, voiceGender, voiceLang, voicesForLanguage } from './voices.ts'
 
 /** Voices besides the main one that may be picked automatically, even if some must download first. */
 export const MIN_POOL = 2
@@ -16,17 +16,6 @@ type Candidate = { id: string; gender: Gender }
 /** macOS joke and robot voices: never picked automatically. */
 const NOVELTY = new Set(['Albert', 'Bad News', 'Bahh', 'Bells', 'Boing', 'Bubbles', 'Cellos', 'Deranged', 'Fred', 'Good News',
   'Hysterical', 'Jester', 'Junior', 'Kathy', 'Organ', 'Pipe Organ', 'Ralph', 'Superstar', 'Trinoids', 'Whisper', 'Wobble', 'Zarvox'])
-const SYSTEM_MALE = new Set(['Aaron', 'Daniel', 'Eddy', 'Grandpa', 'Reed', 'Rishi', 'Rocko', 'Thomas'])
-const SYSTEM_FEMALE = new Set(['Flo', 'Grandma', 'Karen', 'Moira', 'Samantha', 'Sandy', 'Shelley', 'Tessa', 'Victoria'])
-
-function genderOf(id: string): Gender {
-  const known = VOICES.find((v) => v.id === id)
-  if (known) return known.gender
-  if (id.startsWith('kokoro:')) return id[8] === 'f' ? 'Female' : 'Male'
-  const name = id.replace(/^system:/, '').replace(/\s*\(.*$/, '')
-  return SYSTEM_MALE.has(name) ? 'Male' : SYSTEM_FEMALE.has(name) ? 'Female' : null
-}
-
 /** One of each gender in turn, starting with the one the main voice is not. */
 function alternate(list: readonly Candidate[], main: Gender): Candidate[] {
   const first: Gender = main === 'Female' ? 'Male' : 'Female'
@@ -43,17 +32,23 @@ const sameSpeaker = (a: string, b: string) => a.replace('Multilingual', '') === 
  * already on this computer, male and female in turn. Voices that must download are added only to
  * reach MIN_POOL. Null while the engine's voices are not known yet.
  */
-export function autoPool(main: string, extras: readonly Extra[], ready: (voice: string) => boolean): string[] | null {
+export function autoPool(
+  main: string, extras: readonly Extra[], ready: (voice: string) => boolean, disabled: readonly string[] = []
+): string[] | null {
   const engine = engineOf(main, extras)
   const listed = engine === 'kokoro' || engine === 'system'
   const own = extras.filter((v) => v.engine === engine)
   if (listed && !own.length) return null
-  const lang = own.find((v) => v.id === main)?.lang ?? (engine === 'kokoro' ? (main[7] === 'b' ? 'en-GB' : 'en-US') : voiceLang(main))
+  const lang = own.find((v) => v.id === main)?.lang ?? voiceLang(main)
   const all = listed
-    ? own.filter((v) => !NOVELTY.has(v.label)).map((v) => ({ id: v.id, lang: v.lang }))
-    : [...new Set(VOICES.map((v) => v.lang))].flatMap((code) => voicesForLanguage(code)).filter((v) => engineOf(v.id) === engine)
+    ? own.filter((v) => !NOVELTY.has(v.label) && !disabled.includes(v.id)).map((v) => ({ id: v.id, lang: v.lang }))
+    : [
+      ...[...new Set(VOICES.map((v) => v.lang))].flatMap((code) => voicesForLanguage(code, true, disabled))
+        .filter((v) => engineOf(v.id) === engine),
+      ...own.filter((v) => !disabled.includes(v.id))
+    ]
   const pick = (test: (code: string) => boolean) =>
-    alternate(all.filter((v) => test(v.lang) && !sameSpeaker(v.id, main)).map((v) => ({ id: v.id, gender: genderOf(v.id) })), genderOf(main))
+    alternate(all.filter((v) => test(v.lang) && !sameSpeaker(v.id, main)).map((v) => ({ id: v.id, gender: voiceGender(v.id) })), voiceGender(main))
   // The same language from another country only when its own has too few voices.
   const exact = pick((code) => code === lang)
   const near = exact.length < MIN_POOL ? pick((code) => code !== lang && code.split('-')[0] === lang.split('-')[0]) : []
@@ -81,9 +76,10 @@ export type WorkspaceRow = { path: string; name: string; value: string; groups: 
 
 /** What each workspace's list offers: automatic, the main voice, favourites, then the engine's voices. */
 export function workspaceRows(
-  rows: readonly WorkspaceVoice[], main: string, language: string, quick: readonly Option[], extras: readonly Extra[]
+  rows: readonly WorkspaceVoice[], main: string, language: string, quick: readonly Option[], extras: readonly Extra[],
+  disabled: readonly string[] = []
 ): WorkspaceRow[] {
-  const voices = voiceChoices(engineOf(main, extras), language, extras)
+  const voices = voiceChoices(engineOf(main, extras), language, extras, disabled)
   const favourites = quick.filter((q) => !voices.some((g) => g.options.some((o) => o.value === q.value)))
   const shared = [...(favourites.length ? [{ label: 'Favourites', options: [...favourites] }] : []), ...voices]
   return rows.map((row) => {
@@ -91,7 +87,11 @@ export function workspaceRows(
     const name = row.auto ? (row.voice ? displayName(row.voice, extras) : 'Main voice') : ''
     const top: Option[] = [{ value: 'auto', label: name ? `${name} (auto)` : 'Automatic' }, { value: 'main', label: `Main voice: ${displayName(main, extras)}` }]
     const listed = [...top, ...shared.flatMap((g) => g.options)].some((o) => o.value === value)
-    if (!listed) top.push({ value, label: displayName(value, extras) })
+    if (!listed) top.push({
+      value,
+      label: disabled.includes(value) ? `${displayName(value, extras)} (disabled)` : displayName(value, extras),
+      disabled: disabled.includes(value)
+    })
     return { path: row.path, name: row.name, value, groups: [{ label: null, options: top }, ...shared] }
   })
 }

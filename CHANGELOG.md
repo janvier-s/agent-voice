@@ -2,6 +2,12 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.28.1
+
+- Open agent also shows while a reply is read live or queued, not only after it finishes.
+- The Next button jumps to the next waiting reply; the arrow keys still step by sentence.
+- Piper voice catalog and panel redesign (in progress).
+
 ## 1.28.0
 
 - Open the Orca workspace for a displayed agent reply directly from the transcript, even when it is not being read.

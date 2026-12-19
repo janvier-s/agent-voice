@@ -9,6 +9,8 @@ export type VoiceInfo = {
   featured?: boolean
 }
 
+export type VoiceGender = 'Male' | 'Female'
+
 export const PIPER_PREFIX = 'piper:'
 export const DEFAULT_VOICE = 'piper:en_US-hfc_male-medium'
 
@@ -167,11 +169,37 @@ export function languageLabel(code: string): string {
   return LANGUAGES.find((l) => l.code === code)?.label ?? code
 }
 
+/** Language of each Kokoro voice prefix (voice/local_voices.py KOKORO_LANGUAGES). */
+const KOKORO_LANGUAGES: Record<string, string> = {
+  af: 'en-US', am: 'en-US', bf: 'en-GB', bm: 'en-GB', zf: 'zh-CN', zm: 'zh-CN', ef: 'es-ES', em: 'es-ES',
+  ff: 'fr-FR', hf: 'hi-IN', hm: 'hi-IN', if: 'it-IT', im: 'it-IT', pf: 'pt-BR', pm: 'pt-BR'
+}
+
 export function voiceLang(voiceId: string): string {
   const found = VOICES.find((v) => v.id === voiceId)
   if (found) return found.lang
+  if (voiceId.startsWith('kokoro:')) return KOKORO_LANGUAGES[voiceId.slice(7, 9)] ?? 'en-US'
   const parts = (isLocal(voiceId) ? voiceId.slice(PIPER_PREFIX.length).replace('_', '-') : voiceId).split('-')
   return parts.length >= 2 ? `${parts[0]}-${parts[1]}` : 'en-US'
+}
+
+const SYSTEM_MALE = new Set(['Aaron', 'Daniel', 'Eddy', 'Grandpa', 'Reed', 'Rishi', 'Rocko', 'Thomas'])
+const SYSTEM_FEMALE = new Set(['Flo', 'Grandma', 'Karen', 'Moira', 'Samantha', 'Sandy', 'Shelley', 'Tessa', 'Victoria'])
+
+export function voiceGender(voiceId: string): VoiceGender | null {
+  const known = VOICES.find((voice) => voice.id === voiceId)
+  if (known) return known.gender
+  if (voiceId.startsWith('kokoro:')) {
+    const gender = /^kokoro:[a-z]([fm])_/.exec(voiceId)?.[1]
+    return gender === 'f' ? 'Female' : gender === 'm' ? 'Male' : null
+  }
+  if (voiceId.startsWith(PIPER_PREFIX)) {
+    const name = voiceId.slice(PIPER_PREFIX.length)
+    if (/(?:^|[_-])female(?:[_-]|$)/i.test(name)) return 'Female'
+    if (/(?:^|[_-])male(?:[_-]|$)/i.test(name)) return 'Male'
+  }
+  const systemName = voiceId.replace(/^system:/, '').replace(/\s*\(.*$/, '')
+  return SYSTEM_MALE.has(systemName) ? 'Male' : SYSTEM_FEMALE.has(systemName) ? 'Female' : null
 }
 
 export function isMultilingual(voiceId: string): boolean {
@@ -182,9 +210,9 @@ export function isMultilingual(voiceId: string): boolean {
 const MALE_FIRST = new Set(['en-US'])
 
 /** Voices of a language; without `edge`, only local Piper voices. */
-export function voicesForLanguage(code: string, edge = true): readonly VoiceInfo[] {
+export function voicesForLanguage(code: string, edge = true, disabled: readonly string[] = []): readonly VoiceInfo[] {
   const all = code === MULTILINGUAL ? VOICES.filter((v) => isMultilingual(v.id)) : VOICES.filter((v) => v.lang === code)
-  const list = edge ? all : all.filter((v) => isLocal(v.id))
+  const list = (edge ? all : all.filter((v) => isLocal(v.id))).filter((v) => !disabled.includes(v.id))
   // Featured voices first, then one gender, then the other, keeping the curated order within each.
   const rest = list.filter((v) => !v.featured)
   const order: readonly VoiceInfo['gender'][] = MALE_FIRST.has(code) ? ['Male', 'Female'] : ['Female', 'Male']
@@ -197,8 +225,8 @@ export const DIVIDER = '__divider__'
 const GROUP_HEADERS = { featured: '── Top picks ──', Female: '── Female ──', Male: '── Male ──' } as const
 
 /** Options for the voice picker: top picks, female voices, male voices, each under a header. */
-export function voiceOptions(code: string, edge = true, edgeOnly = false): { value: string; label: string; disabled?: boolean }[] {
-  const list = voicesForLanguage(code, edge).filter(v => !edgeOnly || !isLocal(v.id))
+export function voiceOptions(code: string, edge = true, edgeOnly = false, disabled: readonly string[] = []): { value: string; label: string; disabled?: boolean }[] {
+  const list = voicesForLanguage(code, edge, disabled).filter(v => !edgeOnly || !isLocal(v.id))
   const options: { value: string; label: string; disabled?: boolean }[] = []
   const group = (v: VoiceInfo) => (v.featured ? 'featured' : v.gender)
   list.forEach((v, i) => {
@@ -241,8 +269,8 @@ export function languageFlag(code: string): string {
 }
 
 /** Languages that have at least one voice; without `edge`, only those with Piper voices. */
-export function languagesWithVoices(edge: boolean): readonly { code: string; label: string }[] {
-  return LANGUAGES.filter((l) => voicesForLanguage(l.code, edge).length > 0)
+export function languagesWithVoices(edge: boolean, disabled: readonly string[] = []): readonly { code: string; label: string }[] {
+  return LANGUAGES.filter((l) => voicesForLanguage(l.code, edge, disabled).length > 0)
 }
 
 /** First local voice of the language (they always work), else its first voice. */

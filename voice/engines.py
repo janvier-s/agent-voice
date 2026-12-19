@@ -31,6 +31,7 @@ import workspace_voices
 
 PIPER_PREFIX = "piper:"
 PIPER_VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+PIPER_ID = re.compile(r"[a-z]{2,3}_[A-Z]{2}-[A-Za-z0-9_]+-(?:x_low|low|medium|high)\Z")
 IDLE_TIMEOUT = 20  # seconds without anything from Edge before giving up
 EDGE_SAMPLE_RATE = 24_000
 CACHE_ENTRIES = 40
@@ -58,6 +59,28 @@ PIPER_FALLBACK = {
 
 def is_piper(voice):
     return str(voice).startswith(PIPER_PREFIX)
+
+
+_disabled_cache = (None, frozenset())
+
+
+def disabled_voices():
+    """Voices turned off in the Settings voice library, re-read only when the state file changes."""
+    global _disabled_cache
+    try:
+        stat = store.STATE.stat()
+        key = (str(store.STATE), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        key = None
+    if key is None or key != _disabled_cache[0]:
+        listed = store.load_state().get("disabled_voices", [])
+        voices = frozenset(v for v in listed if isinstance(v, str)) if isinstance(listed, list) else frozenset()
+        _disabled_cache = (key, voices)
+    return _disabled_cache[1]
+
+
+def is_disabled(voice):
+    return voice in disabled_voices()
 
 
 def fallback_voice(voice):
@@ -167,6 +190,8 @@ def sentences(text):
 def available(voice):
     """True when `voice` can read now, without installing or downloading anything."""
     voice = str(voice or "")
+    if is_disabled(voice):
+        return False
     if voice.startswith("kokoro:"):
         return voice[7:] in local_voices.VOICES and local_voices.kokoro_installed()
     if voice.startswith("system:"):
@@ -190,6 +215,9 @@ def prepare(voice):
 def start(text, voice, rate, clip, ffmpeg, fallback=""):
     """Begin producing `text` as sentences in the background. When `voice` (a workspace's own)
     fails before any audio, `fallback` (the main voice) reads it instead."""
+    # No disabled check here: a disabled workspace voice is never chosen (voice_for, available),
+    # and the main voice always reads. The worker re-enables a voice chosen as main, so a disabled
+    # main voice is stale state, and silence would be worse than reading with it.
     speech = Speech()
     speech.expected = estimate_sentences(text)
     threading.Thread(target=_produce, args=(speech, text, voice, rate, clip, ffmpeg, fallback), daemon=True).start()
@@ -232,13 +260,16 @@ def _produce(speech, text, voice, rate, clip, ffmpeg, fallback=""):
                 if speech.count or fallback or not clip.live():
                     raise
                 local = fallback_voice(voice)
+                if is_disabled(local):
+                    raise RuntimeError(f"Edge TTS is unreachable and the offline voice {local} is turned off "
+                                       "in Settings > Voice library. Turn it back on to read offline.") from exc
                 store.log_error(f"Edge TTS failed for {voice}; reading with {local} instead", exc)
                 done = _piper(speech, text, local, rate, clip)
         if not done:
             outcome = "cancelled"
     except Exception as exc:
         outcome = f"failed ({type(exc).__name__})"
-        if fallback and not speech.count and clip.live():
+        if fallback and not speech.count and clip.live() and not is_disabled(fallback):
             store.log_error(f"{voice} failed; reading with the main voice {fallback} instead", exc)
             speech.lines = []
             # The player changes the speed of a system voice itself, so do not apply it twice.
@@ -410,6 +441,8 @@ def _install_runtime():
 
 def _voice_url(name, suffix):
     """Hugging Face URL of a Piper voice file, e.g. en/en_US/lessac/medium/en_US-lessac-medium.onnx."""
+    if not PIPER_ID.fullmatch(name):
+        raise ValueError(f"{name!r} is not a Piper voice name. Choose a voice from the Piper catalog")
     lang, *speaker, quality = name.split("-")
     path = "/".join([lang.split("_")[0], lang, "-".join(speaker), quality, name + suffix])
     return f"{PIPER_VOICES_URL}/{urllib.parse.quote(path)}"
@@ -453,6 +486,8 @@ def _download_voice(name):
 
 def ensure_piper(name):
     """Install the Piper runtime and voice `name` if missing; returns the model path."""
+    if not PIPER_ID.fullmatch(name):
+        raise ValueError(f"{name!r} is not a Piper voice name. Choose a voice from the Piper catalog")
     if piper_python().is_file() and _voice_ready(name):
         return piper_model(name)
     piper_dir().mkdir(parents=True, exist_ok=True)

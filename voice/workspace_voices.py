@@ -96,7 +96,9 @@ def voice_for(state, cwd="", workspace_id=""):
         _save(data)
     except OSError as exc:
         store.log_error("Could not save the workspace voice", exc)
-    return row["voice"]
+    voice = row["voice"]
+    disabled = state.get("disabled_voices", [])
+    return "" if isinstance(disabled, list) and voice in disabled else voice
 
 
 def sync(roots=None, pool=None, seen=()):
@@ -158,4 +160,6 @@ def assigned(state):
         return []
     data = load()
     paths = {r["path"] for r in data["roots"]}
-    return list(dict.fromkeys(row["voice"] for key, row in data["workspaces"].items() if row["voice"] and key in paths))
+    disabled = state.get("disabled_voices", [])
+    return list(dict.fromkeys(row["voice"] for key, row in data["workspaces"].items()
+                              if row["voice"] and key in paths and not (isinstance(disabled, list) and row["voice"] in disabled)))

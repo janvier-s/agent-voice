@@ -33,14 +33,12 @@
         <section id="page-player" class="page page-player" role="tabpanel" aria-labelledby="tab-player">
           <div class="quick">
             <div class="quick-group">
-              <h2 class="label">Read again</h2>
               <div class="buttons">
-                <button id="last-reply" class="btn btn-primary" type="button"><span data-icon="bot"></span><span>Agent's last reply</span></button>
+                <button id="last-reply" class="btn btn-last-reply" type="button"><span data-icon="bot"></span><span>Last reply here</span></button>
                 <button id="last-prompt" class="btn" type="button"><span data-icon="user"></span><span>My last prompt</span></button>
               </div>
             </div>
             <div class="quick-group">
-              <h2 class="label">Read selected text</h2>
               <div class="buttons">
                 <button id="read-selection" class="btn" type="button"><span data-icon="scan-text"></span><span>Read selection</span></button>
               </div>
@@ -88,6 +86,52 @@
           <div class="card">
             <h2 class="label">Voice</h2>
             <div id="settings-voice" class="voice-picker"></div>
+          </div>
+
+          <div class="card voice-library-card">
+            <h2 class="label">Voice library</h2>
+            <p class="hint">Turn voices on or off. Disabled voices are unavailable everywhere, including workspace assignments. Keep at least one enabled.</p>
+            <div class="voice-library-filters">
+              <label>Engine
+                <select id="voice-library-engine" aria-label="Filter by engine">
+                  <option value="all">All engines</option>
+                  <option value="piper">Piper</option>
+                  <option value="kokoro">Kokoro</option>
+                  <option value="edge">Edge</option>
+                  <option value="system">System</option>
+                </select>
+              </label>
+              <label>Language
+                <select id="voice-library-language" aria-label="Filter by language">
+                  <option value="all">All languages</option>
+                </select>
+              </label>
+              <label>Gender
+                <select id="voice-library-gender" aria-label="Filter by gender">
+                  <option value="all">All genders</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                  <option value="unspecified">Unspecified</option>
+                </select>
+              </label>
+            </div>
+            <div class="field">
+              <label for="voice-library-filter">Search available voices</label>
+              <input id="voice-library-filter" type="search" autocomplete="off" placeholder="Name or voice ID" />
+            </div>
+            <p id="voice-library-count" class="hint"></p>
+            <p id="voice-library-empty" class="hint" hidden>No voices match these filters.</p>
+            <ul id="voice-library-list" class="voice-library-list" aria-label="Available voices"></ul>
+            <div class="voice-catalog">
+              <h3>Browse official Piper voices</h3>
+              <p class="hint">Search the Piper catalog by voice, language or model ID. Models download only when first used; check each model card for its license and attribution.</p>
+              <div class="voice-search">
+                <input id="piper-search" type="search" autocomplete="off" placeholder="e.g. English, Ryan, en_US" aria-label="Search Piper voices" />
+                <button id="piper-search-button" class="btn btn-small" type="button">Search</button>
+              </div>
+              <p id="piper-catalog-status" class="hint" role="status">Search by voice name, language or model ID.</p>
+              <ul id="piper-catalog-list" class="voice-library-list piper-catalog-list" aria-label="Piper catalog results"></ul>
+            </div>
           </div>
 
           <div class="card">

@@ -3,9 +3,10 @@ import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type QuietMode, type SpeakResult, type VoiceStatus } from './protocol'
-import { isQuiet, quietLabel } from './panel-model'
-import { PIPER_PREFIX, RATES, VOICES, isLocal } from './voices'
+import { engineOf, isQuiet, quietLabel } from './panel-model'
+import { PIPER_PREFIX, RATES, VOICES, DEFAULT_VOICE, isLocal, voiceLang } from './voices'
 import { autoPool } from './workspace-voices'
+import { parsePiperCatalog, searchPiperCatalog, type PiperCatalogVoice } from './piper-catalog'
 import {
   AgentCapture,
   localAgents,
@@ -46,6 +47,39 @@ import {
 export * from './state'
 
 const TOGGLE_HOTKEY = process.platform === 'darwin' ? 'Cmd+Alt+V' : 'Ctrl+Alt+V'
+const PIPER_CATALOG_URL = 'https://huggingface.co/rhasspy/piper-voices/raw/main/voices.json'
+let piperCatalog: Promise<PiperCatalogVoice[]> | null = null
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** What went wrong fetching the Piper catalog, in words that say what to do next. */
+function catalogProblem(error: unknown): string {
+  const text = errorText(error)
+  if (/timeout|aborted/i.test(text)) return 'The Piper catalog took too long to answer. Check your connection and search again.'
+  if (/HTTP \d+/.test(text)) return `The Piper catalog (Hugging Face) is unavailable right now (${/HTTP \d+/.exec(text)?.[0]}). Try again in a few minutes.`
+  if (/fetch failed|ENOTFOUND|ECONN|network/i.test(text)) return 'Could not reach the Piper catalog. Check that you are online, then search again.'
+  return `The Piper catalog could not be read (${text}). Try again later; voices already added keep working.`
+}
+
+async function officialPiperCatalog(): Promise<PiperCatalogVoice[]> {
+  if (!piperCatalog) {
+    piperCatalog = (async () => {
+      const response = await fetch(PIPER_CATALOG_URL, { signal: AbortSignal.timeout(20_000) })
+      if (!response.ok) throw new Error(`Catalog request returned HTTP ${response.status}`)
+      const body = await response.text()
+      if (body.length > 25_000_000) throw new Error('Catalog response was unexpectedly large')
+      const voices = parsePiperCatalog(JSON.parse(body) as unknown)
+      if (!voices.length) throw new Error('The official catalog contained no usable voices')
+      return voices
+    })().catch((error) => {
+      piperCatalog = null
+      throw error
+    })
+  }
+  return piperCatalog
+}
 
 /** The name the panel shows: "HFC", "Andrew". Unknown ids fall back to the speaker part. */
 export function voiceDisplayName(voice: string): string {
@@ -370,6 +404,11 @@ class StateSync {
       if (!fileExists || next[key] !== file[key]) (filePatch as Record<string, unknown>)[key] = next[key]
     }
     if (Object.keys(filePatch).length > 0) await writeVoiceState(dir, filePatch)
+    // Choosing a voice as the main voice turns it back on in the voice library.
+    const disabled = readVoiceState(dir).disabled_voices
+    if (disabled.includes(next.voice)) {
+      await writeVoiceState(dir, { disabled_voices: disabled.filter((voice) => voice !== next.voice) })
+    }
     this.agreed = next
 
     for (const key of SYNCED_KEYS) {
@@ -615,11 +654,16 @@ class ActivityFeed {
       const setupBusy = status.setup.phase !== 'idle' && status.setup.voice === this.picked.voice
       if (setupBusy || now - this.picked.at > PICK_GRACE_MS) this.picked = null
     }
+    const saved = readVoiceState(this.dir())
     const activity: Activity = {
       ...status,
       requested: this.requested ? { entry: this.requested.entry } : null,
       preparingVoice: this.picked?.voice ?? null,
-      extraVoices: this.extraVoices,
+      extraVoices: [
+        ...this.extraVoices,
+        ...saved.piper_voices.map((voice) => ({ ...voice, id: PIPER_PREFIX + voice.id, engine: 'piper' as const }))
+      ],
+      disabledVoices: saved.disabled_voices,
       platform: process.platform,
       ...this.panelState()
     }
@@ -651,7 +695,8 @@ class WorkspaceVoices {
     private readonly orca: OrcaWorkerApi,
     private readonly dir: () => string,
     private readonly state: () => SyncedState | null,
-    private readonly extras: () => NonNullable<Activity['extraVoices']>
+    private readonly extras: () => NonNullable<Activity['extraVoices']>,
+    private readonly disabled: () => readonly string[]
   ) {}
 
   /** Something it depends on may have changed. Calls that come together run once. */
@@ -665,6 +710,9 @@ class WorkspaceVoices {
   }
 
   set(path: string, voice: string): Promise<SpeakResult> {
+    if (this.disabled().includes(voice)) {
+      return Promise.resolve({ ok: false, message: 'That voice is turned off. Turn it on in Settings > Voice library first.' })
+    }
     return this.serial(async () => {
       const result = await runSpeakScript(this.dir(), ['--workspace-voice'], { input: JSON.stringify({ path, voice }) })
       const answer = result.code === 0 ? (JSON.parse(result.stdout) as { ok?: unknown; missing?: unknown }) : null
@@ -698,7 +746,7 @@ class WorkspaceVoices {
     const input = JSON.stringify({
       // A cut off list would look as if workspaces were gone.
       roots: list && !list.truncated ? roots : null,
-      pool: autoPool(state.voice, this.extras(), (voice) => voiceDownloaded(dir, voice)),
+      pool: autoPool(state.voice, this.extras(), (voice) => voiceDownloaded(dir, voice), this.disabled()),
       seen: [...new Set([focused ?? '', ...recent])].filter(Boolean)
     })
     if (this.stopped || dir !== this.dir() || this.sent === dir + input) return
@@ -868,7 +916,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       ...(own ? { workspaceVoices: own } : {}) // storage takes no undefined values
     }
   }
-  const workspaceVoices = new WorkspaceVoices(orca, () => sync.dir, () => sync.current, () => activity.extraVoices)
+  const workspaceVoices = new WorkspaceVoices(
+    orca, () => sync.dir, () => sync.current, () => activity.extraVoices, () => readVoiceState(sync.dir).disabled_voices
+  )
   voicesByWorkspace = workspaceVoices
   workspaceVoices.nudge()
   stopCapture = watchAgents(orca, sync)
@@ -895,16 +945,55 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (!result.ok) activity.cancelRequest()
     return result
   }
-  const speakSelection = () =>
-    tracked(null, () => speak(sync.dir, ['--speak-selection'], 'No selected text found on the clipboard.'))
-  const speakLast = (role: 'user' | 'assistant') =>
-    tracked(null, () =>
-      speak(
-        sync.dir,
-        ['--speak-history', role],
-        role === 'user' ? 'No recent prompt to read.' : 'No recent reply to read.'
+  const toggleSameRead = (source: string, entry: string | null): Promise<SpeakResult> | null => {
+    const playback = readVoiceStatus(sync.dir).playback
+    if (playback.phase === 'idle' || playback.source !== source || (playback.entry ?? null) !== entry) return null
+    return speak(sync.dir, playback.paused ? ['--resume'] : ['--pause'], playback.paused ? 'Resumed.' : 'Paused.')
+  }
+  const speakSelection = async (toggleCurrent = false) => {
+    // Python compares the clipboard with what is being read: the same text pauses or resumes,
+    // other text starts reading.
+    const args = toggleCurrent ? ['--speak-selection', '--toggle'] : ['--speak-selection']
+    const result = await tracked(null, () => speak(sync.dir, args, 'Reading the selected text aloud.'))
+    if (result.ok && (result.message === 'Paused.' || result.message === 'Resumed.')) activity.cancelRequest()
+    return result
+  }
+  const speakLast = async (role: 'user' | 'assistant', workspaceOnly = false, toggleCurrent = false) => {
+    if (role === 'user' || !workspaceOnly) {
+      if (toggleCurrent) {
+        const entry = readHistory(sync.dir).reverse().find((item) => item.role === role)
+        const toggled = entry ? toggleSameRead('manual', entry.id) : null
+        if (toggled) return toggled
+      }
+      return tracked(null, () =>
+        speak(
+          sync.dir,
+          ['--speak-history', role],
+          role === 'user' ? 'No recent prompt to read.' : 'No recent reply to read.'
+        )
       )
+    }
+
+    const context = await orca.host.call('workspace.readContext', {})
+    if (!context?.workspaceId) return { ok: false, message: 'Open a workspace first: this reads the latest reply of the workspace you are in.' }
+    const result = await orca.host.call('workspace.list', { includeStatus: false })
+    const workspaces = result.workspaces
+      .filter((item) => item.path && item.name)
+      .map((item) => ({ id: item.id, path: resolve(item.path), name: item.name }))
+    const reply = readHistory(sync.dir).reverse().find((entry) => {
+      if (entry.role !== 'assistant') return false
+      const cwd = entry.cwd || claudeSessionCwd(entry.sessionID ?? '')
+      return !!cwd && workspaceFor(cwd, workspaces)?.id === context.workspaceId
+    })
+    if (!reply) return { ok: false, message: 'No reply from an agent in this workspace yet. Replies appear here once an agent answers.' }
+    if (toggleCurrent) {
+      const toggled = toggleSameRead('manual', reply.id)
+      if (toggled) return toggled
+    }
+    return tracked(reply.id, () =>
+      speak(sync.dir, ['--speak-entry', reply.id], 'Could not read the latest reply in this workspace. Try again, or play it from History.')
     )
+  }
   const testVoice = () =>
     tracked(null, async () => startTestVoice(sync.dir))
 
@@ -928,6 +1017,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       .filter((item) => item.path && item.name)
       .map((item) => ({ id: item.id, path: resolve(item.path), name: item.name })))
     if (!workspace?.id) return { ok: false, message: 'Could not find the workspace for this reply.' }
+    const supportsWorkspaceAgentStatus = orca.api.major > 1 || (orca.api.major === 1 && orca.api.minor >= 10)
+    if (entry.sessionID && supportsWorkspaceAgentStatus && orca.host.has('agents.list')) {
+      const { agents } = await orca.host.call('agents.list', { workspaceId: workspace.id })
+      const agent = agents.find((item) => item.sessionId === entry.sessionID)
+      if (!agent || agent.state === 'done') return { ok: false, message: 'That agent has finished, so there is nothing to open. Its reply stays in History.' }
+    }
     await orca.host.call('workspace.open', { workspaceId: workspace.id })
     return { ok: true, message: `Opened ${workspace.name}.` }
   })
@@ -940,7 +1035,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return tracked(id, () => speak(sync.dir, args, 'Could not read that message.'))
   })
   orca.panels.handle('voice.transcript', async (input) => entryTranscript(sync.dir, input?.id))
-  orca.panels.handle('voice.speakSelection', speakSelection)
+  orca.panels.handle('voice.speakSelection', async (input) => speakSelection(input?.toggleCurrent === true))
   orca.panels.handle('voice.speakText', async (input) => {
     const text = typeof input?.text === 'string' ? input.text.trim() : ''
     if (!text) return { ok: false, message: 'Nothing to read.' }
@@ -992,6 +1087,98 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }
     return workspaceVoices.set(path, voice)
   })
+  orca.panels.handle('voice.piperCatalog', async (input) => {
+    if (typeof input?.query !== 'string' || input.query.length > 120) {
+      return { ok: false, message: 'Type a shorter search: a voice name, a language or a country (120 characters at most).', voices: [] }
+    }
+    try {
+      return { ok: true, voices: searchPiperCatalog(await officialPiperCatalog(), input.query) }
+    } catch (error) {
+      return { ok: false, message: catalogProblem(error), voices: [] }
+    }
+  })
+  orca.panels.handle('voice.addPiperVoice', async (input) => {
+    const id = typeof input?.id === 'string' ? input.id : ''
+    if (!id || id.length > 120) return { ok: false, message: 'Search the Piper catalog and pick a voice to add.' }
+    let voice: PiperCatalogVoice | undefined
+    try {
+      voice = (await officialPiperCatalog()).find((entry) => entry.id === id)
+    } catch (error) {
+      return { ok: false, message: catalogProblem(error) }
+    }
+    if (!voice) return { ok: false, message: 'That voice is no longer in the Piper catalog. Search again and pick another.' }
+
+    const dir = sync.dir
+    const saved = readVoiceState(dir)
+    const piperVoices = saved.piper_voices.some((entry) => entry.id === id)
+      || VOICES.some((entry) => entry.id === PIPER_PREFIX + id)
+      ? saved.piper_voices
+      : [...saved.piper_voices, voice]
+    await writeVoiceState(dir, {
+      piper_voices: piperVoices,
+      disabled_voices: saved.disabled_voices.filter((disabled) => disabled !== PIPER_PREFIX + id)
+    })
+    activity.nudge()
+    workspaceVoices.nudge()
+    return { ok: true, message: 'Voice added. Its model downloads the first time you use it.' }
+  })
+  orca.panels.handle('voice.setVoiceEnabled', async (input) => {
+    const { id, enabled } = input ?? {}
+    if (typeof id !== 'string' || id.length > 200 || typeof enabled !== 'boolean') {
+      return { ok: false, message: 'Could not change that voice. Reopen Settings > Voice library and try again.' }
+    }
+    const saved = readVoiceState(sync.dir)
+    const extra = activity.extraVoices
+    const known = [...new Set([
+      ...VOICES.map((voice) => voice.id),
+      ...extra.map((voice) => voice.id),
+      ...saved.piper_voices.map((voice) => PIPER_PREFIX + voice.id)
+    ])]
+    if (!known.includes(id)) {
+      return { ok: false, message: 'That voice is no longer in the voice library (it may have been removed). Reopen Settings to refresh the list.' }
+    }
+
+    const disabled = new Set(saved.disabled_voices)
+    if (enabled) disabled.delete(id)
+    else disabled.add(id)
+    const available = known.filter((voice) => !disabled.has(voice))
+    if (!available.length) return { ok: false, message: 'This is the last voice that is on. Turn another voice on first.' }
+
+    const currentVoice = saved.voice
+    let switchedTo: string | null = null
+    if (!enabled && currentVoice === id) {
+      const currentExtra = extra.find((voice) => voice.id === currentVoice)
+      const currentEngine = engineOf(currentVoice, extra)
+      const currentLanguage = currentExtra?.lang ?? voiceLang(currentVoice)
+      const fallback = available.find((voice) => {
+        const detail = extra.find((entry) => entry.id === voice)
+        return engineOf(voice, extra) === currentEngine && (detail?.lang ?? voiceLang(voice)) === currentLanguage
+      }) ?? available.find((voice) => engineOf(voice, extra) === currentEngine) ?? available[0]
+      await orca.settings.set('voice', fallback)
+      switchedTo = fallback
+    }
+    await writeVoiceState(sync.dir, { disabled_voices: [...disabled] })
+    await sync.schedule()
+    if (readVoiceStatus(sync.dir).playback.voice === id) {
+      try {
+        await stopPlayback(sync.dir, 'voice disabled')
+      } catch (error) {
+        activity.nudge()
+        workspaceVoices.nudge()
+        return { ok: false, message: `The voice is off, but the read in progress could not be stopped. Press Stop to end it. (${errorText(error)})` }
+      }
+    }
+    activity.nudge()
+    workspaceVoices.nudge()
+    const name = voiceDisplayName(id)
+    if (enabled) return { ok: true, message: `${name} is on again.` }
+    return {
+      ok: true,
+      message: switchedTo
+        ? `${name} is off. The main voice is now ${voiceDisplayName(switchedTo)}, and workspaces that used ${name} read with it.`
+        : `${name} is off. It is hidden from voice lists, and workspaces that used it read with the main voice.`
+    }
+  })
   orca.panels.handle('voice.clearHistory', async () => {
     const result = await speak(sync.dir, ['--clear-history'], 'History cleared.')
     if (result.ok) await activity.refreshHistory()
@@ -999,7 +1186,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
   orca.panels.handle('voice.pause', () => speak(sync.dir, ['--pause'], 'Paused.'))
   orca.panels.handle('voice.resume', () => speak(sync.dir, ['--resume'], 'Resumed.'))
-  orca.panels.handle('voice.speakLast', async (input) => speakLast(input?.role === 'user' ? 'user' : 'assistant'))
+  orca.panels.handle('voice.speakLast', async (input) =>
+    speakLast(input?.role === 'user' ? 'user' : 'assistant', input?.workspaceOnly === true, input?.toggleCurrent === true))
 
   const toggle = async () => {
     const next: VoiceState = await toggleVoiceState(sync.dir, 'enabled')

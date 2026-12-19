@@ -70,6 +70,8 @@ DEFAULT_STATE = {
     "read_tables": False,
     "read_technical_output": False,
     "workspace_voices": False,
+    "disabled_voices": [],
+    "piper_voices": [],
     "panel_hidden": False,
     "quiet_until": 0,
     "last_hash": "",
@@ -372,13 +374,13 @@ def record_history(user_text="", assistant_text="", source="", session_id="", cw
     if is_machine_text(user_text):
         user_text = ""
     if not user_text and not assistant_text:
-        return
+        return ""
     with state_lock():
         state = load_state()
         if source == "opencode" and not state.get("opencode_integration", True):
-            return
+            return ""
         if not state.get("record_history", True):
-            return
+            return ""
         entries = load_history()
         if (
             user_text
@@ -389,7 +391,7 @@ def record_history(user_text="", assistant_text="", source="", session_id="", cw
             and entries[-1].get("role") == "assistant"
             and entries[-1].get("text") == assistant_text
         ):
-            return
+            return str(entries[-1].get("id") or "")
         now = int(time.time() * 1000)
 
         def add(role, text):
@@ -410,6 +412,8 @@ def record_history(user_text="", assistant_text="", source="", session_id="", cw
         add("user", user_text)
         add("assistant", assistant_text)
         save_history(entries[-MAX_HISTORY_ENTRIES:])
+        last = entries[-1] if entries else {}
+        return str(last.get("id") or "") if last.get("role") == "assistant" else ""
 
 
 def read_stop_generation():

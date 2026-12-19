@@ -11,13 +11,38 @@ import tempfile
 
 import store
 
-VOICES = ("af_heart", "af_bella", "af_nicole", "am_michael", "am_fenrir", "bf_emma", "bm_george")
+VOICES = (
+    "af_heart", "af_alloy", "af_aoede", "af_bella", "af_jessica", "af_kore", "af_nicole", "af_nova",
+    "af_river", "af_sarah", "af_sky", "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam",
+    "am_michael", "am_onyx", "am_puck", "am_santa",
+    "bf_alice", "bf_emma", "bf_isabella", "bf_lily", "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
+    "zf_xiaobei", "zf_xiaoni", "zf_xiaoxiao", "zf_xiaoyi", "zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang",
+    "ef_dora", "em_alex", "em_santa", "ff_siwis", "hf_alpha", "hf_beta", "hm_omega", "hm_psi",
+    "if_sara", "im_nicola", "pf_dora", "pm_alex", "pm_santa",
+)
+# Japanese voices are left out: Kokoro needs a separate Japanese G2P package (misaki[ja]) for
+# them, and through eSpeak they read kanji as "Chinese letter".
+KOKORO_LANGUAGES = {
+    "af": "en-US", "am": "en-US", "bf": "en-GB", "bm": "en-GB",
+    "zf": "zh-CN", "zm": "zh-CN", "ef": "es-ES", "em": "es-ES", "ff": "fr-FR",
+    "hf": "hi-IN", "hm": "hi-IN", "if": "it-IT", "im": "it-IT", "pf": "pt-BR", "pm": "pt-BR",
+}
+# The eSpeak language kokoro_synth.py phonemizes each voice's text with (same keys).
+KOKORO_ESPEAK = {
+    "af": "en-us", "am": "en-us", "bf": "en-gb", "bm": "en-gb", "zf": "cmn", "zm": "cmn",
+    "ef": "es", "em": "es", "ff": "fr-fr", "hf": "hi", "hm": "hi", "if": "it", "im": "it",
+    "pf": "pt-br", "pm": "pt-br",
+}
 ASSETS = {
     "kokoro-v1.0.int8.onnx": "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb",
     "voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
 }
 BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
-PACKAGE = "kokoro-onnx==0.4.9"
+PACKAGE = "kokoro-onnx==0.6.1"
+# `onnx` adds the duration output that gives word timing (see kokoro_timed.py).
+PACKAGES = (PACKAGE, "onnx")
+MODEL = "kokoro-v1.0.int8.onnx"
+TIMED_MODEL = "kokoro-v1.0.int8.timed.onnx"
 
 
 def verified(path, digest):
@@ -34,6 +59,21 @@ def kokoro_installed():
     """The runtime and both model files are there (their checksums are checked on use)."""
     root = store.HERE / "kokoro"
     return (root / PACKAGE).is_file() and all((root / name).is_file() for name in ASSETS)
+
+
+def _add_timing(python, root):
+    """Write the timed copy of the model once. Without it Kokoro still reads, with no word highlight."""
+    timed = root / TIMED_MODEL
+    if timed.is_file():
+        return
+    import engines
+    try:
+        engines._run([str(python), str(pathlib.Path(__file__).with_name("kokoro_timed.py")),
+                      str(root / MODEL), str(timed)], "Adding Kokoro word timing")
+        store.log_event("Kokoro word timing added")
+    except Exception as exc:
+        timed.unlink(missing_ok=True)
+        store.log_error("Could not add Kokoro word timing; Kokoro reads without word highlight", exc)
 
 
 def ensure_kokoro(voice):
@@ -64,7 +104,7 @@ def ensure_kokoro(voice):
                         raise RuntimeError("Install uv or Python 3.12 and retry")
                     engines._run([*base, "-m", "venv", str(env)], "Creating Kokoro runtime")
                     cmd = [str(python), "-m", "pip", "install"]
-                engines._run(cmd + [PACKAGE], "Installing Kokoro")
+                engines._run(cmd + list(PACKAGES), "Installing Kokoro")
                 engines._run([str(python), "-c", "from kokoro_onnx import Kokoro"], "Checking Kokoro")
                 marker.touch()
             for index, (name, digest) in enumerate(ASSETS.items()):
@@ -78,10 +118,13 @@ def ensure_kokoro(voice):
                 if not verified(path, digest):
                     path.unlink(missing_ok=True)
                     raise RuntimeError(f"Checksum mismatch for {name}. Check your network and retry")
+            _add_timing(python, root)
             progress("ready")
-            return [str(python), str(pathlib.Path(__file__).with_name("kokoro_synth.py")), str(root), voice[7:]]
+            return [str(python), str(pathlib.Path(__file__).with_name("kokoro_synth.py")), str(root), voice[7:],
+                    KOKORO_ESPEAK[voice[7:9]]]
         except Exception as exc:
-            progress("error", message=f"Kokoro setup failed. Check uv and network access, then retry. {exc}"[:300])
+            progress("error", message=("Kokoro could not be set up. Check that uv (or Python 3.12) is installed "
+                                       f"and that you are online, then pick the voice again to retry. Details: {exc}")[:300])
             raise
 
 
@@ -132,7 +175,7 @@ Write-Output ($v.Culture.Name + '|' + $v.Name)
 
 
 def catalogue():
-    result = [dict(id="kokoro:" + key, label=key[3:].title(), lang="en-US" if key[0] == "a" else "en-GB",
+    result = [dict(id="kokoro:" + key, label=key[3:].title(), lang=KOKORO_LANGUAGES[key[:2]],
                    engine="kokoro") for key in VOICES]
     try:
         seen = set()

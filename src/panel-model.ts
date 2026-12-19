@@ -14,6 +14,7 @@ import {
   languageFlag,
   languageLabel,
   languagesWithVoices,
+  voiceGender,
   voiceOptions,
   voicesForLanguage
 } from './voices.ts'
@@ -91,6 +92,7 @@ export function announceSwitch(config: Config): { checked: boolean; disabled: bo
 
 export type Who = 'all' | 'assistant' | 'user'
 export type Page = 'player' | 'history' | 'settings'
+export type GenderFilter = 'all' | 'male' | 'female' | 'unspecified'
 
 /** Panel-only preferences, kept in plugin storage under `VIEW_KEY`. */
 export type ViewPrefs = {
@@ -102,6 +104,8 @@ export type ViewPrefs = {
   edgeNoticeClosedFor: string | null
   /** Volume to restore when unmuting. */
   lastVolume: number
+  /** Gender filter shared by the Settings and playback voice selectors. */
+  voiceGender: GenderFilter
 }
 
 export const VIEW_KEY = 'panelView'
@@ -111,20 +115,23 @@ export const VIEW_DEFAULTS: ViewPrefs = {
   workspace: 'all',
   favourites: [],
   edgeNoticeClosedFor: null,
-  lastVolume: 100
+  lastVolume: 100,
+  voiceGender: 'all'
 }
 
 export function parseView(value: unknown): ViewPrefs {
   const v = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
   const pages: Page[] = ['player', 'history', 'settings']
   const whos: Who[] = ['all', 'assistant', 'user']
+  const genders: GenderFilter[] = ['all', 'male', 'female', 'unspecified']
   return {
     page: pages.includes(v.page as Page) ? (v.page as Page) : VIEW_DEFAULTS.page,
     who: whos.includes(v.who as Who) ? (v.who as Who) : VIEW_DEFAULTS.who,
     workspace: typeof v.workspace === 'string' ? v.workspace : 'all',
     favourites: Array.isArray(v.favourites) ? v.favourites.filter((f): f is string => typeof f === 'string') : [],
     edgeNoticeClosedFor: typeof v.edgeNoticeClosedFor === 'string' ? v.edgeNoticeClosedFor : null,
-    lastVolume: typeof v.lastVolume === 'number' && v.lastVolume > 0 ? Math.min(100, v.lastVolume) : 100
+    lastVolume: typeof v.lastVolume === 'number' && v.lastVolume > 0 ? Math.min(100, v.lastVolume) : 100,
+    voiceGender: genders.includes(v.voiceGender as GenderFilter) ? v.voiceGender as GenderFilter : 'all'
   }
 }
 
@@ -133,7 +140,9 @@ export const EMPTY_ACTIVITY: Activity = {
   setup: { phase: 'idle' },
   requested: null,
   preparingVoice: null,
-  platform: ''
+  platform: '',
+  extraVoices: [],
+  disabledVoices: []
 }
 
 export function parseActivity(value: unknown): Activity {
@@ -143,7 +152,11 @@ export function parseActivity(value: unknown): Activity {
     ...EMPTY_ACTIVITY,
     ...a,
     playback: a.playback && typeof a.playback === 'object' ? a.playback : { phase: 'idle' },
-    setup: a.setup && typeof a.setup === 'object' ? a.setup : { phase: 'idle' }
+    setup: a.setup && typeof a.setup === 'object' ? a.setup : { phase: 'idle' },
+    extraVoices: Array.isArray(a.extraVoices) ? a.extraVoices : [],
+    disabledVoices: Array.isArray(a.disabledVoices)
+      ? a.disabledVoices.filter((id): id is string => typeof id === 'string')
+      : []
   }
 }
 
@@ -156,7 +169,7 @@ export function parseHistory(value: unknown): HistoryEntry[] {
 
 export type Extra = NonNullable<Activity['extraVoices']>[number]
 export type Engine = 'piper' | 'kokoro' | 'system' | 'edge'
-export type Option = { value: string; label: string }
+export type Option = { value: string; label: string; disabled?: boolean }
 /** A select's contents: plain options, or labelled groups of them. */
 export type OptionGroup = { label: string | null; options: Option[] }
 
@@ -179,6 +192,37 @@ export function displayName(id: string, extras: readonly Extra[] = []): string {
   const extra = extras.find((v) => v.id === id)
   if (extra) return extra.label
   return engineOf(id, extras) === 'edge' ? `${voiceName(id)} • Edge` : voiceName(id)
+}
+
+export type VoiceLibraryEntry = {
+  id: string
+  label: string
+  lang: string
+  languageLabel: string
+  engine: Engine
+  gender: 'Male' | 'Female' | null
+}
+
+export type VoiceLibraryFilter = {
+  query: string
+  engine: string
+  language: string
+  gender: string
+}
+
+export function voiceLibraryGender(id: string): VoiceLibraryEntry['gender'] {
+  return voiceGender(id)
+}
+
+export function filterVoiceLibrary(entries: readonly VoiceLibraryEntry[], filters: VoiceLibraryFilter): VoiceLibraryEntry[] {
+  const query = filters.query.trim().toLocaleLowerCase()
+  return entries.filter((entry) =>
+    (filters.engine === 'all' || entry.engine === filters.engine)
+    && (filters.language === 'all' || entry.lang === filters.language)
+    && (filters.gender === 'all'
+      || (filters.gender === 'unspecified' ? entry.gender === null : entry.gender === filters.gender))
+    && (!query || `${entry.label} ${entry.id} ${entry.lang} ${entry.languageLabel} ${entry.engine}`.toLocaleLowerCase().includes(query))
+  )
 }
 
 const ENGINE_LABELS: Record<Engine, string> = {
@@ -216,28 +260,40 @@ export function groupOptions(options: readonly { value: string; label: string }[
   return groups.filter((g) => g.options.length)
 }
 
-export function voicePicker(config: Config, view: ViewPrefs, extras: readonly Extra[], languagePick: string | null): VoicePicker {
+export function voicePicker(
+  config: Config, view: ViewPrefs, extras: readonly Extra[], languagePick: string | null, disabled: readonly string[] = []
+): VoicePicker {
   const engine = engineOf(config.voice, extras)
   const edge = engine === 'edge'
-  const extra = engine === 'kokoro' || engine === 'system'
   const engines = (Object.keys(ENGINE_LABELS) as Engine[])
     .filter((e) => e === engine || e === 'edge' || e === 'piper' || extras.some((v) => v.engine === e))
     .map((e) => ({ value: e, label: ENGINE_LABELS[e] }))
-  const available = extras.filter((v) => v.engine === engine)
+  const available = extras.filter((v) => v.engine === engine && !disabled.includes(v.id))
   const language = available.find((v) => v.id === config.voice)?.lang ?? languageForVoice(config.voice, languagePick)
-  const codes = extra
+  const codes = engine === 'kokoro' || engine === 'system'
     ? [...new Set(available.map((v) => v.lang))]
-    : languagesWithVoices(edge).map((l) => l.code).filter((code) => !edge || voicesForLanguage(code).some((v) => !isLocal(v.id)))
-  const listed = voiceChoices(engine, language, extras)
-  const voices = listed.length ? listed : [{ label: null, options: [{ value: config.voice, label: displayName(config.voice, extras) }] }]
+    : [...new Set([
+      ...languagesWithVoices(edge, disabled).map((l) => l.code).filter((code) => !edge || voicesForLanguage(code, true, disabled).some((v) => !isLocal(v.id))),
+      ...available.map((v) => v.lang)
+    ])]
+  const listed = voiceChoices(engine, language, extras, disabled, view.voiceGender)
+  const containsCurrent = listed.some((group) => group.options.some((option) => option.value === config.voice))
+  const current = [{ label: view.voiceGender === 'all' ? null : 'Current voice', options: [{ value: config.voice, label: displayName(config.voice, extras) }] }]
+  const voices = listed.length
+    ? containsCurrent ? listed : [...current, ...listed]
+    : current
   const quick = view.favourites
-    .filter((v) => edge || engineOf(v, extras) !== 'edge')
+    .filter((v) => !disabled.includes(v) && (edge || engineOf(v, extras) !== 'edge'))
     .map((v) => ({ value: v, label: displayName(v, extras) }))
   return {
     engine,
     engines,
     language,
-    languages: codes.map((code) => ({ value: code, label: languageLabel(code), flag: languageFlag(code) })),
+    languages: codes.map((code) => ({
+      value: code,
+      label: available.find((v) => v.lang === code)?.languageLabel ?? languageLabel(code),
+      flag: languageFlag(code)
+    })),
     voices,
     favourite: view.favourites.includes(config.voice),
     quick,
@@ -245,13 +301,29 @@ export function voicePicker(config: Config, view: ViewPrefs, extras: readonly Ex
   }
 }
 
-export function voiceChoices(engine: Engine, language: string, extras: readonly Extra[]): OptionGroup[] {
+function matchesGender(id: string, filter: GenderFilter): boolean {
+  const gender = voiceGender(id)
+  return filter === 'all' || (filter === 'unspecified' ? gender === null : gender?.toLowerCase() === filter)
+}
+
+export function voiceChoices(
+  engine: Engine, language: string, extras: readonly Extra[], disabled: readonly string[] = [], gender: GenderFilter = 'all'
+): OptionGroup[] {
   if (engine === 'kokoro' || engine === 'system') {
-    const options = extras.filter((v) => v.engine === engine && v.lang === language).map((v) => ({ value: v.id, label: v.label }))
+    const options = extras.filter((v) => v.engine === engine && v.lang === language && !disabled.includes(v.id) && matchesGender(v.id, gender))
+      .map((v) => ({ value: v.id, label: v.label }))
     return options.length ? [{ label: null, options }] : []
   }
   const edge = engine === 'edge'
-  return groupOptions(voiceOptions(language, edge, edge))
+  const groups = groupOptions(voiceOptions(language, edge, edge, disabled))
+    .map((group) => ({ ...group, options: group.options.filter((option) => matchesGender(option.value, gender)) }))
+    .filter((group) => group.options.length)
+  if (engine === 'piper') {
+    const options = extras.filter((v) => v.engine === 'piper' && v.lang === language && !disabled.includes(v.id) && matchesGender(v.id, gender))
+      .map((v) => ({ value: v.id, label: v.label }))
+    if (options.length) groups.push({ label: 'Piper library', options })
+  }
+  return groups
 }
 
 /**
@@ -275,17 +347,24 @@ export function typeAhead(labels: readonly string[], query: string, from: number
 }
 
 /** Voice to switch to for a new engine, keeping the language when it can. */
-export function engineSwitch(next: Engine, language: string, extras: readonly Extra[]): { voice: string; language: string | null } | null {
-  const pool = next === 'piper' || next === 'edge' ? VOICES.filter((v) => engineOf(v.id, extras) === next) : extras.filter((v) => v.engine === next)
+export function engineSwitch(
+  next: Engine, language: string, extras: readonly Extra[], disabled: readonly string[] = []
+): { voice: string; language: string | null } | null {
+  const pool = next === 'piper' || next === 'edge'
+    ? [
+      ...VOICES.filter((v) => engineOf(v.id, extras) === next),
+      ...extras.filter((v) => next === 'piper' && v.engine === next)
+    ].filter((v) => !disabled.includes(v.id))
+    : extras.filter((v) => v.engine === next && !disabled.includes(v.id))
   const matching = pool.filter((v) => v.lang === language)
-  const fallback = next === 'piper' ? DEFAULT_VOICE : pool[0]?.id
+  const fallback = next === 'piper' && !disabled.includes(DEFAULT_VOICE) ? DEFAULT_VOICE : pool[0]?.id
   const voice = matching.find((v) => v.id === DEFAULT_VOICE)?.id ?? matching[0]?.id ?? fallback
   return voice ? { voice, language: matching.length ? language : null } : null
 }
 
 /** Voice to switch to for a new language, or null when the current voice is in its list. */
-export function languageSwitch(code: string, config: Config, extras: readonly Extra[]): string | null {
-  const groups = voiceChoices(engineOf(config.voice, extras), code, extras)
+export function languageSwitch(code: string, config: Config, extras: readonly Extra[], disabled: readonly string[] = []): string | null {
+  const groups = voiceChoices(engineOf(config.voice, extras), code, extras, disabled)
   const all = groups.flatMap((g) => g.options)
   if (all.some((v) => v.value === config.voice)) return null
   return all[0]?.value ?? null
@@ -391,7 +470,7 @@ export function playerView(activity: Activity, history: readonly HistoryEntry[],
       description: `${playback.paused ? 'Paused' : 'Reading'} ${title}, sentence ${sentencePosition(playback)}`,
       progress: total ? Math.min(1, Math.max(0, (at - 1) / total)) : null,
       canPrevious: true,
-      canNext: !!playback.estimated || !total || at < total,
+      canNext: !!playback.estimated || !total || at < total || (playback.queued ?? playback.queue?.length ?? 0) > 0,
       canStop: true
     }
   }

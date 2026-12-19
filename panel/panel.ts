@@ -8,6 +8,8 @@ import * as M from '../src/panel-model.ts'
 import * as P from '../src/panel-progress.ts'
 import * as K from '../src/panel-keys.ts'
 import * as W from '../src/workspace-voices.ts'
+import { VOICES, languageLabel } from '../src/voices.ts'
+import type { PiperCatalogVoice } from '../src/piper-catalog.ts'
 import type { JsonValue } from 'orca/host'
 import { drawIcons, iconSvg, setIcon } from './icons.ts'
 import { createLanguageList, type LanguageList } from './language-list.ts'
@@ -24,6 +26,9 @@ let languagePick: string | null = null
 /** A voice picked here whose setup has not reported yet (shown before the worker's update). */
 let localPreparing: string | null = null
 let testing = false
+let piperCatalogResults: PiperCatalogVoice[] = []
+let piperCatalogLoading = false
+let piperCatalogError = ''
 let cleanup: { phase: 'idle' | 'confirm' | 'running' | 'done' | 'error'; message?: string } = { phase: 'idle' }
 const POPS = ['speed', 'volume', 'voice', 'quiet'] as const
 type Pop = (typeof POPS)[number]
@@ -32,6 +37,7 @@ let lastVerse: string | undefined
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const extras = () => activity.extraVoices ?? []
+const disabledVoices = () => activity.disabledVoices ?? []
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
 function errorText(error: unknown): string {
@@ -88,9 +94,11 @@ async function speak(run: () => Promise<SpeakResult>, entry: string | null = nul
   }, 6000)
 }
 
-const speakLast = (role: 'user' | 'assistant') => speak(() => orca.plugin.request('voice.speakLast', { role }))
+const speakLast = (role: 'user' | 'assistant', workspaceOnly = false, toggleCurrent = false) =>
+  speak(() => orca.plugin.request('voice.speakLast', { role, workspaceOnly, toggleCurrent }))
 const speakEntry = (id: string) => speak(() => orca.plugin.request('voice.speakEntry', { id }), id)
-const speakSelection = () => speak(() => orca.plugin.request('voice.speakSelection'))
+const speakSelection = (toggleCurrent = false) =>
+  speak(() => orca.plugin.request('voice.speakSelection', { toggleCurrent }))
 
 function speakVerse(): Promise<void> {
   const verse = M.verseRequest(Math.random, lastVerse)
@@ -273,7 +281,7 @@ function fillSelect(select: HTMLSelectElement, groups: M.OptionGroup[], value: s
     select.dataset.sig = sig
     select.replaceChildren(
       ...groups.map((g) => {
-        const options = g.options.map((o) => el('option', { value: o.value, text: o.label }))
+        const options = g.options.map((o) => el('option', { value: o.value, text: o.label, ...(o.disabled ? { disabled: 'true' } : {}) }))
         if (!g.label) return options
         const group = el('optgroup', { label: g.label })
         group.append(...options)
@@ -307,6 +315,7 @@ type Picker = {
   root: HTMLElement
   engine: HTMLSelectElement
   language: LanguageList
+  gender: HTMLSelectElement
   voice: HTMLSelectElement
   test: HTMLButtonElement
   star: HTMLButtonElement
@@ -326,10 +335,11 @@ function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Pi
   const engine = selectField(`${prefix}-engine`, 'Engine')
   const language = createLanguageList(`${prefix}-language`, 'Language', (code) => {
     languagePick = code
-    const next = M.languageSwitch(code, config, extras())
+    const next = M.languageSwitch(code, config, extras(), disabledVoices())
     if (next) pickVoice(next)
     else render()
   })
+  const gender = selectField(`${prefix}-gender`, 'Gender')
   const voice = selectField(`${prefix}-voice`, 'Voice')
   const test = el('button', { class: 'round-btn icon-fill', type: 'button', 'aria-label': 'Try this voice', title: 'Try this voice' }, iconSpan('play'))
   const star = el('button', { class: 'icon-btn star', type: 'button' }, iconSpan('star'))
@@ -337,7 +347,7 @@ function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Pi
   const favourites = el('div', { class: 'favourites', role: 'group', 'aria-label': 'Favourite voices' })
   const setup = el('div')
   let notice: HTMLElement | null = null
-  root.replaceChildren(engine.field, language.field, voice.field, favourites, setup)
+  root.replaceChildren(engine.field, language.field, gender.field, voice.field, favourites, setup)
   if (withNotice) {
     const close = el('button', { class: 'icon-btn small', type: 'button', 'aria-label': 'Hide this notice', title: 'Hide this notice' }, iconSpan('x'))
     close.addEventListener('click', () => updateView({ edgeNoticeClosedFor: config.voice }))
@@ -347,25 +357,32 @@ function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Pi
   }
 
   engine.select.addEventListener('change', () => {
-    const picker = M.voicePicker(config, view, extras(), languagePick)
-    const next = M.engineSwitch(engine.select.value as M.Engine, picker.language, extras())
+    const picker = M.voicePicker(config, view, extras(), languagePick, disabledVoices())
+    const next = M.engineSwitch(engine.select.value as M.Engine, picker.language, extras(), disabledVoices())
     if (!next) return
     languagePick = next.language
     pickVoice(next.voice)
   })
   voice.select.addEventListener('change', () => pickVoice(voice.select.value))
+  gender.select.addEventListener('change', () => updateView({ voiceGender: gender.select.value as M.GenderFilter }))
   test.addEventListener('click', () => void testVoice())
   star.addEventListener('click', () => {
     const saved = view.favourites.includes(config.voice)
     updateView({ favourites: saved ? view.favourites.filter((v) => v !== config.voice) : [...view.favourites, config.voice] })
   })
-  return { root, engine: engine.select, language, voice: voice.select, test, star, favourites, setup, notice }
+  return { root, engine: engine.select, language, gender: gender.select, voice: voice.select, test, star, favourites, setup, notice }
 }
 
 function renderPicker(p: Picker, slot: string): void {
-  const picker = M.voicePicker(config, view, extras(), languagePick)
+  const picker = M.voicePicker(config, view, extras(), languagePick, disabledVoices())
   fillSelect(p.engine, [{ label: null, options: picker.engines }], picker.engine)
   p.language.update(picker.languages, picker.language)
+  fillSelect(p.gender, [{ label: null, options: [
+    { value: 'all', label: 'All genders' },
+    { value: 'male', label: 'Male' },
+    { value: 'female', label: 'Female' },
+    { value: 'unspecified', label: 'Unspecified' }
+  ] }], view.voiceGender)
   fillSelect(p.voice, picker.voices, config.voice)
   p.test.disabled = testing
   p.star.setAttribute('aria-pressed', String(picker.favourite))
@@ -918,9 +935,9 @@ const chord = (command: string) => K.globalChord(command, platform())
 function drawTooltips(): void {
   const tips: [string, string, (string | null)[]][] = [
     ['prev', 'Previous sentence', ['Left', chord('agent-voice.previous')]],
-    ['next', 'Next sentence', ['Right', chord('agent-voice.next')]],
+    ['next', 'Next sentence (next reply when one is waiting)', ['Right', chord('agent-voice.next')]],
     ['stop', 'Stop', [chord('agent-voice.stop')]],
-    ['last-reply', "Read the agent's last reply", [chord('agent-voice.read-last-reply')]],
+    ['last-reply', 'Read the last reply in this workspace', []],
     ['last-prompt', 'Read my last prompt', [chord('agent-voice.read-last-user')]],
     ['read-selection', 'Read the copied or selected text', [chord('agent-voice.speak-selection')]]
   ]
@@ -1019,6 +1036,7 @@ function onPanelKey(e: KeyboardEvent): void {
 
 function renderSettings(): void {
   renderPicker(settingsPicker, 'settings')
+  renderVoiceLibrary()
   for (const input of document.querySelectorAll<HTMLInputElement>('[data-setting]')) {
     input.checked = config[input.dataset.setting as keyof M.Config] === true
   }
@@ -1032,12 +1050,172 @@ function renderSettings(): void {
   once('shortcuts', platform(), renderShortcuts)
 }
 
+function voiceLibraryEntries(): M.VoiceLibraryEntry[] {
+  const entries = new Map<string, M.VoiceLibraryEntry>()
+  for (const voice of VOICES) {
+    entries.set(voice.id, {
+      id: voice.id,
+      label: voice.label,
+      lang: voice.lang,
+      languageLabel: languageLabel(voice.lang),
+      engine: M.engineOf(voice.id, extras()),
+      gender: M.voiceLibraryGender(voice.id)
+    })
+  }
+  for (const voice of extras()) {
+    entries.set(voice.id, {
+      id: voice.id,
+      label: voice.label,
+      lang: voice.lang,
+      languageLabel: voice.languageLabel ?? languageLabel(voice.lang),
+      engine: voice.engine,
+      gender: M.voiceLibraryGender(voice.id)
+    })
+  }
+  return [...entries.values()].sort((a, b) => a.engine.localeCompare(b.engine) || a.lang.localeCompare(b.lang) || a.label.localeCompare(b.label))
+}
+
+function fillVoiceLibraryLanguages(entries: readonly M.VoiceLibraryEntry[]): void {
+  const select = $<HTMLSelectElement>('voice-library-language')
+  const languages = new Map<string, string>([['all', 'All languages']])
+  for (const entry of entries) if (!languages.has(entry.lang)) languages.set(entry.lang, entry.languageLabel)
+  const options = [
+    { value: 'all', label: 'All languages' },
+    ...[...languages].filter(([value]) => value !== 'all')
+      .sort((a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]))
+      .map(([value, label]) => ({ value, label }))
+  ]
+  const signature = JSON.stringify(options)
+  if (select.dataset.sig !== signature) {
+    select.dataset.sig = signature
+    select.replaceChildren(...options.map(({ value, label }) => el('option', { value, text: label })))
+  }
+  if (!options.some((option) => option.value === select.value)) select.value = 'all'
+}
+
+async function setVoiceEnabled(id: string, enabled: boolean): Promise<void> {
+  try {
+    const result = await orca.plugin.request('voice.setVoiceEnabled', { id, enabled })
+    if (!result.ok) throw new Error(result.message)
+    await reloadSettings()
+    render()
+  } catch (error) {
+    showError(`Could not update voice: ${errorText(error)}`)
+    render()
+  }
+}
+
+function renderVoiceLibrary(): void {
+  const entries = voiceLibraryEntries()
+  fillVoiceLibraryLanguages(entries)
+  const filters = {
+    query: $<HTMLInputElement>('voice-library-filter').value,
+    engine: $<HTMLSelectElement>('voice-library-engine').value,
+    language: $<HTMLSelectElement>('voice-library-language').value,
+    gender: $<HTMLSelectElement>('voice-library-gender').value
+  }
+  const shown = M.filterVoiceLibrary(entries, filters)
+  const disabled = disabledVoices()
+  $('voice-library-count').textContent = `${shown.length} of ${entries.length} voices shown · ${shown.filter((entry) => !disabled.includes(entry.id)).length} enabled`
+  const list = $('voice-library-list')
+  once('voice-library', [filters, shown.map((entry) => [entry.id, entry.label, entry.lang, entry.languageLabel, entry.engine, disabled.includes(entry.id)])], () => {
+    list.replaceChildren(...shown.map((entry) => {
+      const input = el('input', { type: 'checkbox', role: 'switch', 'aria-label': `${disabled.includes(entry.id) ? 'Enable' : 'Disable'} ${entry.label}` })
+      input.checked = !disabled.includes(entry.id)
+      input.addEventListener('change', () => void setVoiceEnabled(entry.id, input.checked))
+      return el('li', { class: 'voice-library-row' },
+        el('span', { class: 'voice-library-copy' },
+          el('strong', { text: entry.label }),
+          el('small', { text: `${entry.engine} · ${entry.languageLabel} · ${entry.id}` })),
+        input)
+    }))
+  })
+  $('voice-library-empty').hidden = shown.length > 0
+  renderPiperCatalog()
+}
+
+async function searchPiperCatalog(): Promise<void> {
+  piperCatalogLoading = true
+  piperCatalogError = ''
+  renderPiperCatalog()
+  try {
+    const result = await orca.plugin.request('voice.piperCatalog', { query: $<HTMLInputElement>('piper-search').value })
+    if (!result.ok) throw new Error(result.message || 'The official Piper catalog could not be loaded.')
+    piperCatalogResults = result.voices
+  } catch (error) {
+    piperCatalogError = errorText(error)
+    piperCatalogResults = []
+  } finally {
+    piperCatalogLoading = false
+    renderPiperCatalog()
+  }
+}
+
+async function addPiperVoice(voice: PiperCatalogVoice): Promise<void> {
+  try {
+    const result = await orca.plugin.request('voice.addPiperVoice', { id: voice.id })
+    if (!result.ok) throw new Error(result.message)
+    toast(result.message)
+    render()
+  } catch (error) {
+    showError(`Could not add Piper voice: ${errorText(error)}`)
+  }
+}
+
+function renderPiperCatalog(): void {
+  const status = $('piper-catalog-status')
+  const list = $('piper-catalog-list')
+  status.textContent = piperCatalogLoading
+    ? 'Loading the official Piper voice catalog…'
+    : piperCatalogError
+      ? `Catalog unavailable: ${piperCatalogError}`
+      : piperCatalogResults.length
+        ? `${piperCatalogResults.length} matching voices`
+        : 'Search by voice name, language or model ID.'
+  status.classList.toggle('error-text', !!piperCatalogError)
+  once('piper-catalog', [
+    piperCatalogLoading,
+    piperCatalogError,
+    piperCatalogResults.map((voice) => [voice.id, voice.label]),
+    voiceLibraryEntries().map((entry) => entry.id),
+    disabledVoices()
+  ], () => {
+    list.replaceChildren(...piperCatalogResults.map((voice) => {
+      const id = `piper:${voice.id}`
+      const added = voiceLibraryEntries().some((entry) => entry.id === id)
+      const enabled = added && !disabledVoices().includes(id)
+      const action = el('button', {
+        class: 'btn btn-small',
+        type: 'button',
+        text: !added ? 'Add' : enabled ? 'In library' : 'Enable'
+      })
+      action.disabled = added && enabled
+      action.addEventListener('click', () => {
+        if (added) void setVoiceEnabled(id, true)
+        else void addPiperVoice(voice)
+      })
+      const card = el('a', {
+        href: voice.modelCardUrl,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        text: 'License and model details'
+      })
+      return el('li', { class: 'piper-catalog-row' },
+        el('span', { class: 'voice-library-copy' },
+          el('strong', { text: `${voice.label} · ${voice.languageLabel}` }),
+          el('small', { text: `${voice.id} · ${Math.max(1, Math.round(voice.sizeBytes / 1_048_576))} MB` }),
+          card),
+        action)
+    }))
+  })
+}
+
 function renderWorkspaceVoices(): void {
   $('ws-voices-more').hidden = !config.workspaceVoices
   if (!config.workspaceVoices) return
-  const picker = M.voicePicker(config, view, extras(), languagePick)
+  const picker = M.voicePicker(config, view, extras(), languagePick, disabledVoices())
   const known = activity.workspaceVoices ?? []
-  const rows = W.workspaceRows(known, config.voice, picker.language, picker.quick, extras())
+  const rows = W.workspaceRows(known, config.voice, picker.language, picker.quick, extras(), disabledVoices())
   $('ws-voices-empty').hidden = rows.length > 0
   const list = $('ws-voices')
   // The rows stay while a list is open or focused; only their options and choice are refreshed.
@@ -1110,9 +1288,9 @@ function bind(): void {
   popPicker = buildPicker($('pop-voice'), 'pop', false)
 
   $<HTMLInputElement>('auto-read').addEventListener('change', (e) => void save({ enabled: (e.target as HTMLInputElement).checked }))
-  $('last-reply').addEventListener('click', () => void speakLast('assistant'))
-  $('last-prompt').addEventListener('click', () => void speakLast('user'))
-  $('read-selection').addEventListener('click', () => void speakSelection())
+  $('last-reply').addEventListener('click', () => void speakLast('assistant', true, true))
+  $('last-prompt').addEventListener('click', () => void speakLast('user', false, true))
+  $('read-selection').addEventListener('click', () => void speakSelection(true))
   $('transcript-play').addEventListener('click', (e) => {
     const id = (e.currentTarget as HTMLElement).dataset.entry
     if (id) void speakEntry(id)
@@ -1127,7 +1305,12 @@ function bind(): void {
   // Player bar
   $('play').addEventListener('click', onPlay)
   $('prev').addEventListener('click', () => void command('voice.previous'))
-  $('next').addEventListener('click', () => void command('voice.next'))
+  // With a reply waiting, the Next button moves to it; the arrow keys keep stepping by sentence.
+  $('next').addEventListener('click', () => {
+    const pb = activity.playback
+    if ((pb.queued ?? pb.queue?.length ?? 0) > 0) void queueCommand('voice.skip')
+    else void command('voice.next')
+  })
   $('stop').addEventListener('click', () => void stop())
   $('skip').addEventListener('click', () => void queueCommand('voice.skip'))
   $('clear-queue').addEventListener('click', () => void queueCommand('voice.clearQueue'))
@@ -1222,6 +1405,17 @@ function bind(): void {
   for (const input of document.querySelectorAll<HTMLInputElement>('[data-setting]')) {
     input.addEventListener('change', () => void save({ [input.dataset.setting!]: input.checked } as Partial<M.Config>))
   }
+  $<HTMLInputElement>('voice-library-filter').addEventListener('input', renderVoiceLibrary)
+  for (const id of ['voice-library-engine', 'voice-library-language', 'voice-library-gender']) {
+    $<HTMLSelectElement>(id).addEventListener('change', renderVoiceLibrary)
+  }
+  $<HTMLInputElement>('piper-search').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      void searchPiperCatalog()
+    }
+  })
+  $('piper-search-button').addEventListener('click', () => void searchPiperCatalog())
 }
 
 function onActivity(value: unknown): void {

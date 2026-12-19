@@ -4,6 +4,9 @@ It sounds like a typical agent reply (a fix, a number, a caveat, a question) so 
 cadence and feel, and says plainly that it is only a test.
 """
 import re
+import subprocess
+
+import local_voices
 
 TEST_LINES = {
     "en": (
@@ -103,8 +106,19 @@ TEST_LINES = {
 
 
 def language(voice_id):
-    """Two-letter language of a voice: `piper:fr_FR-siwis-medium` and `fr-FR-DeniseNeural` give `fr`."""
-    name = str(voice_id or "").split(":", 1)[-1]
+    """Two-letter language of Piper, Edge, Kokoro or discovered system voice IDs."""
+    voice = str(voice_id or "")
+    if voice.startswith("kokoro:"):
+        locale = local_voices.KOKORO_LANGUAGES.get(voice[7:9], "en-US")
+        return locale.split("-", 1)[0].lower()
+    if voice.startswith("system:"):
+        name = voice[7:]
+        try:
+            locale = next((lang for key, _, lang in local_voices.system_voices() if key == name), "en-US")
+        except (OSError, subprocess.SubprocessError):
+            locale = "en-US"
+        return locale.split("-", 1)[0].lower()
+    name = voice.split(":", 1)[-1]
     match = re.match(r"([a-z]{2,3})[_-]", name)
     return match.group(1) if match else "en"
 

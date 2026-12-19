@@ -32,6 +32,12 @@ class LocalVoiceTests(unittest.TestCase):
         self.assertEqual(voices[0]["id"], "kokoro:af_heart")
         self.assertEqual([v for v in voices if v["engine"] == "system"],
                          [dict(id="system:Samantha (US)", label="Samantha (US)", lang="en-US", engine="system")])
+        self.assertEqual(len(local_voices.VOICES), 49)
+        self.assertEqual(set(local_voices.KOKORO_LANGUAGES), set(local_voices.KOKORO_ESPEAK))
+        self.assertTrue(all(v[:2] in local_voices.KOKORO_ESPEAK for v in local_voices.VOICES))
+        self.assertIn("kokoro:am_onyx", {v["id"] for v in voices})
+        self.assertEqual(next(v for v in voices if v["id"] == "kokoro:zm_yunxi")["lang"], "zh-CN")
+        self.assertNotIn("kokoro:jf_alpha", {v["id"] for v in voices})  # needs misaki[ja]
 
     def test_corrupt_download_rejected(self):
         root = store.HERE / "kokoro"

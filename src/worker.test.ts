@@ -325,17 +325,26 @@ test('publishes history to the panel whenever the file changes', async () => {
           workspaces: [{ id: 'w1', kind: 'worktree', name: 'Scratch', project: null, projectId: null, path: dir, branch: 'main', hostId: 'local' }],
           truncated: false
         },
+        'agents.list': {
+          agents: [
+            { terminalId: 't1', title: 'Running', agent: 'claude', state: 'working', stateStartedAt: 1, sessionId: 'running-session' },
+            { terminalId: 't2', title: 'Closed', agent: 'claude', state: 'done', stateStartedAt: 1, sessionId: 'closed-session' }
+          ]
+        },
         'workspace.open': { opened: true }
       }
     })
     const worker = await mountWorker(main, { host })
-    const reply = { id: 'r1', role: 'assistant', text: 'Fresh reply.', cwd: dir }
-    writeFileSync(main.historyPath(dir), JSON.stringify([reply]), 'utf8')
+    const reply = { id: 'r1', role: 'assistant', text: 'Fresh reply.', cwd: dir, sessionID: 'running-session' }
+    const closedReply = { id: 'r2', role: 'assistant', text: 'Reply from a closed agent.', cwd: dir, sessionID: 'closed-session' }
+    writeFileSync(main.historyPath(dir), JSON.stringify([reply, closedReply]), 'utf8')
     const entries = () => (host.data().storage.voiceHistory as { entries?: { id: string; workspace?: string }[] } | undefined)?.entries ?? []
     for (let i = 0; i < 60 && !entries().some((e) => e.id === 'r1'); i++) await sleep(100)
     assert.equal(entries().find((e) => e.id === 'r1')?.workspace, 'Scratch')
     assert.deepEqual(await worker.request('voice.openEntry', { id: 'r1' }), { ok: true, message: 'Opened Scratch.' })
     assert.deepEqual(host.callsOf('workspace.open').at(-1), { workspaceId: 'w1' })
+    assert.deepEqual(await worker.request('voice.openEntry', { id: 'r2' }), { ok: false, message: 'That agent has finished, so there is nothing to open. Its reply stays in History.' })
+    assert.equal(host.callsOf('workspace.open').length, 1)
     assert.equal((await worker.request('voice.openEntry', { id: 'missing' })).ok, false)
     assert.equal((await worker.request('voice.clearHistory')).ok, true)
     assert.deepEqual(entries(), [])
@@ -631,11 +640,28 @@ test('heard position fields reach the voiceActivity storage key unchanged', asyn
   }
 })
 
-test('play-pause, previous and next commands act on the current read', async () => {
+test('transport commands act on the current read and quick reads toggle matching playback', async () => {
   const dir = stateDir('agent-voice-transport-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
   try {
-    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const host = mockHost({
+      settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir },
+      results: {
+        'workspace.readContext': { workspaceId: 'current', branch: 'main', displayName: 'current', terminals: [] },
+        'workspace.list': {
+          truncated: false,
+          workspaces: [
+            { id: 'current', kind: 'worktree', name: 'current', project: null, projectId: null, path: '/work/current', branch: 'main', hostId: 'local' },
+            { id: 'other', kind: 'worktree', name: 'other', project: null, projectId: null, path: '/work/other', branch: 'main', hostId: 'local' }
+          ]
+        }
+      }
+    })
     const worker = await mountWorker(main, { host })
+    writeFileSync(join(dir, '.voice-history.json'), JSON.stringify([
+      { id: 'current-prompt', role: 'user', text: 'Current workspace prompt.', cwd: '/work/current/project' },
+      { id: 'current-reply', role: 'assistant', text: 'Current workspace reply.', cwd: '/work/current/project' },
+      { id: 'other-reply', role: 'assistant', text: 'Newer reply from another workspace.', cwd: '/work/other/project' }
+    ]), 'utf8')
     // Stand in for the Python side: log each call and answer like it does.
     writeFileSync(join(dir, 'speak_response.py'), [
       'import json, sys',
@@ -670,6 +696,32 @@ test('play-pause, previous and next commands act on the current read', async () 
     await worker.request('voice.next')
     const seen = calls().slice(1)
     assert.deepEqual(seen, [['--pause'], ['--resume'], ['--seek', '-1'], ['--seek', '1'], ['--seek', '-1'], ['--seek', '1']])
+    assert.equal((await worker.request('voice.speakLast', { role: 'assistant', workspaceOnly: true })).message, 'Reading the latest reply.')
+    assert.deepEqual(calls().at(-1), ['--speak-entry', 'current-reply'])
+    status({ phase: 'playing', source: 'manual', entry: 'current-reply', paused: false })
+    assert.equal((await worker.request('voice.speakLast', { role: 'assistant', workspaceOnly: true, toggleCurrent: true })).message, 'Paused.')
+    assert.deepEqual(calls().at(-1), ['--pause'])
+    status({ phase: 'playing', source: 'manual', entry: 'current-reply', paused: true })
+    assert.equal((await worker.request('voice.speakLast', { role: 'assistant', workspaceOnly: true, toggleCurrent: true })).message, 'Resumed.')
+    assert.deepEqual(calls().at(-1), ['--resume'])
+    status({ phase: 'playing', source: 'manual', entry: 'other-reply', paused: false })
+    await worker.request('voice.speakLast', { role: 'assistant', workspaceOnly: true, toggleCurrent: true })
+    assert.deepEqual(calls().at(-1), ['--speak-entry', 'current-reply'])
+    status({ phase: 'playing', source: 'manual', entry: 'current-prompt', paused: false })
+    assert.equal((await worker.request('voice.speakLast', { role: 'user', toggleCurrent: true })).message, 'Paused.')
+    assert.deepEqual(calls().at(-1), ['--pause'])
+    // Python decides whether the clipboard is the text being read (see test_speak_response.py).
+    status({ phase: 'loading', source: 'selection', entry: null, paused: false })
+    await worker.request('voice.speakSelection', { toggleCurrent: true })
+    assert.deepEqual(calls().at(-1), ['--speak-selection', '--toggle'])
+    writeFileSync(join(dir, '.voice-history.json'), JSON.stringify([
+      { id: 'other-reply', role: 'assistant', text: 'Only another workspace has a reply.', cwd: '/work/other/project' }
+    ]), 'utf8')
+    assert.deepEqual(await worker.request('voice.speakLast', { role: 'assistant', workspaceOnly: true }), {
+      ok: false,
+      message: 'No reply from an agent in this workspace yet. Replies appear here once an agent answers.'
+    })
+    assert.deepEqual(calls().at(-1), ['--speak-selection', '--toggle'])
     assert.equal(worker.refusals.length, 0)
     await worker.deactivate()
   } finally {
@@ -967,6 +1019,38 @@ test('a reading shows over quiet mode in the status bar', () => {
   assert.equal(main.statusBarView(main.DEFAULT_STATE, true, { ...status, playback: { phase: 'idle' } }, now, now).main.text, '')
 })
 
+test('voice library disables voices globally and moves the main voice to an enabled fallback', async () => {
+  const dir = stateDir('agent-voice-library-', { ...main.DEFAULT_STATE, opencode_integration: false })
+  try {
+    const host = mockHost({ settings: { opencodeIntegration: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    const disabled = main.DEFAULT_STATE.voice
+    const result = await worker.request('voice.setVoiceEnabled', { id: disabled, enabled: false })
+    assert.equal(result.ok, true)
+    assert.match(result.message, /is off\. The main voice is now Lessac/)
+    assert.ok(main.readVoiceState(dir).disabled_voices.includes(disabled))
+    assert.equal(host.data().settings.voice, 'piper:en_US-lessac-medium')
+    const assignment = await worker.request('voice.setWorkspaceVoice', { path: '/w/example', voice: disabled })
+    assert.equal(assignment.ok, false)
+    assert.match(assignment.message, /turned off\. Turn it on in Settings > Voice library/)
+
+    const enabled = await worker.request('voice.setVoiceEnabled', { id: disabled, enabled: true })
+    assert.equal(enabled.ok, true)
+    assert.match(enabled.message, /is on again/)
+    assert.ok(!main.readVoiceState(dir).disabled_voices.includes(disabled))
+
+    // Choosing a turned-off voice as the main voice (here from the CLI side) turns it back on.
+    assert.equal((await worker.request('voice.setVoiceEnabled', { id: 'piper:en_GB-alan-medium', enabled: false })).ok, true)
+    spawnSync('python3', [join(dir, 'speak_response.py'), '--write-state'], { input: JSON.stringify({ voice: 'piper:en_GB-alan-medium' }) })
+    for (let i = 0; i < 100 && main.readVoiceState(dir).disabled_voices.includes('piper:en_GB-alan-medium'); i++) await sleep(50)
+    assert.ok(!main.readVoiceState(dir).disabled_voices.includes('piper:en_GB-alan-medium'))
+    assert.equal(worker.refusals.length, 0)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
 test('workspace voices: off by default, given out when on, saved per workspace', async () => {
   const dir = stateDir('agent-voice-workspaces-', { ...main.DEFAULT_STATE, voice: 'en-US-AndrewMultilingualNeural', opencode_integration: false, focused_workspace_only: false })
   try {
@@ -982,6 +1066,7 @@ test('workspace voices: off by default, given out when on, saved per workspace',
         'workspace.list': { workspaces: [space('web'), space('api'), space('docs'), space('far', 'ssh:box')], truncated: false }
       }
     })
+
     const worker = await mountWorker(main, { host })
     const rows = () => (host.data().storage.voiceActivity as { workspaceVoices?: { name: string; voice: string; auto: boolean; path: string }[] } | undefined)?.workspaceVoices
     const until = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await sleep(50) }
