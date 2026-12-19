@@ -1343,6 +1343,26 @@ function bind(): void {
   // Tabs
   const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
   for (const tab of tabs) tab.addEventListener('click', () => setPage(tab.dataset.page as M.Page))
+  const settingsTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('#settings-tabs [role="tab"]'))
+  const showSettings = (group: string, focus = false): void => {
+    for (const tab of settingsTabs) {
+      const on = tab.dataset.group === group
+      tab.setAttribute('aria-selected', String(on))
+      tab.tabIndex = on ? 0 : -1
+      if (on && focus) tab.focus()
+    }
+    for (const card of document.querySelectorAll<HTMLElement>('[data-settings-group]')) card.hidden = card.dataset.settingsGroup !== group
+  }
+  settingsTabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => showSettings(tab.dataset.group ?? 'voices'))
+    tab.addEventListener('keydown', (e) => {
+      const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
+      if (!step) return
+      e.preventDefault()
+      showSettings(settingsTabs[(i + step + settingsTabs.length) % settingsTabs.length].dataset.group ?? 'voices', true)
+    })
+  })
+  showSettings('voices')
   document.querySelector('.tabbar')!.addEventListener('keydown', (e) => {
     const key = (e as KeyboardEvent).key
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return

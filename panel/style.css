@@ -277,6 +277,10 @@ h2 { margin: 0; }
   transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .segmented button[aria-checked='true'] { background: var(--card); color: var(--fg); box-shadow: 0 1px 3px color-mix(in srgb, var(--fg) 14%, transparent); }
+/* Settings sections: a segmented control above the cards, one group of cards at a time. */
+.settings-tabs { position: sticky; top: 0; z-index: 2; margin-bottom: 10px; }
+.settings-tabs button[aria-selected='true'] { background: var(--card); color: var(--fg); box-shadow: 0 1px 3px color-mix(in srgb, var(--fg) 14%, transparent); }
+[data-settings-group][hidden] { display: none; }
 .history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .entry {
   display: flex;
@@ -528,7 +532,6 @@ h2 { margin: 0; }
 
 /* ---------- up next ---------- */
 .skip-btn { position: relative; }
-.skip-btn svg { fill: currentColor; }
 .badge {
   position: absolute;
   top: 2px;
@@ -683,7 +686,6 @@ kbd {
 .transport, .extras { display: flex; align-items: center; gap: 2px; }
 .transport svg, .extras svg { width: 18px; height: 18px; }
 #stop svg { width: 15px; height: 15px; }
-#prev svg, #next svg { fill: currentColor; }
 
 .popover {
   position: absolute;

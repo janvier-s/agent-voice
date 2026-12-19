@@ -83,12 +83,17 @@
         </section>
 
         <section id="page-settings" class="page page-scroll" role="tabpanel" aria-labelledby="tab-settings" hidden>
-          <div class="card">
+          <div id="settings-tabs" class="segmented settings-tabs" role="tablist" aria-label="Settings sections">
+            <button type="button" role="tab" data-group="voices" aria-selected="true">Voices</button>
+            <button type="button" role="tab" data-group="reading" aria-selected="false" tabindex="-1">Reading</button>
+            <button type="button" role="tab" data-group="general" aria-selected="false" tabindex="-1">General</button>
+          </div>
+          <div data-settings-group="voices" class="card">
             <h2 class="label">Voice</h2>
             <div id="settings-voice" class="voice-picker"></div>
           </div>
 
-          <div class="card voice-library-card">
+          <div data-settings-group="voices" class="card voice-library-card">
             <h2 class="label">Voice library</h2>
             <p class="hint">Turn voices on or off. Disabled voices are unavailable everywhere, including workspace assignments. Keep at least one enabled.</p>
             <div class="voice-library-filters">
@@ -134,7 +139,7 @@
             </div>
           </div>
 
-          <div class="card">
+          <div data-settings-group="voices" class="card">
             <h2 class="label">Workspace voices</h2>
             <div class="options">
               <label class="switch-row">
@@ -149,7 +154,7 @@
             </div>
           </div>
 
-          <div class="card">
+          <div data-settings-group="reading" class="card">
             <h2 class="label">When to read</h2>
             <div class="options">
               <label class="switch-row">
@@ -170,7 +175,7 @@
               </label>
             </div>
           </div>
-          <div class="card">
+          <div data-settings-group="reading" class="card">
             <h2 class="label">What gets read</h2>
             <div class="options">
               <label class="switch-row">
@@ -187,7 +192,7 @@
               </label>
             </div>
           </div>
-          <div class="card">
+          <div data-settings-group="general" class="card">
             <h2 class="label">History and apps</h2>
             <div class="options">
               <label class="switch-row">
@@ -201,12 +206,12 @@
             </div>
           </div>
           <p class="hint">Changes save automatically.</p>
-          <div class="card">
+          <div data-settings-group="general" class="card">
             <h2 class="label">Keyboard shortcuts</h2>
             <div id="shortcuts" class="shortcuts"></div>
           </div>
 
-          <div class="card">
+          <div data-settings-group="general" class="card">
             <h2 class="label">Uninstall</h2>
             <div id="cleanup"></div>
           </div>

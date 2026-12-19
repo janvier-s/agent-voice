@@ -2,6 +2,11 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.29.0
+
+- Settings has its own section tabs: Voices, Reading and General.
+- Next and Stop use the plain outline Lucide icons, and the round play and pause button uses the Lucide play and pause shapes.
+
 ## 1.28.3
 
 - The waiting-count circle on Next only shows when a reply is waiting.
