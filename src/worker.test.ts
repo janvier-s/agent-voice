@@ -437,3 +437,42 @@ test('confirmed uninstall cleanup persists both switches, stops playback and pre
     rmSync(root, { recursive: true, force: true, maxRetries: 10 })
   }
 })
+
+test('only new completed local turns are captured, including long chats and released workers', async () => {
+  const capture = new main.AgentCapture()
+  const captured: main.Turn[] = []
+  const deliver = async (_agent: main.OrcaAgent, turn: main.Turn) => { captured.push(turn) }
+  const done = { orcaSessionId: 'session', hostId: 'local', kind: 'chat', agent: 'codex',
+    state: 'done', worktreeId: 'work', updatedAt: Date.now(), lastAssistantMessage: 'old' }
+  const working = { ...done, state: 'working' }
+  const chat = { orcaSessionId: 'session', state: 'working',
+    entries: [{ kind: 'message', role: 'user', text: 'Prompt' }] }
+  let reads = 0
+  const read = async () => { reads++; return chat }
+  await capture.scan([done], read, deliver)
+  await capture.scan([{ ...done, hostId: 'remote' }, done], read, deliver)
+  assert.equal(reads, 0)
+  await capture.scan([working], read, deliver)
+  const finished = { ...done, lastAssistantMessage: 'New' }
+  await capture.scan([finished], read, deliver)
+  assert.deepEqual(captured, [])
+  chat.state = 'done'
+  chat.entries = [{ kind: 'message', role: 'assistant', text: 'New full reply' }]
+  await capture.scan([finished], read, deliver)
+  await capture.scan([finished], read, deliver)
+  assert.deepEqual(captured, [{ prompt: 'Prompt', reply: 'New full reply', dispatched: false }])
+
+  const row = { dispatchId: 'dispatch', taskId: 'task_42', runId: 'run', dispatchStatus: 'completed',
+    projection: { host: { id: 'local' }, workspace: { id: 'work' } } }
+  const tasks = async () => [{ id: row.taskId, spec: 'Worker prompt', completed_at: new Date().toISOString(),
+    result: JSON.stringify({ provenance: 'worker_report', body: 'Worker result' }) }]
+  await capture.workers([{ ...row, dispatchId: 'old' }], tasks, deliver)
+  assert.equal(captured.length, 1)
+  await capture.workers([row], tasks, deliver)
+  await capture.workers([row], tasks, deliver)
+  assert.deepEqual(captured[1], { prompt: 'Worker prompt', reply: 'Worker result', dispatched: true })
+  chat.entries.unshift({ kind: 'message', role: 'user', text: 'You are a dispatched worker. Your task ID is: task_42\n=== TASK ===\nWorker prompt' })
+  chat.entries.splice(1, 0, { kind: 'message', role: 'user', text: '──── From: Orca agent mail' })
+  await capture.scan([{ ...done, lastAssistantMessage: 'Worker reply' }], read, deliver)
+  assert.equal(captured.length, 2)
+})

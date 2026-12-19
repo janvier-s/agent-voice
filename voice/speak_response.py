@@ -26,6 +26,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import engines
 import player
@@ -177,6 +178,30 @@ def _reply_and_prompt(data, is_agy):
     return reply, user_text
 
 
+def duplicate_delivery(data, prose):
+    """Match CLI and hook deliveries once, even when other agents finish in between."""
+    now = time.time()
+    cli = bool(data.get("orcaCapture"))
+    digest = response_hash(prose)
+    identity = response_hash(str(data.get("messageID", ""))) if cli else ""
+    cwd = os.path.normcase(os.path.realpath(data["cwd"])) if data.get("cwd") else ""
+    with store.state_lock():
+        state = store.load_state()
+        recent = [row for row in state.get("recent_deliveries", []) if now - row["time"] < 60]
+        if cli and any(row["id"] == identity for row in recent):
+            return True
+        other = next((row for row in reversed(recent) if row["hash"] == digest
+                      and bool(row["id"]) != cli and not row.get("paired")
+                      and (not row["cwd"] or not cwd or row["cwd"] == response_hash(cwd))), None)
+        if other:
+            other["paired"] = True
+        recent.append({"time": now, "hash": digest, "cwd": response_hash(cwd) if cwd else "",
+                       "id": identity, "paired": bool(other)})
+        state["recent_deliveries"] = recent[-64:]
+        store.save_state(state)
+        return bool(other)
+
+
 def hook_mode():
     try:
         raw_in = sys.stdin.read()
@@ -192,7 +217,7 @@ def hook_mode():
         if not reply or reply == "NO_REPLY" or reply.startswith("NO_REPLY\n"):
             return
         prose = transcripts.to_prose(reply)
-        if len(prose) < 2:
+        if duplicate_delivery(data, prose or reply):
             return
         # Recorded before the mute checks on purpose: muted and background replies can
         # still be replayed from the panel.
@@ -203,6 +228,8 @@ def hook_mode():
             session_id=str(data.get("sessionID") or data.get("session_id") or data.get("conversationId") or ""),
             cwd=str(data.get("cwd") or os.getcwd()),
         )
+        if len(prose) < 2:
+            return
         if not data.get("lastUserInput") and user_text:
             data["lastUserInput"] = user_text  # lets is_background_run see dispatch prompts
         background = transcripts.is_background_run(data)
@@ -239,6 +266,7 @@ def _parser():
     mode.add_argument("--speak-history", choices=("user", "assistant"))
     mode.add_argument("--speak-selection", action="store_true")
     mode.add_argument("--prepare", action="store_true")
+    mode.add_argument("--capture", action="store_true")
     mode.add_argument("--voices", action="store_true")
     mode.add_argument("--jump", type=int, nargs=2)
     mode.add_argument("--seek", type=int, choices=(-1, 1))
@@ -322,7 +350,7 @@ def main():
     except Exception as exc:
         store.log_error(f"speak_response {' '.join(sys.argv[1:2]) or 'hook'} failed", exc)
         # State writes must report failure to the Orca worker; hooks must never fail.
-        sys.exit(1 if args.stop or args.jump or args.clear_history or args.seek or args.write_state or args.toggle_state else 0)
+        sys.exit(1 if args.capture or args.stop or args.jump or args.clear_history or args.seek or args.write_state or args.toggle_state else 0)
     sys.exit(0)
 
 

@@ -1,6 +1,7 @@
 // File and Python I/O shared by the worker. `.voice-state` in the voice folder is the single
 // source of truth; every write goes through speak_response.py so it shares the hook's lock.
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -105,6 +106,7 @@ function settled(status: Record<string, unknown>): Record<string, unknown> {
 export function readVoiceStatus(voiceDir: string): VoiceStatus {
   const playback = settled(readStatusFile(join(voiceDir, '.voice-status.json'))) as PlaybackStatus
   if (!readVoiceState(voiceDir).record_history) {
+    delete playback.wordIndex
     delete playback.lines
     delete playback.preview
   }
@@ -410,4 +412,154 @@ export function claudeSessionCwd(sessionID: string, home = homedir()): string {
   }
   claudeCwds.set(sessionID, found)
   return found
+}
+
+// The host status event covers terminal panes only. The local CLI also exposes managed chats.
+export type OrcaAgent = {
+  orcaSessionId: string
+  hostId: string
+  kind: string
+  agent: string
+  state: string
+  worktreeId: string
+  updatedAt: number
+  lastAssistantMessage?: string | null
+}
+
+type Conversation = {
+  orcaSessionId: string
+  state?: string
+  entries: { kind: string; role?: string; text?: string }[]
+}
+
+export function localAgents<T>(args: string[]): Promise<T> {
+  const bundled = '/Applications/Orca.app/Contents/Resources/bin/orca'
+  const fallback = process.platform === 'linux' && !process.env.ORCA_TERMINAL_HANDLE ? 'orca-ide' : 'orca'
+  const cli = process.env.ORCA_CLI_COMMAND || (process.platform === 'darwin' && existsSync(bundled) ? bundled : fallback)
+  return new Promise((accept, reject) => {
+    execFile(cli, [...args, '--environment', 'local', '--json'],
+      { encoding: 'utf8', windowsHide: true, timeout: 10000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+        if (!err) {
+          try {
+            const response = JSON.parse(stdout)
+            if (response.result) return accept(response.result as T)
+          } catch { /* Do not log CLI output or conversation text. */ }
+        }
+        reject(new Error('Orca agent CLI unavailable'))
+      })
+  })
+}
+
+export function agentPrompt(entries: Conversation['entries']) {
+  for (const entry of [...entries].reverse()) {
+    if (entry.kind !== 'message' || entry.role !== 'user' || !entry.text) continue
+    const text = entry.text.trim()
+    if (!text || isMachineText(text) || /^──── From:|\[Agent mail\./i.test(text)) continue
+    const dispatched = /you are a dispatched worker|your task id is: task_/i.test(text)
+    const prompt = dispatched ? text.split('=== TASK ===')[1]?.trim() ?? '' : text
+    const task = dispatched ? /your task id is:\s*(task_[\w-]+)/i.exec(text)?.[1] : undefined
+    return { prompt, dispatched, task }
+  }
+  return undefined
+}
+
+export type Turn = { prompt: string; dispatched: boolean; reply: string }
+type Delivery = (agent: OrcaAgent, turn: Turn) => Promise<void>
+export type WorkerRow = {
+  dispatchId: string; taskId: string; runId: string; dispatchStatus: string
+  projection?: { host?: { id: string }; workspace?: { id: string } }
+}
+export type TaskRow = { id: string; spec: string; completed_at: string; result: string }
+
+type Cursor = {
+  state: string
+  preview: string
+  prompt?: ReturnType<typeof agentPrompt>
+  lastSeen: number
+  attempted?: number
+}
+
+/** In-memory only. A finished session present at startup is a baseline, never a delivery. */
+export class AgentCapture {
+  private readonly seen = new Map<string, Cursor>()
+  private readonly started = Date.now()
+  private ready = false
+  private workersReady = false
+  private readonly settled = new Set<string>()
+  private readonly reported = new Set<string>()
+
+  // A released structured worker can vanish from agent list before its final chat message.
+  // Read only the durable task result, never a terminal screen or an entire mailbox.
+  async workers(rows: WorkerRow[], tasks: (run: string) => Promise<TaskRow[]>, deliver: Delivery) {
+    for (const row of rows.slice().reverse()) {
+      if (row.projection?.host?.id !== 'local' || row.dispatchStatus !== 'completed' ||
+          this.settled.has(row.dispatchId)) continue
+      if (this.workersReady && !this.reported.has(row.taskId)) {
+        const task = (await tasks(row.runId)).find(t => t.id === row.taskId)
+        if (!task?.result) continue
+        const updatedAt = Date.parse(task.completed_at)
+        if (updatedAt >= this.started) {
+          const result = JSON.parse(task.result)
+          if (result.provenance === 'worker_report' && typeof result.body === 'string' && result.body.trim()) {
+            await deliver({ orcaSessionId: row.dispatchId, hostId: 'local', kind: 'chat', agent: 'worker',
+              state: 'done', worktreeId: row.projection.workspace?.id ?? '', updatedAt },
+              { reply: result.body.trim(), prompt: task.spec, dispatched: true })
+            this.reported.add(row.taskId)
+          }
+        }
+      }
+      this.settled.add(row.dispatchId)
+    }
+    this.workersReady = true
+  }
+
+  async scan(agents: OrcaAgent[], read: (id: string) => Promise<Conversation>,
+             deliver: Delivery): Promise<void> {
+    const now = Date.now()
+    for (const [id, cursor] of this.seen) {
+      if (now - cursor.lastSeen > 120_000) this.seen.delete(id)
+    }
+    for (const agent of agents.slice().sort((a, b) => a.updatedAt - b.updatedAt)) {
+      const id = agent.orcaSessionId
+      if (agent.hostId !== 'local' || typeof id !== 'string' || !/^[a-z0-9_-]+$/i.test(id) || !['chat', 'terminal'].includes(agent.kind)) continue
+      const previous = this.seen.get(id)
+      const preview = createHash('sha256').update(agent.lastAssistantMessage || '').digest('hex')
+      const next: Cursor = { state: agent.state, preview, lastSeen: now }
+      if (agent.state !== 'done') {
+        // Retain the start prompt for long runs where tools push it past the 100-entry CLI window.
+        next.prompt = previous?.state === 'done' ? undefined : previous?.prompt
+        next.attempted = previous?.attempted
+        if (!next.prompt && agent.state === 'working' && (!next.attempted || now - next.attempted > 30000)) {
+          next.attempted = now
+          try {
+            const chat = await read(id)
+            if (chat.orcaSessionId === id && chat.state === 'working') next.prompt = agentPrompt(chat.entries)
+          } catch { /* Retry on the next poll. */ }
+        }
+        this.seen.set(id, next)
+        continue
+      }
+      if (!this.ready || (!previous && !(agent.updatedAt >= this.started)) ||
+          (previous?.state === 'done' && agent.updatedAt < this.started) ||
+          (previous?.state === 'done' && previous.preview === preview)) {
+        this.seen.set(id, next)
+        continue
+      }
+      try {
+        const chat = await read(id)
+        if (chat.orcaSessionId !== id || chat.state !== 'done') continue
+        const last = chat.entries[chat.entries.length - 1]
+        if (last?.kind !== 'message' || last.role !== 'assistant' || !last.text?.trim()) continue
+        const prompt = agentPrompt(chat.entries) ?? previous?.prompt
+        if (!prompt?.task || !this.reported.has(prompt.task)) {
+          await deliver(agent, { reply: last.text.trim(), prompt: prompt?.prompt ?? '', dispatched: prompt?.dispatched ?? false })
+          if (prompt?.task) this.reported.add(prompt.task)
+        }
+        this.seen.set(id, next)
+      } catch {
+        // Retry transient reads independently so a sleeping terminal cannot block other chats.
+      }
+    }
+    this.ready = true
+  }
 }

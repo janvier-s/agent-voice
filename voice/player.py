@@ -367,7 +367,13 @@ def _hold_while_paused(out, clip, on_pause):
     return None
 
 
-def _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, on_pause=None):
+def _word_index(count, position, sent, tempo, ahead, rate, size):
+    """Estimate audible input bytes after subtracting the player's queued output."""
+    audible = position + (sent - max(0, ahead) * rate * 2) * tempo
+    return min(count - 1, max(0, int(audible * count / size)))
+
+
+def _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, on_pause=None, on_position=None):
     """Play one sentence. A speed or volume change re-renders the rest of it from the exact
     sample reached, so nothing is skipped or repeated. Returns an end reason, or None."""
     rate = out.sample_rate
@@ -389,6 +395,8 @@ def _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, on_pause=None):
                 return move
             out.write(rendered[sent:sent + block])
             sent = min(len(rendered), sent + block)
+            if on_position:
+                on_position(position, sent, tempo, out.ahead())
             reason = _hold_while_paused(out, clip, on_pause)
             if reason:
                 return reason
@@ -519,10 +527,26 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
                     store.write_status("playback", info)
 
             progress = _progress(speech, played + 1)
+            words = len(speech.lines[played].split()) if status and status.get("preview") and played < len(speech.lines) else 0
+            if words:
+                progress["wordIndex"] = 0
+            last_update = time.monotonic()
+
+            def position_changed(position, sent, tempo, ahead):
+                nonlocal last_update
+                if not isinstance(ahead, (int, float)):
+                    return
+                word = _word_index(words, position, sent, tempo, ahead, speech.sample_rate, len(pcm))
+                now = time.monotonic()
+                if word > progress["wordIndex"] and now - last_update >= 0.15:
+                    progress["wordIndex"] = word
+                    last_update = now
+                    report()
+
             report(store.paused_pid() == os.getpid())
             reason = _hold_while_paused(out, clip, report)
             if not reason:
-                reason = _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, report)
+                reason = _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, report, position_changed if words else None)
             if isinstance(reason, int):
                 played = reason - 1
                 played_seconds = -1

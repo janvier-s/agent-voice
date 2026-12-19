@@ -93,6 +93,7 @@ def write_status(kind, data):
         if kind == "playback" and ("lines" in data or "preview" in data):
             with state_lock():
                 if not load_state().get("record_history", True):
+                    payload.pop("wordIndex", None)
                     payload.pop("lines", None)
                     payload.pop("preview", None)
                 _publish_status(kind, payload)
@@ -262,6 +263,7 @@ def update_state(updates):
             # Drop even a paused transcript without transferring ownership to the settings process.
             status = read_status("playback")
             if "lines" in status or "preview" in status:
+                status.pop("wordIndex", None)
                 status.pop("lines", None)
                 status.pop("preview", None)
                 _publish_status("playback", status)

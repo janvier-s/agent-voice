@@ -103,3 +103,60 @@ class LocalVoiceTests(unittest.TestCase):
                 local_voices.os, "name", "posix"), patch.object(local_voices, "espeak", return_value="espeak-ng"), patch.object(
                 local_voices, "run", return_value=b"header\n 5 en-us M English_US gmw/en-US\n"):
             self.assertEqual(list(local_voices.system_voices()), [("gmw/en-US", "English US", "en-US")])
+
+    def test_capture_is_private_and_deduplicates_interleaved_hooks(self):
+        import io
+        import json
+        import speak_response as sr
+
+        def send(**data):
+            with patch.object(sr.sys, "stdin", io.StringIO(json.dumps(data))):
+                sr.hook_mode()
+
+        with patch.object(store, "HISTORY", store.HERE / "history"), patch.object(player, "spawn_worker") as spawn:
+            store.update_state({"focused_workspace_only": False})
+            with patch.dict(os.environ, {}, clear=True):
+                send(last_assistant_message="First reply", lastUserInput="First prompt")
+                send(last_assistant_message="Second reply", lastUserInput="Worker task", background=True,
+                     orcaCapture=True, messageID="worker:2")
+                send(last_assistant_message="First reply", lastUserInput="First prompt",
+                     orcaCapture=True, messageID="main:1")
+                send(last_assistant_message="Second reply", lastUserInput="Worker task")
+                self.assertEqual(spawn.call_count, 1)
+                self.assertEqual([e["text"] for e in store.load_history()],
+                                 ["First prompt", "First reply", "Worker task", "Second reply"])
+                store.update_state({"record_history": False, "focused_workspace_only": True})
+                send(last_assistant_message="Private reply", lastUserInput="Private prompt",
+                     workspaceId="other", orcaCapture=True, messageID="main:2")
+                self.assertEqual(spawn.call_count, 1)
+                self.assertNotIn("Private", store.HISTORY.read_text() + store.STATE.read_text())
+
+    def test_word_index_tracks_speed_and_output_lead(self):
+        self.assertEqual(player._word_index(10, 0, 1000, 1, 0.5, 1000, 10000), 0)
+        self.assertEqual(player._word_index(10, 2000, 3000, 2, 0.5, 1000, 10000), 6)
+        self.assertEqual(player._word_index(10, 0, 10000, 1, 0, 1000, 10000), 9)
+
+    def test_timed_word_updates_are_throttled_and_transcript_only(self):
+        for private in [False, True]:
+            speech = engines.Speech()
+            speech.sample_rate = 1000
+            speech.lines = [" ".join(["word"] * 20)]
+            speech.put(b"12" * 2000)
+            speech.finish()
+            output = Mock(sample_rate=1000)
+            output.ahead.return_value = 0.3
+            clock = [0.0]
+            updates = []
+            output.write.side_effect = lambda _: clock.__setitem__(0, clock[0] + 0.1)
+            with patch.object(player, "_Output", return_value=output), patch.object(player, "_wait_for_exit"), \
+                    patch.object(player.time, "monotonic", side_effect=lambda: clock[0]), \
+                    patch.object(store, "write_status", side_effect=lambda kind, data: updates.append(data)):
+                player._play("", "", Mock(), speech, store.DEFAULT_RATE, {"preview": "" if private else "word"})
+            indices = [row["wordIndex"] for row in updates if "wordIndex" in row]
+            if private:
+                self.assertEqual(indices, [])
+            else:
+                self.assertEqual(indices[0], 0)
+                self.assertIn(indices[-1], [16, 17])
+                self.assertLessEqual(len(indices), 11)
+                self.assertTrue(all("lines" in row for row in updates))

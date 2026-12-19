@@ -5,6 +5,12 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type SpeakResult } from './protocol'
 import { PIPER_PREFIX, RATES, VOICES, isLocal } from './voices'
 import {
+  AgentCapture,
+  localAgents,
+  type OrcaAgent,
+  type Turn,
+  type WorkerRow,
+  type TaskRow,
   SETTING_KEYS,
   defaultVoiceDir,
   SYNCED_KEYS,
@@ -482,6 +488,77 @@ async function labelledHistory(orca: OrcaWorkerApi, voiceDir: string): Promise<H
   })
 }
 
+function watchAgents(orca: OrcaWorkerApi, sync: StateSync) {
+  let capture = new AgentCapture()
+  let running = false
+  let warned = false
+  let workerWarning = false
+  let stopped = false
+  async function poll() {
+    if (running || stopped) return
+    const dir = sync.dir
+    const settings = sync.current
+    if (!settings || (!settings.enabled && !settings.record_history)) {
+      capture = new AgentCapture()
+      return
+    }
+    running = true
+    try {
+      const { agents } = await localAgents<{ agents: OrcaAgent[] }>(['agent', 'list'])
+      if (stopped || dir !== sync.dir) return
+      const deliver = async (agent: OrcaAgent, turn: Turn) => {
+        const openCode = /^opencode/i.test(agent.agent)
+        if (stopped || (openCode && !sync.current?.opencode_integration)) return
+        const rows = await orca.host.call('workspace.list', { includeStatus: false })
+        const path = agent.worktreeId?.split('::').slice(1).join('::')
+        const workspace = rows.workspaces.find(w => w.id === agent.worktreeId || (path && path === w.path))
+        if (stopped || dir !== sync.dir) return
+        const input = JSON.stringify({
+          source: openCode ? 'opencode' : 'orca',
+          orcaCapture: true,
+          sessionID: agent.orcaSessionId,
+          messageID: agent.orcaSessionId + ':' + agent.updatedAt,
+          last_assistant_message: turn.reply,
+          lastUserInput: turn.prompt,
+          background: turn.dispatched,
+          cwd: workspace?.path || path || '',
+          workspaceId: workspace?.id || agent.worktreeId
+        })
+        const result = await runSpeakScript(dir, ['--capture'], { input })
+        if (result.code !== 0) throw new Error('Capture failed')
+      }
+      try {
+        const { workers } = await localAgents<{ workers: WorkerRow[] }>(['orchestration', 'worker-list', '--full'])
+        await capture.workers(workers, async run => {
+          const result = await localAgents<{ tasks: TaskRow[] }>(
+            ['orchestration', 'task-list', '--run', run, '--full'])
+          return result.tasks
+        }, deliver)
+        workerWarning = false
+      } catch {
+        if (!workerWarning) orca.log('Orca worker reports unavailable. Continuing with agent transcripts.')
+        workerWarning = true
+      }
+      await capture.scan(agents, id => localAgents(['agent', 'read', 'orca_session_id:' + id, '--limit', '100']), deliver)
+      warned = false
+    } catch {
+      if (!warned) orca.log('Cannot list local Orca agents. Check that orca agent list works on this host.')
+      warned = true
+    } finally {
+      running = false
+    }
+  }
+  const timer = setInterval(() => void poll(), 3000)
+  timer.unref?.()
+  void poll()
+  return () => {
+    stopped = true
+    clearInterval(timer)
+  }
+}
+
+let stopCapture: (() => void) | null = null
+
 let active: StateSync | null = null
 let feed: ActivityFeed | null = null
 
@@ -491,6 +568,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const activity = new ActivityFeed(orca, () => sync.dir)
   feed = activity
   await sync.schedule().catch(() => {})
+  stopCapture = watchAgents(orca, sync)
   activity.start()
   void activity.discover()
   orca.settings.onDidChange(() => void sync.schedule())
@@ -528,6 +606,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   orca.panels.handle('voice.prepareUninstall', async (input) => {
     if (input?.confirm !== true) return { ok: false, message: 'Confirm cleanup before uninstalling.' }
+    stopCapture?.()
     return sync.prepareUninstall()
   })
   orca.panels.handle('voice.test', testVoice)
@@ -573,6 +652,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 }
 
 export function deactivate(): void {
+  stopCapture?.()
+  stopCapture = null
   active?.dispose()
   active = null
   feed?.dispose()
