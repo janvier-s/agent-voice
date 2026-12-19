@@ -605,3 +605,49 @@ test('heard position fields reach the voiceActivity storage key unchanged', asyn
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
+
+test('play-pause, previous and next commands act on the current read', async () => {
+  const dir = stateDir('agent-voice-transport-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  try {
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    // Stand in for the Python side: log each call and answer like it does.
+    writeFileSync(join(dir, 'speak_response.py'), [
+      'import json, sys',
+      'open(sys.argv[0] + ".calls", "a").write(json.dumps(sys.argv[1:]) + "\\n")',
+      'print({"--pause": "Paused.", "--resume": "Resumed.", "--seek": "Moved."}.get(sys.argv[1], "Reading the latest reply."))'
+    ].join('\n'), 'utf8')
+    const calls = () => existsSync(join(dir, 'speak_response.py.calls'))
+      ? readFileSync(join(dir, 'speak_response.py.calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[])
+        .filter(call => !['--prepare', '--voices'].includes(call[0]))  // background setup calls
+      : []
+    const status = (playback: Record<string, unknown>) =>
+      writeFileSync(join(dir, '.voice-status.json'), JSON.stringify({ pid: process.pid, ...playback }), 'utf8')
+
+    status({ phase: 'idle' })
+    assert.equal(await worker.command('agent-voice.previous'), 'Nothing is playing.')
+    assert.equal(await worker.command('agent-voice.next'), 'Nothing is playing.')
+    assert.deepEqual(calls(), [])
+    assert.equal(await worker.command('agent-voice.play-pause'), 'Reading the latest reply.')
+    assert.deepEqual(calls(), [['--speak-history', 'assistant']])
+
+    status({ phase: 'loading' })
+    assert.equal(await worker.command('agent-voice.play-pause'), 'Preparing.')
+    assert.equal(calls().length, 1)
+
+    status({ phase: 'playing', sentence: 2, sentences: 5, paused: false })
+    assert.equal(await worker.command('agent-voice.play-pause'), 'Paused.')
+    status({ phase: 'playing', sentence: 2, sentences: 5, paused: true })
+    assert.equal(await worker.command('agent-voice.play-pause'), 'Resumed.')
+    assert.equal(await worker.command('agent-voice.previous'), 'Moved.')
+    assert.equal(await worker.command('agent-voice.next'), 'Moved.')
+    await worker.request('voice.previous')
+    await worker.request('voice.next')
+    const seen = calls().slice(1)
+    assert.deepEqual(seen, [['--pause'], ['--resume'], ['--seek', '-1'], ['--seek', '1'], ['--seek', '-1'], ['--seek', '1']])
+    assert.equal(worker.refusals.length, 0)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})

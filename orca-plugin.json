@@ -2,13 +2,16 @@
   "manifestVersion": 2,
   "id": "agent-voice",
   "name": "AgentVoice",
-  "version": "1.25.8",
+  "version": "1.25.10",
   "icon": "images/icon.png",
   "license": "MIT",
-  "description": "Reads AI agent replies aloud in Orca with Piper, Kokoro, system voices or online Microsoft Edge voices, including automatic OpenCode 1/2 readback, replay of recent replies and prompts, and clipboard selection readback. Sidebar panel for language, voice, speed and volume, plus status bar toggle and hotkeys.",
+  "description": "Hear your coding agents' replies read aloud while you keep working, in natural voices that run offline or online. Follow along word by word, click any sentence to jump there, and replay anything from History.",
   "author": {
-    "name": "Janvier"
+    "name": "Janvier",
+    "url": "https://github.com/janvier-s"
   },
+  "repository": "https://github.com/janvier-s/agent-voice",
+  "homepage": "https://github.com/janvier-s/agent-voice#readme",
   "engines": {
     "orca": ">=1.4.300"
   },
@@ -62,17 +65,67 @@
         "id": "agent-voice.read-last-user",
         "title": "AgentVoice: Read Last Prompt",
         "when": "global"
+      },
+      {
+        "id": "agent-voice.play-pause",
+        "title": "AgentVoice: Play or Pause",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.previous",
+        "title": "AgentVoice: Previous Sentence",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.next",
+        "title": "AgentVoice: Next Sentence",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.play-pause",
+        "title": "AgentVoice: Play or Pause",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.previous",
+        "title": "AgentVoice: Previous Sentence",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.next",
+        "title": "AgentVoice: Next Sentence",
+        "when": "global"
       }
     ],
     "keybindings": [
       {
-        "command": "agent-voice.toggle",
-        "key": "Mod+Alt+V",
+        "command": "agent-voice.play-pause",
+        "key": "Mod+Alt+K",
         "when": "global"
       },
       {
         "command": "agent-voice.stop",
-        "key": "Mod+Alt+X",
+        "key": "Mod+Alt+Shift+K",
+        "when": "global"
+      },
+      {
+        "command": "agent-voice.previous",
+        "key": "Mod+Alt+Comma",
+        "when": "global"
+      },
+      {
+        "command": "agent-voice.next",
+        "key": "Mod+Alt+Period",
+        "when": "global"
+      },
+      {
+        "command": "agent-voice.read-last-reply",
+        "key": "Mod+Alt+Shift+R",
+        "when": "global"
+      },
+      {
+        "command": "agent-voice.read-last-user",
+        "key": "Mod+Alt+U",
         "when": "global"
       },
       {
@@ -81,13 +134,8 @@
         "when": "global"
       },
       {
-        "command": "agent-voice.read-last-reply",
-        "key": "Mod+Alt+R",
-        "when": "global"
-      },
-      {
-        "command": "agent-voice.read-last-user",
-        "key": "Mod+Alt+U",
+        "command": "agent-voice.toggle",
+        "key": "Mod+Alt+V",
         "when": "global"
       }
     ],
@@ -98,7 +146,7 @@
         "icon": "play",
         "tone": "success",
         "alignment": "right",
-        "tooltip": "Toggle AgentVoice readback (Ctrl+Alt+V)",
+        "tooltip": "Toggle AgentVoice readback (Ctrl+Alt+V, Cmd+Option+V on macOS)",
         "command": "agent-voice.toggle"
       },
       {
@@ -107,7 +155,7 @@
         "icon": "stop",
         "tone": "neutral",
         "alignment": "right",
-        "tooltip": "Silence current voice playback (Ctrl+Alt+X)",
+        "tooltip": "Silence current voice playback (Ctrl+Alt+Shift+K, Cmd+Option+Shift+K on macOS)",
         "command": "agent-voice.stop"
       }
     ],
@@ -220,7 +268,7 @@
         "id": "agent-voice",
         "title": "AgentVoice",
         "icon": {
-          "path": "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z M16 9a5 5 0 0 1 0 6 M19.364 18.364a9 9 0 0 0 0-12.728",
+          "path": "M2 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0 M7.6 9.3v5.4l4.2-2.7z M17.6 9a4.5 4.5 0 0 1 0 6 M20 6.5a8 8 0 0 1 0 11",
           "viewBox": "0 0 24 24",
           "mode": "stroke"
         },
@@ -230,5 +278,35 @@
     ]
   },
   "publisher": "janvier-s",
-  "repository": "https://github.com/janvier-s/agent-voice"
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "The AgentVoice panel reading a reply aloud, the current sentence lit up and the spoken word marked, beside the headline Hear what your agents say"
+  },
+  "screenshots": [
+    {
+      "path": "images/screenshot-1-player.png",
+      "alt": "Close-up of the transcript with the sentence being read highlighted and the current word marked, above the round play button and player controls",
+      "caption": "Follow along word by word"
+    },
+    {
+      "path": "images/screenshot-2-controls.png",
+      "alt": "Two light theme panels, one with the speed popup open and one with the voice popup showing engine, language and voice",
+      "caption": "Speed, volume and voice popups"
+    },
+    {
+      "path": "images/screenshot-3-history.png",
+      "alt": "History page listing recent agent replies and prompts from several workspaces, each with a play button",
+      "caption": "Replay any reply from History"
+    },
+    {
+      "path": "images/screenshot-4-voices.png",
+      "alt": "Settings page with the voice picker and options such as current workspace only and skip background runs",
+      "caption": "Pick a voice and set it up your way"
+    },
+    {
+      "path": "images/screenshot-5-themes.png",
+      "alt": "The same panel side by side in a light theme and a dark theme",
+      "caption": "Matches light and dark themes"
+    }
+  ]
 }

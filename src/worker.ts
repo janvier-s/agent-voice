@@ -688,6 +688,23 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   orca.commands.register('agent-voice.speak-selection', async () => (await speakSelection()).message)
   orca.commands.register('agent-voice.read-last-reply', async () => (await speakLast('assistant')).message)
   orca.commands.register('agent-voice.read-last-user', async () => (await speakLast('user')).message)
+  // Transport hotkeys: they act on the current read only, and never start one except play-pause.
+  orca.commands.register('agent-voice.play-pause', async () => {
+    const playback = readVoiceStatus(sync.dir).playback
+    if (playback.phase === 'loading') return 'Preparing.'
+    if (playback.phase === 'playing') {
+      return playback.paused
+        ? (await speak(sync.dir, ['--resume'], 'Resumed.')).message
+        : (await speak(sync.dir, ['--pause'], 'Paused.')).message
+    }
+    return (await speakLast('assistant')).message
+  })
+  const step = async (delta: '-1' | '1', done: string) =>
+    readVoiceStatus(sync.dir).playback.phase === 'playing'
+      ? (await speak(sync.dir, ['--seek', delta], done)).message
+      : 'Nothing is playing.'
+  orca.commands.register('agent-voice.previous', () => step('-1', 'Previous sentence.'))
+  orca.commands.register('agent-voice.next', () => step('1', 'Next sentence.'))
 }
 
 export function deactivate(): void {
