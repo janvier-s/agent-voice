@@ -209,10 +209,146 @@ def is_bot_turn(data):
     return is_bot_message(data.get("lastUserInput") or data.get("last_user_input") or "")
 
 
-def to_prose(md, keep_code=False, read_links=False):
+# Tables: heard as a short mention by default ("A table with 3 rows."), or row by row as
+# comma separated cells (header left out) with "Read tables aloud". Pipes, dashes and box
+# characters are never read.
+_PIPE_RULE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_BOX_RULE = re.compile(r"^\s*[+\-=_:|\u2500-\u257f\s]+$")
+_BOX_BAR = "|\u2502\u2503\u2551"
+_HTML_TABLE = re.compile(r"<table\b.*?</table\s*>", re.IGNORECASE | re.DOTALL)
+_HTML_ROW = re.compile(r"<tr\b.*?(?:</tr\s*>|(?=<tr\b)|\Z)", re.IGNORECASE | re.DOTALL)
+_HTML_CELL = re.compile(r"<t([dh])\b[^>]*>(.*?)(?:</t[dh]\s*>|(?=<t[dh]\b)|\Z)", re.IGNORECASE | re.DOTALL)
+
+
+def _pipe_cells(line):
+    line = line.strip()
+    if line[:1] in _BOX_BAR:
+        line = line[1:]
+    if line[-1:] in _BOX_BAR:
+        line = line[:-1]
+    return [c.strip() for c in re.split("[" + re.escape(_BOX_BAR) + "]", line)]
+
+
+def _is_box_rule(line):
+    """A border line: dashes, pluses, box drawing characters, with at least a few of them."""
+    return bool(_BOX_RULE.match(line)) and len(re.findall(r"[-=_\u2500-\u257f]", line)) >= 3
+
+
+def _is_pipe_row(line):
+    stripped = line.strip()
+    return stripped.count("|") + sum(stripped.count(c) for c in _BOX_BAR[1:]) >= 1 and stripped[:1] in _BOX_BAR \
+        or stripped.count("|") >= 2
+
+
+def _columns(line):
+    """Cells of a tab- or space-aligned row (two or more spaces between cells)."""
+    line = line.strip()
+    if "\t" in line:
+        return [c.strip() for c in line.split("\t") if c.strip()]
+    return [c.strip() for c in re.split(r" {2,}", line) if c.strip()]
+
+
+def _table_text(header, rows, read_tables):
+    rows = [r for r in rows if any(c.strip(" -\u2013\u2014") for c in r)]
+    if not read_tables:
+        n = len(rows)
+        return f"A table with {n} row{'' if n == 1 else 's'}." if n else ""
+    spoken = []
+    for row in rows:
+        cells = [re.sub(r"\s+", " ", c).strip() for c in row]
+        cells = [c for c in cells if c and c.strip(" -\u2013\u2014")]
+        if cells:
+            spoken.append(", ".join(c.rstrip(".") for c in cells) + ".")
+    return "\n".join(spoken)
+
+
+def _tables_in_lines(lines, read_tables):
+    out = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        # Pipe table: a header row, a --- rule, then rows. Without a rule, three or more rows
+        # that start or end with a bar (ASCII or box drawing tables) also count.
+        if _is_pipe_row(line) and i + 1 < n and _PIPE_RULE.match(lines[i + 1]) and "|" in lines[i + 1] + line:
+            rows = []
+            j = i + 2
+            while j < n and lines[j].strip() and (_is_pipe_row(lines[j]) or _is_box_rule(lines[j])):
+                if not _is_box_rule(lines[j]):
+                    rows.append(_pipe_cells(lines[j]))
+                j += 1
+            out.append(_table_text(_pipe_cells(line), rows, read_tables))
+            i = j
+            continue
+        if _is_box_rule(line) or (line.strip()[:1] in _BOX_BAR and _is_pipe_row(line)):
+            j = i
+            block = []
+            while j < n and lines[j].strip() and (_is_box_rule(lines[j]) or (lines[j].strip()[:1] in _BOX_BAR and _is_pipe_row(lines[j]))):
+                block.append(lines[j])
+                j += 1
+            rows = [_pipe_cells(b) for b in block if not _is_box_rule(b)]
+            rules = [b for b in block if _is_box_rule(b)]
+            if rows and (rules or len(rows) >= 3) and len(block) >= 2:
+                # A rule right after the first row marks it as the header.
+                header_rule = len(block) > 1 and not _is_box_rule(block[0]) and _is_box_rule(block[1]) or \
+                    len(block) > 2 and _is_box_rule(block[0]) and _is_box_rule(block[2])
+                out.append(_table_text(rows[0], rows[1:] if header_rule else rows, read_tables))
+                i = j
+                continue
+        # Tab or space aligned columns: three or more lines (two with tabs) of the same number
+        # of cells, at least two each.
+        cols = _columns(line) if ("\t" in line or re.search(r"\S {2,}\S.* {2,}\S|\S {2,}\S", line.strip())) else []
+        if len(cols) >= 2:
+            j = i
+            block = []
+            while j < n and lines[j].strip():
+                c = _columns(lines[j])
+                if len(c) != len(cols) or not ("\t" in lines[j] or re.search(r"\S {2,}\S", lines[j].strip())):
+                    break
+                block.append(c)
+                j += 1
+            tabs = "\t" in line
+            if len(block) >= (2 if tabs else 3) and (tabs or len(cols) >= 2 and all(len(" ".join(b)) < 160 for b in block)):
+                out.append(_table_text(block[0], block[1:], read_tables))
+                i = j
+                continue
+        out.append(line)
+        i += 1
+    return out
+
+
+def _html_tables(text, read_tables):
+    def table(match):
+        rows = []
+        header = None
+        for row in _HTML_ROW.findall(match.group(0)):
+            cells = _HTML_CELL.findall(row)
+            if not cells:
+                continue
+            values = [re.sub(r"<[^>]+>", " ", c[1]).strip() for c in cells]
+            if header is None and all(kind.lower() == "h" for kind, _ in cells):
+                header = values
+                continue
+            rows.append(values)
+        return "\n" + _table_text(header or [], rows, read_tables) + "\n"
+    return _HTML_TABLE.sub(table, text)
+
+
+def spoken_tables(md, read_tables=False):
+    """Replace tables outside code blocks with a mention, or with their rows read as cells."""
+    parts = re.split(r"(```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z))", md, flags=re.DOTALL)
+    for k in range(0, len(parts), 2):  # even parts are outside code blocks
+        text = _html_tables(parts[k], read_tables)
+        parts[k] = "\n".join(_tables_in_lines(text.split("\n"), read_tables))
+    return "".join(parts)
+
+
+def to_prose(md, keep_code=False, read_links=False, read_tables=False):
     """Make markdown speakable. Code gets a short mention, paths are cut to their file name,
     and links, commit hashes, IDs, arrows and emoji are left out (links and IDs stay when
-    `read_links`). A line holding only links or files, or only links to a local page, is skipped."""
+    `read_links`). A line holding only links or files, or only links to a local page, is skipped.
+    Tables become a short mention, or their rows when `read_tables`."""
+    md = spoken_tables(md, read_tables)
     if keep_code:
         t = re.sub(r"```[^\n]*\n?", " ", md)
         t = t.replace("```", " ")

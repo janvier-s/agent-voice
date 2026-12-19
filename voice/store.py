@@ -67,6 +67,7 @@ DEFAULT_STATE = {
     "read_links_and_ids": False,
     "announce_workspace": True,
     "read_when_hidden": False,
+    "read_tables": False,
     "panel_hidden": False,
     "last_hash": "",
 }

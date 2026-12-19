@@ -24,6 +24,8 @@ export type VoiceState = {
   announce_workspace: boolean
   /** Keep reading new replies aloud while the AgentVoice panel is not showing. */
   read_when_hidden: boolean
+  /** Read table rows aloud instead of a short "A table with N rows." */
+  read_tables: boolean
   last_hash: string
   /**
    * Written by the worker, never by settings: the panel is not showing, so automatic reading
@@ -48,7 +50,8 @@ export const SETTING_KEYS: { [K in keyof SyncedState]: string } = {
   focused_workspace_only: 'focusedWorkspaceOnly',
   read_links_and_ids: 'readLinksAndIds',
   announce_workspace: 'announceWorkspace',
-  read_when_hidden: 'readWhenSidebarHidden'
+  read_when_hidden: 'readWhenSidebarHidden',
+  read_tables: 'readTables'
 }
 export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 
@@ -73,6 +76,7 @@ export const DEFAULT_STATE: VoiceState = {
   read_links_and_ids: false,
   announce_workspace: true,
   read_when_hidden: false,
+  read_tables: false,
   last_hash: '',
   panel_hidden: false
 }

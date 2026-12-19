@@ -855,3 +855,17 @@ test('the status bar click pauses, resumes or toggles auto-read by state', async
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
+
+test('the Read tables aloud switch syncs as readTables and defaults off', async () => {
+  const dir = stateDir('agent-voice-tables-', { ...main.DEFAULT_STATE, voice: 'system:Fixture', opencode_integration: false, focused_workspace_only: false })
+  try {
+    assert.equal(main.DEFAULT_STATE.read_tables, false)
+    assert.equal(main.SETTING_KEYS.read_tables, 'readTables')
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    assert.equal(host.data().settings.readTables, false)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})

@@ -87,8 +87,10 @@ def read_clipboard_text():
 
 def _cleaned(prose, keep_code=False):
     """Spoken text for `prose`, with the user's "Read links and IDs" choice applied."""
-    read_links = bool(store.load_state().get("read_links_and_ids", False))
-    return transcripts.to_prose(str(prose or ""), keep_code=keep_code, read_links=read_links)
+    state = store.load_state()
+    return transcripts.to_prose(str(prose or ""), keep_code=keep_code,
+                                read_links=bool(state.get("read_links_and_ids", False)),
+                                read_tables=bool(state.get("read_tables", False)))
 
 
 def speak_manual(prose, source="manual", entry="", clean=True, label="", start=1):

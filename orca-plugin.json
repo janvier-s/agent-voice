@@ -275,6 +275,13 @@
         "default": false
       },
       {
+        "key": "readTables",
+        "title": "Read tables aloud",
+        "description": "Read each table row as its cells. Off: a table is heard as \"A table with N rows.\"",
+        "type": "boolean",
+        "default": false
+      },
+      {
         "key": "voiceDir",
         "title": "Voice scripts folder",
         "description": "Directory holding .voice-state, reply history and the voice scripts (kept up to date by the plugin). Leave empty to use Orca's per-plugin data folder (plugins-data/<plugin>/voice), which survives plugin updates.",
