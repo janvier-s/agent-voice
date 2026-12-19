@@ -101,7 +101,8 @@ def spawn_worker(prose, source="hook", background=False, generation=None, cwd=""
     Voice and speed are read when the clip plays, so changes made while a reply waits in
     the queue apply to it.
     """
-    store.set_paused(None)  # a new read never starts paused
+    # No pause change here: clearing the pause flag would resume an older paused read. Every
+    # caller stops the previous read first (stop_previous also clears the pause).
     private = not store.load_state().get("record_history", True)
     if not private:
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
@@ -367,6 +368,10 @@ def _hold_while_paused(out, clip, on_pause):
         if not clip.live():
             return _end_reason(clip)
         out.silence(BLOCK_SECONDS)
+    if not clip.live():
+        # The pause ended because this read was stopped or replaced, not resumed: never
+        # publish it as playing again, so the panel shows the new read.
+        return _end_reason(clip)
     if paused and on_pause:
         on_pause(False)
     return None

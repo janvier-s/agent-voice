@@ -111,7 +111,7 @@ Speech is produced as whole sentences and played through a single ffplay as raw 
 
 Failures (Edge TTS errors, missing ffplay, crashes) are appended to `.voice-last-error.log` in the voice folder and kept (the file is size-capped); the hooks themselves always stay silent. `.voice-playback.log` records each clip's start, which engine read it, live speed and volume changes, synthesis timing, Piper setup, every stop with what triggered it (panel Stop button, Stop command or hotkey, readback turned off, a newer manual read, `voice.py`), and why each clip ended. Check it when a reply stops early.
 
-Automatic replies wait for the current clip instead of interrupting it. Each accepted reply captures its playback generation atomically. **Stop speaking** advances that generation, kills the current player, and prevents older queued workers from starting, even if they had not begun executing yet.
+A new automatic reply is always read: it replaces whatever is playing or paused, and that read is stopped for good, never resumed. Each accepted reply captures its playback generation atomically. **Stop speaking** advances that generation, kills the current player, and prevents older queued workers from starting, even if they had not begun executing yet.
 
 ## Development checks
 

@@ -910,7 +910,12 @@ class SpeakResponseTests(unittest.TestCase):
                 store.set_paused(4242)
                 with mock.patch.object(player.subprocess, "Popen"):
                     player.spawn_worker("Hello", source="manual")
+                self.assertEqual(store.paused_pid(), 4242)  # spawning alone never resumes a paused read
+                before = store.read_stop_generation()
+                with mock.patch.object(player.subprocess, "Popen"):
+                    self.assertTrue(sr.speak_manual("Hello"))  # a new read stops it instead
                 self.assertIsNone(store.paused_pid())
+                self.assertEqual(store.read_stop_generation(), before + 1)
                 store.write_status("playback", {"phase": "playing"})
                 self.assertTrue(player.pause())
                 self.assertEqual(store.paused_pid(), os.getpid())

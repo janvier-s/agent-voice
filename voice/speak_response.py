@@ -323,6 +323,10 @@ def hook_mode():
         generation = claim_response(data, prose, background)
         if generation is None:
             return
+        # A new reply is always heard: it replaces what is playing or paused, and that read
+        # (and anything queued behind it) is stopped for good, never resumed.
+        player.stop_previous(f"new {data.get('source') or 'hook'} reply")
+        generation = store.read_stop_generation()
         player.spawn_worker(
             prose,
             source=str(data.get("source") or "hook"),
