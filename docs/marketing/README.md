@@ -5,7 +5,7 @@ sample data. No real history, workspace names or paths appear in them.
 
 | File | What it shows |
 | --- | --- |
-| `images/icon.png` | Plugin icon, from `logo/bot-waves-app.svg` |
+| `images/icon.png` | Plugin icon, from `logo/bot-waves-no-ear-app.svg` |
 | `images/cover.png` | Hero: the panel reading a reply, word highlighted |
 | `images/screenshot-1-player.png` | Close-up of the transcript and player |
 | `images/screenshot-2-controls.png` | Speed and voice popups, light theme |
@@ -18,20 +18,19 @@ screenshots 1536 KB each and 8 MB together, icon 256 KB.
 
 ## Logo
 
-The mark is the Lucide `bot` icon (its exact head, antenna, ears and eyes, 2 px stroke, no mouth)
-with the sound waves of the Lucide `speech` icon outside the head on the right, centred at mouth
-level: the lower third of the head, below the eyes. Both are ISC licensed, Copyright (c) 2026 Lucide
-Icons and Contributors; see `logo/LICENSE-lucide.txt`. The marks are drawn in a 30 x 30 grid so the
-bot keeps its 24 px proportions with room for the waves. `logo/` holds two variations, each as a
-monochrome stroke icon (`<name>.svg`, `currentColor`), a 512 px app icon source (`<name>-app.svg`)
-and its PNG preview:
+The official mark is `bot-waves-no-ear`: the Lucide `bot` icon (its exact head, antenna, left ear
+and eyes, 2 px stroke, no mouth) without the right ear, with the sound waves of the Lucide `speech`
+icon outside the head on that side, centred at mouth level. Both are ISC licensed, Copyright (c)
+2026 Lucide Icons and Contributors; see `logo/LICENSE-lucide.txt`. The mark is drawn in a 30 x 30
+grid so the bot keeps its 24 px proportions with room for the waves.
 
-- `bot-waves` (in use, `images/icon.png`): the whole bot, both ears.
-- `bot-waves-no-ear`: the same mark without the right ear, the one on the wave side.
+- `logo/bot-waves-no-ear.svg`: monochrome stroke icon (`currentColor`).
+- `logo/bot-waves-no-ear-app.svg` and `.png`: the 512 px app icon, used as `images/icon.png`.
+- `logo/legibility.png`: both at 256, 128, 64, 32 and 16 px on light and dark.
 
-`logo/legibility.png` shows each app icon and stroke icon at 256, 128, 64, 32 and 16 px on light
-and dark. The panel tab icon in `orca-plugin.json` is Lucide `volume-2`, and the panel header
-uses Lucide `speech`.
+The panel header uses the same mark, inlined as `agent-voice` in `panel/icons.ts` with a slightly
+heavier stroke to match the other icons at 18 px. The sidebar tab icon in `orca-plugin.json` stays
+Lucide `volume-2`.
 
 ## How to regenerate
 

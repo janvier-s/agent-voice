@@ -2,10 +2,22 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
-## Unreleased
+## 1.25.18
+
+- New logo: the Lucide bot with sound waves at mouth level (Lucide, ISC), now the plugin icon and the mark at the top of the panel.
+- README rewritten: shortcuts, queue, hidden panel, what is left out, privacy and troubleshooting. Cover and screenshots updated.
+
+## 1.25.17
 
 - Up next: a play button on each waiting reply reads it now. Replies held for over 30 minutes are marked Waiting for you, and Skip is hidden when only those wait.
-- New plugin icon: the Lucide bot with the Lucide speech waves (ISC) beside its head at mouth level. Cover and screenshots updated, and they now show the current settings page.
+
+## 1.25.16
+
+- Replies that arrive while the panel is hidden now wait in Up next and play when it shows again, instead of going only to History. A read that was cut short goes on from its next sentence. Replies that waited over 30 minutes play only when you pick them.
+- Tables are mentioned with their number of rows instead of being read. Settings: Read tables aloud (off by default).
+- Command output, stack traces, diffs, file lists and config are replaced by a short mention. Settings: Skip technical output (on by default).
+- Secrets, long random strings and markdown clutter are never read.
+- One status bar item that shows what AgentVoice is doing; the stop button appears only while reading.
 
 ## 1.25.15
 
