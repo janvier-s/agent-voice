@@ -24,6 +24,7 @@
   --radius: var(--orca-radius, 0.5rem);
   --radius-lg: calc(var(--radius) + 6px);
   --tint: color-mix(in srgb, var(--primary) 12%, transparent);
+  --hover-tint: color-mix(in srgb, var(--fg) 6%, transparent);
   --tint-strong: color-mix(in srgb, var(--primary) 22%, transparent);
   --warn-bg: color-mix(in srgb, var(--danger) 9%, transparent);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -221,12 +222,15 @@ h2 { margin: 0; }
   margin: 0 0 2px;
   padding: 3px 6px;
   border-radius: calc(var(--radius) + 2px);
-  color: var(--muted-fg);
+  color: var(--fg);
   cursor: pointer;
-  transition: background 220ms var(--ease), color 220ms var(--ease);
+  transition: background 220ms var(--ease);
 }
-.line:hover { color: var(--fg); }
-.line.current { background: var(--tint); color: var(--fg); }
+/* Rows look the same idle and while reading; only the tints change, so nothing moves. */
+.line:hover, .line:focus-visible { background: var(--hover-tint); }
+.line:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.line.current { background: var(--tint); }
+.line.current:hover { background: color-mix(in srgb, var(--primary) 16%, transparent); }
 /* The heard word: a background tint only, so no text moves. */
 ::highlight(av-word) { background-color: var(--tint-strong); color: inherit; }
 

@@ -352,18 +352,51 @@ export function playerView(activity: Activity, history: readonly HistoryEntry[],
 
 export type TranscriptView =
   | {
-      mode: 'reading'
-      title: string
+      /** One look for the latest saved reply and for what is being read: sentence rows. */
+      mode: 'lines'
+      /** "Latest saved reply", "Now reading", "Paused" or "Getting ready". */
+      label: string
+      /** Workspace and relative time of the entry, else what is being read. */
+      meta: string
       lines: string[]
-      /** Zero-based line being read. */
-      current: number
+      /** True while these lines are the ones playing: clicks seek instead of starting a read. */
+      reading: boolean
+      /** Zero-based line being read, or null when idle. */
+      current: number | null
       /** Real word timing only; null means show the sentence cue alone. */
       word: { start: number; end: number } | null
       pid: number | null
+      entry: HistoryEntry | null
     }
-  | { mode: 'latest'; title: string; text: string; entry: HistoryEntry }
-  | { mode: 'preview'; title: string; text: string }
+  | { mode: 'preview'; label: string; meta: string; text: string }
   | { mode: 'empty'; text: string }
+
+/**
+ * Sentence rows for a saved reply when the worker has not given its own: paragraphs and lines
+ * first, then a break after . ! ? or an ellipsis that is followed by a space.
+ */
+export function splitSentences(text: string): string[] {
+  return plainText(text)
+    .split(/\n+/)
+    .flatMap((paragraph) => paragraph.replace(/\s+/g, ' ').trim().split(/(?<=[.!?\u2026]["'\u201d\u2019)\]]*)\s+/))
+    .map((line) => line.trim())
+    .filter(Boolean)
+}
+
+/** Markdown markers a person would not read aloud: emphasis, code ticks, headings, bullets, link targets. */
+export function plainText(text: string): string {
+  return text
+    .replace(/```[^\n]*\n?/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/(\*\*|__)(.+?)\1/g, '$2')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/^[ \t]*(#{1,6}|[-*+]|\d+[.)])[ \t]+/gm, '')
+}
+
+export function entryMeta(entry: HistoryEntry | null | undefined, now: number): string {
+  if (!entry) return ''
+  return [entry.workspace, entry.timestamp ? relativeTime(entry.timestamp, now) : ''].filter(Boolean).join(' \u00b7 ')
+}
 
 /** Character range of word `index` among `line`'s whitespace-separated words. */
 export function wordRange(line: string, index: number | undefined): { start: number; end: number } | null {
@@ -378,33 +411,70 @@ export function wordRange(line: string, index: number | undefined): { start: num
   return null
 }
 
-export function transcriptView(activity: Activity, history: readonly HistoryEntry[], config: Config, pending: Pending): TranscriptView {
+export function transcriptView(
+  activity: Activity,
+  history: readonly HistoryEntry[],
+  config: Config,
+  pending: Pending,
+  now = Date.now(),
+  known: Readonly<Record<string, readonly string[]>> = {}
+): TranscriptView {
   const playback = activity.playback
   if (playback.phase === 'playing' && playback.lines?.length) {
     const current = Math.min(Math.max((playback.sentence ?? 1) - 1, 0), playback.lines.length - 1)
+    const entry = playback.entry ? history.find((e) => e.id === playback.entry) ?? null : null
     return {
-      mode: 'reading',
-      title: playbackTitle(playback, history),
+      mode: 'lines',
+      label: playback.paused ? 'Paused' : 'Now reading',
+      meta: entryMeta(entry, now) || playbackTitle(playback, history),
       lines: playback.lines,
+      reading: true,
       current,
       word: wordRange(playback.lines[current], playback.wordIndex),
-      pid: playback.pid ?? null
+      pid: playback.pid ?? null,
+      entry
+    }
+  }
+  const preparing = isPreparing(activity, pending)
+  const last = history.find((e) => e.role === 'assistant')
+  // The latest reply stays on screen while a read of it gets ready, so nothing jumps.
+  const asked = pending?.entry ?? activity.requested?.entry ?? playback.entry ?? null
+  if (last && config.recordHistory && (!preparing || asked === last.id)) {
+    const lines = known[last.id]?.length ? [...known[last.id]] : splitSentences(last.text)
+    return {
+      mode: 'lines',
+      label: preparing ? 'Getting ready' : 'Latest saved reply',
+      meta: entryMeta(last, now),
+      lines,
+      reading: false,
+      current: null,
+      word: null,
+      pid: null,
+      entry: last
     }
   }
   if ((playback.phase === 'playing' || playback.phase === 'loading') && playback.preview) {
-    return { mode: 'preview', title: playbackTitle(playback, history), text: playback.preview }
+    return { mode: 'preview', label: 'Now reading', meta: playbackTitle(playback, history), text: playback.preview }
   }
-  const last = history.find((e) => e.role === 'assistant')
-  if (last && config.recordHistory && !isPreparing(activity, pending)) {
-    return { mode: 'latest', title: 'Latest saved reply', text: last.text, entry: last }
-  }
-  if (isPreparing(activity, pending)) return { mode: 'empty', text: 'Preparing speech…' }
+  if (preparing) return { mode: 'empty', text: 'Preparing speech\u2026' }
   return {
     mode: 'empty',
     text: config.recordHistory
       ? 'New agent replies appear here.'
       : 'Turn on Save history to see new replies here, or use the buttons above.'
   }
+}
+
+/** What a click on row `index` (zero based) of an idle transcript asks the worker for. */
+export type StartRead =
+  | { kind: 'entry'; id: string; startSentence?: number }
+  | { kind: 'text'; text: string; label: string }
+
+export function startFrom(entry: HistoryEntry, lines: readonly string[], index: number, workerLines: boolean): StartRead {
+  if (index <= 0) return { kind: 'entry', id: entry.id }
+  // The worker's own rows can start mid-reply; a local split can only read the rest as text.
+  if (workerLines) return { kind: 'entry', id: entry.id, startSentence: index + 1 }
+  return { kind: 'text', text: lines.slice(index).join(' '), label: entry.workspace ?? 'Agent reply' }
 }
 
 // ---------- autoscroll ----------

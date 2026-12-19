@@ -482,14 +482,40 @@ let readingPid: number | null = null
 let following = true
 let lastProgrammatic = 0
 let currentLine = -1
-let currentMode: M.TranscriptView['mode'] = 'empty'
+/** The transcript as last drawn; clicks and the scroll logic read it. */
+let shown: M.TranscriptView = { mode: 'empty', text: '' }
+const isReading = () => shown.mode === 'lines' && shown.reading
 const highlights = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights
 const HighlightCtor = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight
 
+/** Sentence rows the worker gave for a history entry (`voice.transcript`), so idle rows match reading. */
+const workerLines: Record<string, string[]> = {}
+let transcriptSupported: boolean | null = null
+let askedLinesFor = ''
+
+function ensureWorkerLines(entry: HistoryEntry): void {
+  if (transcriptSupported === false) return
+  const key = `${entry.id}:${config.readLinksAndIds}`
+  if (askedLinesFor === key) return
+  askedLinesFor = key
+  orca.plugin.request('voice.transcript', { id: entry.id })
+    .then((answer) => {
+      const a = answer as { ok?: boolean; lines?: unknown } | null
+      transcriptSupported = true
+      if (a?.ok && Array.isArray(a.lines)) {
+        workerLines[entry.id] = a.lines.filter((l): l is string => typeof l === 'string')
+        render()
+      }
+    })
+    .catch((error: { code?: string }) => {
+      if (error?.code === 'unknown_method') transcriptSupported = false
+      else askedLinesFor = ''
+    })
+}
+
 function wordRect(): DOMRect | null {
-  const t = M.transcriptView(activity, history, config, pending)
-  if (t.mode !== 'reading' || !t.word) return null
-  const range = wordRangeFor(t.current, t.word)
+  if (shown.mode !== 'lines' || !shown.word || shown.current === null) return null
+  const range = wordRangeFor(shown.current, shown.word)
   return range ? range.getBoundingClientRect() : null
 }
 
@@ -512,7 +538,7 @@ function setWordHighlight(range: Range | null): void {
 
 /** Centers the current sentence (or the heard word, in a sentence taller than the view). */
 function scrollToCurrent(force: boolean, instant = false): void {
-  if (currentMode !== 'reading' || view.page !== 'player') return
+  if (!isReading() || view.page !== 'player') return
   const box = transcript()
   const line = box.querySelector<HTMLElement>(`[data-i="${currentLine}"]`)
   if (!line) return
@@ -527,76 +553,114 @@ function scrollToCurrent(force: boolean, instant = false): void {
 }
 
 function stopFollowing(): void {
-  if (currentMode !== 'reading' || !following) return
+  if (!isReading() || !following) return
   following = false
   $('jump').hidden = false
 }
 
+/** A click or Enter on row `index`: seek while reading, else start reading the reply there. */
+function activateLine(index: number): void {
+  if (shown.mode !== 'lines') return
+  if (shown.reading) {
+    if (shown.pid) void seek(shown.pid, index + 1)
+    return
+  }
+  const entry = shown.entry
+  if (!entry) return
+  const start = M.startFrom(entry, shown.lines, index, !!workerLines[entry.id]?.length)
+  if (start.kind === 'text') {
+    void speak(() => orca.plugin.request('voice.speakText', { text: start.text, label: start.label }), entry.id)
+    return
+  }
+  const input = start.startSentence ? { id: start.id, startSentence: start.startSentence } : { id: start.id }
+  void speak(() => orca.plugin.request('voice.speakEntry', input as { id: string }), entry.id)
+}
+
+function moveRowFocus(from: HTMLElement, step: number): void {
+  const rows = [...transcript().querySelectorAll<HTMLElement>('.line')]
+  const next = rows[Math.min(rows.length - 1, Math.max(0, rows.indexOf(from) + step))]
+  if (!next || next === from) return
+  from.tabIndex = -1
+  next.tabIndex = 0
+  next.focus({ preventScroll: false })
+}
+
 function renderTranscript(): void {
-  const t = M.transcriptView(activity, history, config, pending)
+  const t = M.transcriptView(activity, history, config, pending, Date.now(), workerLines)
+  shown = t
   const box = transcript()
   const title = $('transcript-title')
   const meta = $('transcript-meta')
   const playBtn = $<HTMLButtonElement>('transcript-play')
-  currentMode = t.mode
 
-  if (t.mode === 'reading') {
-    const key = `r:${t.pid}:${t.lines.join('\n')}`
+  if (t.mode !== 'lines') {
+    setWordHighlight(null)
+    readingPid = null
+    currentLine = -1
+    following = true
+    $('jump').hidden = true
+    playBtn.hidden = true
+    title.textContent = t.mode === 'preview' ? t.label : 'Transcript'
+    meta.textContent = t.mode === 'preview' ? t.meta : ''
+    const key = `${t.mode}:${t.text}`
     if (key !== transcriptKey) {
       transcriptKey = key
-      if (t.pid !== readingPid) {
-        readingPid = t.pid
-        following = true
-        lastProgrammatic = Date.now()
-        box.scrollTop = 0
-      }
-      currentLine = -1
-      box.replaceChildren(
-        ...t.lines.map((line, i) => {
-          const p = el('p', { class: 'line', 'data-i': String(i), role: 'button', tabindex: '-1', title: 'Read from here' })
-          p.textContent = line
-          return p
-        })
-      )
+      box.replaceChildren(el('p', { class: t.mode === 'preview' ? 'text' : 'placeholder', text: t.text }))
     }
-    const paused = activity.playback.paused
-    title.textContent = paused ? 'Paused' : 'Now reading'
-    meta.textContent = t.title
-    playBtn.hidden = true
-    if (t.current !== currentLine) {
-      box.querySelector('.line.current')?.classList.remove('current')
-      const old = box.querySelector('.line[tabindex="0"]')
-      old?.setAttribute('tabindex', '-1')
-      old?.removeAttribute('aria-current')
-      const line = box.querySelector(`[data-i="${t.current}"]`)
-      line?.classList.add('current')
-      line?.setAttribute('tabindex', '0')
-      line?.setAttribute('aria-current', 'true')
-      currentLine = t.current
-    }
-    setWordHighlight(t.word ? wordRangeFor(t.current, t.word) : null)
-    $('jump').hidden = following
-    requestAnimationFrame(() => scrollToCurrent(false))
     return
   }
 
-  setWordHighlight(null)
-  readingPid = null
-  currentLine = -1
-  following = true
-  $('jump').hidden = true
-  if (t.mode === 'latest') {
-    const state = M.entryState(t.entry, activity, pending)
-    const key = `l:${t.entry.id}:${t.text}`
-    if (key !== transcriptKey) {
-      transcriptKey = key
-      box.replaceChildren(el('p', { class: 'text', text: t.text }))
-      box.scrollTop = 0
+  if (t.entry && !t.reading) ensureWorkerLines(t.entry)
+  title.textContent = t.label
+  meta.textContent = t.meta
+
+  // The same rows idle and while reading: rebuilt only when the sentences themselves change.
+  const key = `l:${t.lines.join('\n')}`
+  if (key !== transcriptKey) {
+    transcriptKey = key
+    currentLine = -1
+    box.replaceChildren(
+      ...t.lines.map((line, i) => {
+        const p = el('p', { class: 'line', 'data-i': String(i), role: 'button', tabindex: i === 0 ? '0' : '-1', title: 'Read from here' })
+        p.textContent = line
+        return p
+      })
+    )
+    if (!t.reading) box.scrollTop = 0
+  }
+
+  if (t.reading && t.pid !== readingPid) {
+    readingPid = t.pid
+    following = true
+    lastProgrammatic = Date.now()
+  }
+  if (!t.reading) {
+    readingPid = null
+    following = true
+  }
+
+  const current = t.current ?? -1
+  if (current !== currentLine) {
+    const old = box.querySelector('.line.current')
+    old?.classList.remove('current')
+    old?.removeAttribute('aria-current')
+    const line = box.querySelector<HTMLElement>(`[data-i="${current}"]`)
+    if (line) {
+      line.classList.add('current')
+      line.setAttribute('aria-current', 'true')
+      if (!box.contains(document.activeElement) || document.activeElement === box) {
+        box.querySelector<HTMLElement>('.line[tabindex="0"]')?.setAttribute('tabindex', '-1')
+        line.tabIndex = 0
+      }
     }
-    title.textContent = t.title
-    const when = t.entry.timestamp ? M.relativeTime(t.entry.timestamp, Date.now()) : ''
-    meta.textContent = [t.entry.workspace, when].filter(Boolean).join(' · ')
-    playBtn.hidden = false
+    currentLine = current
+  }
+  setWordHighlight(t.word && t.current !== null ? wordRangeFor(t.current, t.word) : null)
+  $('jump').hidden = !t.reading || following
+
+  playBtn.hidden = t.reading || !t.entry
+  if (!t.reading && t.entry) {
+    const state = M.entryState(t.entry, activity, pending)
     playBtn.disabled = state === 'preparing'
     const look = state === 'preparing' ? 'spinner' : 'play'
     if (playBtn.dataset.drawn !== look) {
@@ -607,16 +671,8 @@ function renderTranscript(): void {
     playBtn.setAttribute('aria-label', 'Read this reply')
     playBtn.title = 'Read this reply'
     playBtn.dataset.entry = t.entry.id
-    return
   }
-  playBtn.hidden = true
-  title.textContent = t.mode === 'preview' ? 'Now reading' : 'Transcript'
-  meta.textContent = t.mode === 'preview' ? t.title : ''
-  const key = `${t.mode}:${t.text}`
-  if (key !== transcriptKey) {
-    transcriptKey = key
-    box.replaceChildren(el('p', { class: t.mode === 'preview' ? 'text' : 'placeholder', text: t.text }))
-  }
+  if (t.reading) requestAnimationFrame(() => scrollToCurrent(false))
 }
 
 function renderPlayerPage(): void {
@@ -821,13 +877,19 @@ function bind(): void {
   const box = transcript()
   box.addEventListener('click', (e) => {
     const line = (e.target as HTMLElement).closest<HTMLElement>('.line')
-    if (line && readingPid) void seek(readingPid, Number(line.dataset.i) + 1)
+    if (line) activateLine(Number(line.dataset.i))
   })
   box.addEventListener('keydown', (e) => {
     const line = (e.target as HTMLElement).closest<HTMLElement>('.line')
-    if (line && readingPid && (e.key === 'Enter' || e.key === ' ')) {
+    if (line && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault()
-      void seek(readingPid, Number(line.dataset.i) + 1)
+      activateLine(Number(line.dataset.i))
+      return
+    }
+    if (line && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault()
+      stopFollowing()
+      moveRowFocus(line, e.key === 'ArrowDown' ? 1 : -1)
       return
     }
     if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) stopFollowing()

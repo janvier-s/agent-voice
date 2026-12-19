@@ -81,25 +81,68 @@ test('preparing and setup states come from the request, the worker or voice setu
 test('transcript highlights a word only with real word timing', () => {
   const lines = ['One two three.', 'Four  five six.']
   const withWord = M.transcriptView(activity({ phase: 'playing', pid: 4, sentence: 2, lines, wordIndex: 1 }), history, config(), null)
-  assert.equal(withWord.mode, 'reading')
-  if (withWord.mode !== 'reading') return
+  assert.equal(withWord.mode, 'lines')
+  if (withWord.mode !== 'lines') return
+  assert.equal(withWord.reading, true)
   assert.equal(withWord.current, 1)
   assert.deepEqual(withWord.word, { start: 6, end: 10 })
   assert.equal(lines[1].slice(withWord.word!.start, withWord.word!.end), 'five')
   const cueOnly = M.transcriptView(activity({ phase: 'playing', pid: 4, sentence: 1, lines }), history, config(), null)
-  assert.equal(cueOnly.mode === 'reading' && cueOnly.word, null)
+  assert.equal(cueOnly.mode === 'lines' && cueOnly.word, null)
   assert.equal(M.wordRange('a b', 5), null)
   assert.equal(M.wordRange('a b', -1), null)
 })
 
-test('auto-read off with history on still shows the latest reply ready to play', () => {
-  const t = M.transcriptView(activity(), history, config({ enabled: false, recordHistory: true }), null)
-  assert.equal(t.mode, 'latest')
-  assert.equal(t.mode === 'latest' && t.entry.id, 'a2')
+test('auto-read off with history on still shows the latest reply as sentence rows, ready to play', () => {
+  const now = 2000 + 60_000
+  const t = M.transcriptView(activity(), history, config({ enabled: false, recordHistory: true }), null, now)
+  assert.equal(t.mode, 'lines')
+  if (t.mode !== 'lines') return
+  assert.equal(t.entry?.id, 'a2')
+  assert.equal(t.reading, false)
+  assert.equal(t.current, null)
+  assert.equal(t.label, 'Latest saved reply')
+  assert.equal(t.meta, 'calmet \u00b7 1 min ago')
+  assert.deepEqual(t.lines, ['Second reply.', 'It has two sentences.'])
   const off = M.transcriptView(activity(), history, config({ recordHistory: false }), null)
   assert.equal(off.mode, 'empty')
   assert.equal(M.transcriptView(activity(), [], config(), null).mode, 'empty')
   assert.equal(M.transcriptView(activity(), history, config(), { entry: null }).mode, 'empty')
+})
+
+test('one view: the same rows idle, while getting ready and while reading, so nothing jumps', () => {
+  const known = { a2: ['Second reply.', 'It has two sentences.'] }
+  const idle = M.transcriptView(activity(), history, config(), null, 0, known)
+  const ready = M.transcriptView(activity(), history, config(), { entry: 'a2' }, 0, known)
+  const reading = M.transcriptView(activity({ phase: 'playing', entry: 'a2', pid: 7, sentence: 2, sentences: 2, lines: known.a2 }), history, config(), null, 0, known)
+  for (const t of [idle, ready, reading]) assert.equal(t.mode, 'lines')
+  if (idle.mode !== 'lines' || ready.mode !== 'lines' || reading.mode !== 'lines') return
+  assert.deepEqual(idle.lines, reading.lines)
+  assert.deepEqual(ready.lines, reading.lines)
+  assert.equal(ready.label, 'Getting ready')
+  assert.equal(reading.label, 'Now reading')
+  assert.equal(reading.meta, idle.meta, 'header keeps workspace and time')
+  assert.equal(reading.current, 1)
+})
+
+test('worker rows win over the local sentence split', () => {
+  const t = M.transcriptView(activity(), history, config(), null, 0, { a2: ['Cleaned line.'] })
+  assert.deepEqual(t.mode === 'lines' && t.lines, ['Cleaned line.'])
+})
+
+test('sentence split keeps version numbers and paragraphs', () => {
+  assert.deepEqual(M.splitSentences('Installed 1.25.0. Tests pass!\n\nNext: push? Yes.'), ['Installed 1.25.0.', 'Tests pass!', 'Next: push?', 'Yes.'])
+  assert.deepEqual(M.splitSentences('He said "done." Then left.'), ['He said "done."', 'Then left.'])
+  assert.deepEqual(M.splitSentences('  '), [])
+  assert.deepEqual(M.splitSentences('- **Same rows:** see `panel.ts` and [the docs](https://x.y).\n## Next'), ['Same rows: see panel.ts and the docs.', 'Next'])
+})
+
+test('clicking a row while idle starts that reply there', () => {
+  const entry = history[0]
+  const lines = ['A.', 'B.', 'C.']
+  assert.deepEqual(M.startFrom(entry, lines, 0, false), { kind: 'entry', id: 'a2' })
+  assert.deepEqual(M.startFrom(entry, lines, 2, true), { kind: 'entry', id: 'a2', startSentence: 3 })
+  assert.deepEqual(M.startFrom(entry, lines, 1, false), { kind: 'text', text: 'B. C.', label: 'calmet' })
 })
 
 test('autoscroll only moves when following and the sentence leaves the view', () => {
@@ -271,4 +314,14 @@ test('the tab bar sits at the top, under the header, and the player bar at the b
   assert.ok(header < tabs && tabs < main, 'tab bar between header and pages')
   assert.ok(footer > main && html.indexOf('id="player"') > footer, 'player bar in the bottom dock')
   assert.equal(html.slice(footer).includes('role="tablist"'), false)
+})
+
+test('rows invite a click: pointer, hover and focus tint, and a Read from here title', () => {
+  const css = read('panel/style.css')
+  assert.match(css, /\.line \{[^}]*cursor: pointer/)
+  assert.match(css, /\.line:hover, \.line:focus-visible \{ background: var\(--hover-tint\)/)
+  const ts = read('panel/panel.ts')
+  assert.ok(ts.includes("title: 'Read from here'"))
+  assert.ok(ts.includes("'voice.transcript'"))
+  assert.ok(ts.includes('startSentence'))
 })
