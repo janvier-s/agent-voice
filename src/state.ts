@@ -26,6 +26,8 @@ export type VoiceState = {
   read_when_hidden: boolean
   /** Read table rows aloud instead of a short "A table with N rows." */
   read_tables: boolean
+  /** Replace command output, diffs, file lists and config by a short mention. */
+  skip_technical_output: boolean
   last_hash: string
   /**
    * Written by the worker, never by settings: the panel is not showing, so automatic reading
@@ -51,7 +53,8 @@ export const SETTING_KEYS: { [K in keyof SyncedState]: string } = {
   read_links_and_ids: 'readLinksAndIds',
   announce_workspace: 'announceWorkspace',
   read_when_hidden: 'readWhenSidebarHidden',
-  read_tables: 'readTables'
+  read_tables: 'readTables',
+  skip_technical_output: 'skipTechnicalOutput'
 }
 export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 
@@ -59,7 +62,7 @@ export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
 const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
-const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py', 'timing.py', 'playqueue.py']
+const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'technical.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py', 'timing.py', 'playqueue.py']
 
 export const ALLOWED_RATES = new Set([
   '-25%', '-15%', '-5%', '+0%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
@@ -77,6 +80,7 @@ export const DEFAULT_STATE: VoiceState = {
   announce_workspace: true,
   read_when_hidden: false,
   read_tables: false,
+  skip_technical_output: true,
   last_hash: '',
   panel_hidden: false
 }

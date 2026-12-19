@@ -869,3 +869,17 @@ test('the Read tables aloud switch syncs as readTables and defaults off', async 
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
+
+test('the Skip technical output switch syncs as skipTechnicalOutput and defaults on', async () => {
+  const dir = stateDir('agent-voice-technical-', { ...main.DEFAULT_STATE, voice: 'system:Fixture', opencode_integration: false, focused_workspace_only: false })
+  try {
+    assert.equal(main.DEFAULT_STATE.skip_technical_output, true)
+    assert.equal(main.SETTING_KEYS.skip_technical_output, 'skipTechnicalOutput')
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    assert.equal(host.data().settings.skipTechnicalOutput, true)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})

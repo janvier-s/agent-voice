@@ -68,6 +68,7 @@ DEFAULT_STATE = {
     "announce_workspace": True,
     "read_when_hidden": False,
     "read_tables": False,
+    "skip_technical_output": True,
     "panel_hidden": False,
     "last_hash": "",
 }

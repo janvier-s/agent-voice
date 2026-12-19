@@ -282,6 +282,13 @@
         "default": false
       },
       {
+        "key": "skipTechnicalOutput",
+        "title": "Skip technical output",
+        "description": "Command output, diffs, file lists and config are replaced by a short mention.",
+        "type": "boolean",
+        "default": true
+      },
+      {
         "key": "voiceDir",
         "title": "Voice scripts folder",
         "description": "Directory holding .voice-state, reply history and the voice scripts (kept up to date by the plugin). Leave empty to use Orca's per-plugin data folder (plugins-data/<plugin>/voice), which survives plugin updates.",

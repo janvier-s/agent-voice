@@ -90,7 +90,8 @@ def _cleaned(prose, keep_code=False):
     state = store.load_state()
     return transcripts.to_prose(str(prose or ""), keep_code=keep_code,
                                 read_links=bool(state.get("read_links_and_ids", False)),
-                                read_tables=bool(state.get("read_tables", False)))
+                                read_tables=bool(state.get("read_tables", False)),
+                                skip_technical=bool(state.get("skip_technical_output", True)))
 
 
 def speak_manual(prose, source="manual", entry="", clean=True, label="", start=1):

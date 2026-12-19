@@ -3,9 +3,11 @@ import json
 import os
 import re
 
+import technical
+
 _FENCE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _TILDE = re.compile(r"~~~.*?(?:~~~|\Z)", re.DOTALL)
-CODE_MENTION = "Code block."
+CODE_MENTION = technical.CODE
 
 # Spoken-text cleanup: links, commit hashes, IDs, arrows and emoji are noise when heard.
 _URL = r"(?:https?|ftp)://[^\s<>()\[\]]+(?:\([^\s<>()]*\)[^\s<>()\[\]]*)*"
@@ -182,7 +184,7 @@ def _speak_line(line, read_links):
     return _tidy(line)
 
 
-def _short_code(match, read_links=False):
+def _short_code(match, read_links=False, skip_technical=False):
     """Inline code: a path becomes its file name, an ID is dropped, long code gets a mention."""
     code = match.group(1).strip()
     if not code:
@@ -192,7 +194,7 @@ def _short_code(match, read_links=False):
     if not read_links and re.fullmatch(r"[\w.:/-]+", code) and _strip_ids(code).strip(" :/") == "":
         return "\x04"
     if len(code) > 40 or len(code.split()) > 4:
-        return "code"
+        return technical.inline_mention(code) if skip_technical else "code"
     return code
 
 
@@ -343,11 +345,16 @@ def spoken_tables(md, read_tables=False):
     return "".join(parts)
 
 
-def to_prose(md, keep_code=False, read_links=False, read_tables=False):
+def to_prose(md, keep_code=False, read_links=False, read_tables=False, skip_technical=False):
     """Make markdown speakable. Code gets a short mention, paths are cut to their file name,
     and links, commit hashes, IDs, arrows and emoji are left out (links and IDs stay when
     `read_links`). A line holding only links or files, or only links to a local page, is skipped.
-    Tables become a short mention, or their rows when `read_tables`."""
+    Tables become a short mention, or their rows when `read_tables`.
+    With `skip_technical`, command output, diffs, file lists and config become a short mention
+    too. Secrets, long random strings and markdown clutter are always left out."""
+    md = technical.strip_clutter(technical.strip_secrets(md))
+    if skip_technical and not keep_code:
+        md = technical.mention_blocks(md)
     md = spoken_tables(md, read_tables)
     if keep_code:
         t = re.sub(r"```[^\n]*\n?", " ", md)
@@ -360,8 +367,9 @@ def to_prose(md, keep_code=False, read_links=False, read_tables=False):
     if keep_code:
         t = re.sub(r"`([^`]*)`", r"\1", t)
     else:
-        t = re.sub(r"`([^`\n]*)`", lambda m: _short_code(m, read_links), t)
+        t = re.sub(r"`([^`\n]*)`", lambda m: _short_code(m, read_links, skip_technical), t)
     t = re.sub(r"(?m)^[\s|:\-]+$", "", t)
+    t = technical.SEPARATOR.sub("", t)
     t = t.replace("|", ", ")
     t = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", t)
     t = re.sub(r"(?m)^\s*>\s?", "", t)
@@ -373,18 +381,10 @@ def to_prose(md, keep_code=False, read_links=False, read_tables=False):
     t = re.sub(r"(?m)^\s*[-*+]\s+", "", t)
     t = re.sub(r"(?m)^\s*\d+\.\s+", "", t)
     t = re.sub(r"(?<![\w.])[*_~#]{1,3}|[*_~#]{1,3}(?![\w])", "", t)
-    t = re.sub(r"[ \t]+", " ", t)
+    t = re.sub(r"[ \t\x04]+", " ", t)
     t = re.sub(r"(?m)^[ \t,;:]+$", "", t)
     t = re.sub(r"\n{2,}", "\n", t.strip())
-    lines = t.split("\n")
-    # Collapse runs of code mentions into one.
-    out = []
-    for line in lines:
-        line = line.strip()
-        if line == CODE_MENTION and out and out[-1] == CODE_MENTION:
-            continue
-        out.append(line)
-    return "\n".join(out).strip()
+    return "\n".join(technical.collapse([line.strip() for line in t.split("\n")])).strip()
 
 
 def _records(transcript_path):
