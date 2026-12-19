@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AgentVoice</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand"><span class="brand-icon" data-icon="speech"></span><h1>AgentVoice</h1></div>
+        <label class="autoread" title="Read new agent replies aloud as they arrive">
+          <span>Auto-read</span>
+          <input id="auto-read" class="switch" type="checkbox" role="switch" />
+        </label>
+      </header>
+
+      <main class="pages">
+        <section id="page-player" class="page page-player" role="tabpanel" aria-labelledby="tab-player">
+          <div class="quick">
+            <div class="quick-group">
+              <h2 class="label">Read again</h2>
+              <div class="buttons">
+                <button id="last-reply" class="btn btn-primary" type="button"><span data-icon="bot"></span><span>Agent's last reply</span></button>
+                <button id="last-prompt" class="btn" type="button"><span data-icon="user"></span><span>My last prompt</span></button>
+              </div>
+            </div>
+            <div class="quick-group">
+              <h2 class="label">Read selected text</h2>
+              <div class="buttons">
+                <button id="read-selection" class="btn" type="button"><span data-icon="text"></span><span>Read selection</span></button>
+              </div>
+              <p id="selection-hint" class="hint">Copy any text, then press Read selection.</p>
+            </div>
+          </div>
+
+          <div id="player-setup" class="setup" hidden></div>
+
+          <article id="transcript-card" class="transcript-card">
+            <div class="transcript-head">
+              <div class="transcript-titles">
+                <h2 id="transcript-title" class="label"></h2>
+                <span id="transcript-meta" class="meta"></span>
+              </div>
+              <button id="transcript-play" class="round-btn" type="button" hidden></button>
+            </div>
+            <div id="transcript" class="transcript" tabindex="0" aria-label="Transcript"></div>
+            <button id="jump" class="jump-pill" type="button" hidden><span data-icon="arrow-down"></span><span>Jump to current</span></button>
+          </article>
+        </section>
+
+        <section id="page-history" class="page page-scroll" role="tabpanel" aria-labelledby="tab-history" hidden>
+          <div class="history-tools">
+            <label class="switch-row compact">
+              <span>Save history</span>
+              <input id="record-history" class="switch" type="checkbox" role="switch" />
+            </label>
+            <button id="clear-history" class="btn btn-ghost btn-small" type="button"><span data-icon="trash"></span><span>Clear</span></button>
+          </div>
+          <div class="filters">
+            <div id="who" class="segmented" role="radiogroup" aria-label="Who">
+              <button type="button" role="radio" data-who="all">All</button>
+              <button type="button" role="radio" data-who="assistant">Agent</button>
+              <button type="button" role="radio" data-who="user">Me</button>
+            </div>
+            <span class="select"><select id="workspace-filter" aria-label="Workspace"></select><span data-icon="chevron-down"></span></span>
+          </div>
+          <p id="history-empty" class="empty" hidden></p>
+          <ul id="history-list" class="history-list"></ul>
+        </section>
+
+        <section id="page-settings" class="page page-scroll" role="tabpanel" aria-labelledby="tab-settings" hidden>
+          <div class="card">
+            <h2 class="label">Voice</h2>
+            <div id="settings-voice" class="voice-picker"></div>
+          </div>
+
+          <div class="card">
+            <h2 class="label">Options</h2>
+            <div class="options">
+              <label class="switch-row">
+                <span><strong>Save history</strong><small>Keeps recent prompts and replies for the History page.</small></span>
+                <input data-setting="recordHistory" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="switch-row">
+                <span><strong>Read links and IDs</strong><small>Otherwise links, commit hashes and IDs are left out.</small></span>
+                <input data-setting="readLinksAndIds" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="switch-row">
+                <span><strong>Current workspace only</strong><small>Skip replies from other workspaces.</small></span>
+                <input data-setting="focusedWorkspaceOnly" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="switch-row">
+                <span><strong>Skip background runs</strong><small>Automations, subagents and NO_REPLY turns.</small></span>
+                <input data-setting="muteBackground" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="switch-row">
+                <span><strong>Include OpenCode</strong><small>Installs a small AgentVoice add-on in OpenCode.</small></span>
+                <input data-setting="opencodeIntegration" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="switch-row">
+                <span><strong>Flags in the language list</strong><small>Shows an emoji flag next to each language.</small></span>
+                <input id="flags" class="switch" type="checkbox" role="switch" />
+              </label>
+            </div>
+            <p class="hint">Changes save automatically.</p>
+          </div>
+
+          <div class="card">
+            <h2 class="label">Uninstall</h2>
+            <div id="cleanup"></div>
+          </div>
+
+          <div class="egg"><button id="verse" class="egg-btn" type="button" title="A verse" aria-label="Read a verse">&#x271D;</button></div>
+        </section>
+      </main>
+
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+        <span id="toast-text"></span>
+        <button id="toast-close" class="icon-btn small" type="button" aria-label="Dismiss"><span data-icon="x"></span></button>
+      </div>
+
+      <footer class="dock">
+        <div id="player" class="player">
+          <div class="progress" aria-hidden="true"><div id="progress-bar" class="progress-bar"></div></div>
+          <div class="player-main">
+            <button id="play" class="play-circle" type="button"></button>
+            <div class="now">
+              <div id="now-title" class="now-title"></div>
+              <div id="now-status" class="now-status"></div>
+            </div>
+          </div>
+          <div class="player-controls">
+            <div class="transport" role="group" aria-label="Playback">
+              <button id="prev" class="icon-btn" type="button" aria-label="Previous sentence" title="Previous sentence"><span data-icon="skip-back"></span></button>
+              <button id="stop" class="icon-btn" type="button" aria-label="Stop" title="Stop"><span data-icon="square"></span></button>
+              <button id="next" class="icon-btn" type="button" aria-label="Next sentence" title="Next sentence"><span data-icon="skip-forward"></span></button>
+            </div>
+            <div class="extras" role="group" aria-label="Playback options">
+              <button id="speed-btn" class="icon-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="speed-pop" data-pop="speed"><span data-icon="gauge"></span></button>
+              <button id="volume-btn" class="icon-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="volume-pop" data-pop="volume"><span id="volume-icon" data-icon="volume-2"></span></button>
+              <button id="voice-btn" class="icon-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="voice-pop" data-pop="voice" aria-label="Voice" title="Voice"><span data-icon="speech"></span></button>
+            </div>
+          </div>
+          <div id="speed-pop" class="popover" role="dialog" aria-label="Speed" hidden>
+            <div class="pop-title">Speed</div>
+            <div id="speed-list" class="pop-list" role="radiogroup" aria-label="Speed"></div>
+          </div>
+          <div id="volume-pop" class="popover" role="dialog" aria-label="Volume" hidden>
+            <div class="pop-title"><span>Volume</span><output id="volume-out"></output></div>
+            <div class="volume-row">
+              <button id="mute" class="icon-btn" type="button"><span id="mute-icon" data-icon="volume-2"></span></button>
+              <input id="volume" class="slider" type="range" min="0" max="100" step="5" aria-label="Volume" />
+            </div>
+          </div>
+          <div id="voice-pop" class="popover popover-wide" role="dialog" aria-label="Voice" hidden>
+            <div class="pop-title">Voice</div>
+            <div id="pop-voice" class="voice-picker compact"></div>
+          </div>
+        </div>
+        <nav class="tabbar" role="tablist" aria-label="Pages">
+          <button id="tab-player" type="button" role="tab" data-page="player" aria-controls="page-player"><span class="tab-icon" data-icon="audio-lines"></span><span>Player</span></button>
+          <button id="tab-history" type="button" role="tab" data-page="history" aria-controls="page-history"><span class="tab-icon" data-icon="history"></span><span>History</span></button>
+          <button id="tab-settings" type="button" role="tab" data-page="settings" aria-controls="page-settings"><span class="tab-icon" data-icon="settings"></span><span>Settings</span></button>
+        </nav>
+      </footer>
+    </div>
+    <script type="module" src="panel.ts"></script>
+  </body>
+</html>

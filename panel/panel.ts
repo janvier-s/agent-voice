@@ -1,0 +1,910 @@
+/**
+ * AgentVoice sidebar panel (HTML frame). Talks to the worker through `orca.plugin.request`
+ * (voice.* handlers) and follows what it publishes in plugin storage (activity and history).
+ * The view logic lives in ../src/panel-model.ts, which has tests.
+ */
+import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type SpeakResult } from '../src/protocol.ts'
+import * as M from '../src/panel-model.ts'
+import type { JsonValue } from 'orca/host'
+import { drawIcons, iconSvg, setIcon } from './icons.ts'
+
+// ---------- state ----------
+
+let config: M.Config = M.DEFAULTS
+let view: M.ViewPrefs = M.VIEW_DEFAULTS
+let activity: Activity = M.EMPTY_ACTIVITY
+let history: HistoryEntry[] = []
+let pending: M.Pending = null
+/** Language list last picked here; a multilingual voice appears in two lists. */
+let languagePick: string | null = null
+/** A voice picked here whose setup has not reported yet (shown before the worker's update). */
+let localPreparing: string | null = null
+let testing = false
+let cleanup: { phase: 'idle' | 'confirm' | 'running' | 'done' | 'error'; message?: string } = { phase: 'idle' }
+type Pop = 'speed' | 'volume' | 'voice'
+let popover: Pop | null = null
+let lastVerse: string | undefined
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+const extras = () => activity.extraVoices ?? []
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+// ---------- toast ----------
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+function toast(text: string | null, error = false): void {
+  clearTimeout(toastTimer)
+  const el = $('toast')
+  if (!text) {
+    el.hidden = true
+    return
+  }
+  $('toast-text').textContent = text
+  el.classList.toggle('error', error)
+  el.setAttribute('role', error ? 'alert' : 'status')
+  el.hidden = false
+  if (!error) toastTimer = setTimeout(() => (el.hidden = true), 4000)
+}
+const showError = (text: string) => toast(text, true)
+
+// ---------- worker calls ----------
+
+function clearPending(): void {
+  pending = null
+  render()
+}
+
+async function speak(run: () => Promise<SpeakResult>, entry: string | null = null): Promise<void> {
+  pending = { entry }
+  toast(null)
+  render()
+  try {
+    const answer = await run()
+    if (answer?.ok === false) {
+      pending = null
+      showError(answer.message || 'Could not read the text.')
+      render()
+      return
+    }
+  } catch (error) {
+    pending = null
+    showError(`Could not read the text: ${errorText(error)}`)
+    render()
+    return
+  }
+  // The worker usually reports within a moment; never leave a spinner behind if it does not.
+  const mine = pending
+  setTimeout(() => {
+    if (pending === mine && activity.playback.phase === 'idle' && !activity.requested) clearPending()
+  }, 6000)
+}
+
+const speakLast = (role: 'user' | 'assistant') => speak(() => orca.plugin.request('voice.speakLast', { role }))
+const speakEntry = (id: string) => speak(() => orca.plugin.request('voice.speakEntry', { id }), id)
+const speakSelection = () => speak(() => orca.plugin.request('voice.speakSelection'))
+
+function speakVerse(): Promise<void> {
+  const verse = M.verseRequest(Math.random, lastVerse)
+  lastVerse = verse.label
+  return speak(() => orca.plugin.request('voice.speakText', verse))
+}
+
+type Simple = 'voice.pause' | 'voice.resume' | 'voice.previous' | 'voice.next' | 'voice.clearHistory'
+async function command(name: Simple): Promise<void> {
+  try {
+    const answer = await orca.plugin.request(name)
+    if (!answer.ok) showError(answer.message)
+  } catch (error) {
+    showError(`${name.slice(6)} failed: ${errorText(error)}`)
+  }
+}
+
+async function stop(): Promise<void> {
+  try {
+    await orca.plugin.request('voice.stop')
+    pending = null
+    render()
+  } catch (error) {
+    showError(`Stop failed: ${errorText(error)}`)
+  }
+}
+
+async function seek(pid: number, sentence: number): Promise<void> {
+  try {
+    const answer = await orca.plugin.request('voice.seek', { pid, sentence })
+    if (!answer.ok) showError(answer.message)
+  } catch (error) {
+    showError(`Could not jump to sentence: ${errorText(error)}`)
+  }
+}
+
+async function testVoice(): Promise<void> {
+  testing = true
+  pending = { entry: null }
+  render()
+  try {
+    const answer = await orca.plugin.request('voice.test')
+    if (answer.ok) toast(answer.message)
+    else {
+      pending = null
+      showError(answer.message)
+    }
+  } catch (error) {
+    pending = null
+    showError(`Test failed: ${errorText(error)}`)
+  }
+  testing = false
+  render()
+}
+
+async function prepareUninstall(): Promise<void> {
+  if (cleanup.phase !== 'confirm') return
+  cleanup = { phase: 'running' }
+  render()
+  try {
+    const result = await orca.plugin.request('voice.prepareUninstall', { confirm: true })
+    cleanup = { phase: result.ok ? 'done' : 'error', message: result.message }
+  } catch (error) {
+    cleanup = { phase: 'error', message: errorText(error) }
+  }
+  render()
+}
+
+// ---------- settings and view ----------
+
+async function reloadSettings(): Promise<void> {
+  try {
+    config = M.parseSettings((await orca.settings.get()) as Record<string, unknown>, config)
+  } catch (error) {
+    showError(`Could not load settings: ${errorText(error)}`)
+  }
+  render()
+}
+
+async function save(patch: Partial<M.Config>): Promise<void> {
+  config = { ...config, ...patch }
+  render()
+  try {
+    for (const [key, value] of Object.entries(patch)) await orca.settings.set(key, value as string | number | boolean)
+  } catch (error) {
+    await reloadSettings()
+    showError(`Could not save setting: ${errorText(error)}`)
+  }
+}
+
+function updateView(patch: Partial<M.ViewPrefs>): void {
+  view = { ...view, ...patch }
+  render()
+  orca.storage.set(M.VIEW_KEY, view as unknown as JsonValue).catch((error) => showError(`Could not save: ${errorText(error)}`))
+}
+
+function pickVoice(voice: string): void {
+  if (M.needsPreparing(voice)) {
+    localPreparing = voice
+    // Installed voices report nothing; never leave "Preparing" behind.
+    setTimeout(() => { if (localPreparing === voice) { localPreparing = null; render() } }, 4000)
+  }
+  // A newly picked Edge voice shows its notice again, even if it was closed before.
+  if (view.edgeNoticeClosedFor) updateView({ edgeNoticeClosedFor: null })
+  void save({ voice })
+}
+
+// ---------- rendering helpers ----------
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<Record<string, string>> = {}, ...children: (Node | string | null)[]): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag)
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined) continue
+    if (key === 'class') node.className = value
+    else if (key === 'text') node.textContent = value
+    else node.setAttribute(key, value)
+  }
+  for (const child of children) if (child !== null) node.append(child)
+  return node
+}
+
+function iconSpan(name: string): HTMLSpanElement {
+  const span = el('span', { 'data-icon': name })
+  setIcon(span, name)
+  return span
+}
+
+/** Runs `draw` only when `sig` differs from the last call for `slot`. */
+const drawn = new Map<string, string>()
+function once(slot: string, sig: unknown, draw: () => void): void {
+  const key = JSON.stringify(sig)
+  if (drawn.get(slot) === key) return
+  drawn.set(slot, key)
+  draw()
+}
+
+function fillSelect(select: HTMLSelectElement, groups: M.OptionGroup[], value: string): void {
+  const sig = JSON.stringify(groups)
+  if (select.dataset.sig !== sig) {
+    select.dataset.sig = sig
+    select.replaceChildren(
+      ...groups.map((g) => {
+        const options = g.options.map((o) => el('option', { value: o.value, text: o.label }))
+        if (!g.label) return options
+        const group = el('optgroup', { label: g.label })
+        group.append(...options)
+        return [group]
+      }).flat()
+    )
+  }
+  if (select.value !== value) select.value = value
+}
+
+function setupNode(setup: M.SetupView): HTMLElement | null {
+  if (!setup) return null
+  const box = el('div', { class: `setup${setup.kind === 'error' ? ' error' : ''}`, role: setup.kind === 'error' ? 'alert' : 'status' })
+  if (setup.kind === 'busy') box.append(el('span', { class: 'spinner', 'aria-hidden': 'true' }))
+  box.append(el('span', { text: setup.text }))
+  if (setup.kind === 'progress') {
+    const meter = el('div', { class: 'meter', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(setup.percent ?? 0) })
+    meter.append(el('div', { style: `width:${setup.percent ?? 0}%` }))
+    box.append(meter)
+  }
+  return box
+}
+
+function currentSetup(): M.SetupView {
+  return M.setupView(activity.setup, config.voice, activity.preparingVoice ?? localPreparing, extras())
+}
+
+// ---------- voice picker (Settings and the Voice popup) ----------
+
+type Picker = {
+  root: HTMLElement
+  engine: HTMLSelectElement
+  language: HTMLSelectElement
+  voice: HTMLSelectElement
+  test: HTMLButtonElement
+  star: HTMLButtonElement
+  favourites: HTMLElement
+  setup: HTMLElement
+  notice: HTMLElement | null
+}
+
+function selectField(id: string, label: string): { field: HTMLElement; select: HTMLSelectElement; wrap: HTMLElement } {
+  const select = el('select', { id })
+  const wrap = el('span', { class: 'select' }, select, iconSpan('chevron-down'))
+  const field = el('div', { class: 'field' }, el('label', { for: id, text: label }), wrap)
+  return { field, select, wrap }
+}
+
+function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Picker {
+  const engine = selectField(`${prefix}-engine`, 'Engine')
+  const language = selectField(`${prefix}-language`, 'Language')
+  const voice = selectField(`${prefix}-voice`, 'Voice')
+  const test = el('button', { class: 'round-btn icon-fill', type: 'button', 'aria-label': 'Try this voice', title: 'Try this voice' }, iconSpan('play'))
+  const star = el('button', { class: 'icon-btn star', type: 'button' }, iconSpan('star'))
+  voice.field.replaceChildren(voice.field.firstChild!, el('div', { class: 'voice-row' }, voice.wrap, test, star))
+  const favourites = el('div', { class: 'favourites', role: 'group', 'aria-label': 'Favourite voices' })
+  const setup = el('div')
+  let notice: HTMLElement | null = null
+  root.replaceChildren(engine.field, language.field, voice.field, favourites, setup)
+  if (withNotice) {
+    const close = el('button', { class: 'icon-btn small', type: 'button', 'aria-label': 'Hide this notice', title: 'Hide this notice' }, iconSpan('x'))
+    close.addEventListener('click', () => updateView({ edgeNoticeClosedFor: config.voice }))
+    notice = el('div', { class: 'notice', role: 'note' },
+      el('p', { text: "Edge sends text to Microsoft's free online service. Playback may lag or cut out. Piper runs locally." }), close)
+    root.append(notice)
+  }
+
+  engine.select.addEventListener('change', () => {
+    const picker = M.voicePicker(config, view, extras(), languagePick)
+    const next = M.engineSwitch(engine.select.value as M.Engine, picker.language, extras())
+    if (!next) return
+    languagePick = next.language
+    pickVoice(next.voice)
+  })
+  language.select.addEventListener('change', () => {
+    languagePick = language.select.value
+    const next = M.languageSwitch(languagePick, config, extras())
+    if (next) pickVoice(next)
+    else render()
+  })
+  voice.select.addEventListener('change', () => pickVoice(voice.select.value))
+  test.addEventListener('click', () => void testVoice())
+  star.addEventListener('click', () => {
+    const saved = view.favourites.includes(config.voice)
+    updateView({ favourites: saved ? view.favourites.filter((v) => v !== config.voice) : [...view.favourites, config.voice] })
+  })
+  return { root, engine: engine.select, language: language.select, voice: voice.select, test, star, favourites, setup, notice }
+}
+
+function renderPicker(p: Picker, slot: string): void {
+  const picker = M.voicePicker(config, view, extras(), languagePick)
+  fillSelect(p.engine, [{ label: null, options: picker.engines }], picker.engine)
+  fillSelect(p.language, [{ label: null, options: picker.languages }], picker.language)
+  fillSelect(p.voice, picker.voices, config.voice)
+  p.test.disabled = testing
+  p.star.setAttribute('aria-pressed', String(picker.favourite))
+  const starLabel = picker.favourite ? 'Remove favourite' : 'Add favourite'
+  p.star.setAttribute('aria-label', starLabel)
+  p.star.title = starLabel
+  once(`${slot}:favourites`, [picker.quick, config.voice], () => {
+    p.favourites.hidden = picker.quick.length === 0
+    p.favourites.replaceChildren(
+      ...picker.quick.map((q) => {
+        const chip = el('button', { class: 'chip', type: 'button', 'aria-pressed': String(q.value === config.voice), title: q.label }, iconSpan('star'), el('span', { text: q.label }))
+        chip.addEventListener('click', () => pickVoice(q.value))
+        return chip
+      })
+    )
+  })
+  const setup = currentSetup()
+  once(`${slot}:setup`, setup, () => p.setup.replaceChildren(...[setupNode(setup)].filter((n): n is HTMLElement => !!n)))
+  if (p.notice) p.notice.hidden = !picker.edgeNotice
+}
+
+// ---------- pages ----------
+
+function setPage(page: M.Page, focus = false): void {
+  if (page !== 'settings' && cleanup.phase === 'confirm') cleanup = { phase: 'idle' }
+  const changed = view.page !== page
+  updateView({ page })
+  if (changed) {
+    const section = $(`page-${page}`)
+    section.classList.remove('enter')
+    void section.offsetWidth
+    section.classList.add('enter')
+    if (page === 'player') requestAnimationFrame(() => scrollToCurrent(false, true))
+  }
+  if (focus) $(`tab-${page}`).focus()
+}
+
+function renderTabs(): void {
+  for (const page of ['player', 'history', 'settings'] as const) {
+    const tab = $(`tab-${page}`)
+    const selected = view.page === page
+    tab.setAttribute('aria-selected', String(selected))
+    tab.tabIndex = selected ? 0 : -1
+    $(`page-${page}`).hidden = !selected
+  }
+}
+
+function renderHeader(): void {
+  $<HTMLInputElement>('auto-read').checked = config.enabled
+}
+
+// ---------- player bar ----------
+
+function renderPlayer(): void {
+  const p = M.playerView(activity, history, config, pending)
+  const play = $<HTMLButtonElement>('play')
+  const playing = p.state === 'playing'
+  const busy = p.state === 'preparing' || p.state === 'setup'
+  setIcon(play, playing ? 'pause-solid' : 'play-solid')
+  play.classList.toggle('busy', busy)
+  play.disabled = busy || (p.state === 'idle' && !history.some((e) => e.role === 'assistant'))
+  const label = playing ? 'Pause' : p.state === 'paused' ? 'Resume' : busy ? 'Preparing' : 'Read latest reply'
+  play.setAttribute('aria-label', label)
+  play.title = label
+  $('now-title').textContent = p.title
+  $('now-status').textContent = p.status
+  $('player').classList.toggle('indeterminate', busy)
+  $('progress-bar').style.width = busy ? '' : `${Math.round((p.progress ?? 0) * 100)}%`
+  $<HTMLButtonElement>('prev').disabled = !p.canPrevious
+  $<HTMLButtonElement>('next').disabled = !p.canNext
+  $<HTMLButtonElement>('stop').disabled = !p.canStop
+
+  const speed = M.speedLabel(config.rate)
+  const speedBtn = $('speed-btn')
+  speedBtn.setAttribute('aria-label', `Speed ${speed}`)
+  speedBtn.title = `Speed ${speed}`
+  const volumeBtn = $('volume-btn')
+  volumeBtn.setAttribute('aria-label', `Volume ${config.volume}%`)
+  volumeBtn.title = `Volume ${config.volume}%`
+  setIcon($('volume-icon'), M.volumeIcon(config.volume))
+  for (const name of ['speed', 'volume', 'voice'] as const) {
+    $(`${name}-btn`).setAttribute('aria-expanded', String(popover === name))
+    $(`${name}-pop`).hidden = popover !== name
+  }
+  if (popover === 'speed') renderSpeed()
+  if (popover === 'volume') renderVolume()
+  if (popover === 'voice') renderPicker(popPicker, 'pop')
+}
+
+function onPlay(): void {
+  const p = M.playerView(activity, history, config, pending)
+  if (p.state === 'playing') void command('voice.pause')
+  else if (p.state === 'paused') void command('voice.resume')
+  else if (p.state === 'idle') {
+    const latest = history.find((e) => e.role === 'assistant')
+    if (latest) void speakEntry(latest.id)
+    else void speakLast('assistant')
+  }
+}
+
+// ---------- popovers ----------
+
+function openPopover(name: Pop | null, focusInside = true): void {
+  const previous = popover
+  popover = name
+  renderPlayer()
+  if (name && focusInside) {
+    const pop = $(`${name}-pop`)
+    const target = pop.querySelector<HTMLElement>('[aria-checked="true"]') ?? pop.querySelector<HTMLElement>('input, select, button')
+    target?.focus()
+  } else if (!name && previous) {
+    $(`${previous}-btn`).focus()
+  }
+}
+
+function renderSpeed(): void {
+  const options = M.speedOptions(config.rate)
+  once('speed', [options, config.rate], () => {
+    $('speed-list').replaceChildren(
+      ...options.map((o) => {
+        const selected = o.value === config.rate
+        const option = el('button', { class: 'pop-option', type: 'button', role: 'radio', 'aria-checked': String(selected), tabindex: selected ? '0' : '-1' }, el('span', { text: o.label === '1x' ? 'Normal' : o.label }))
+        if (selected) option.append(iconSpan('check'))
+        option.addEventListener('click', () => {
+          void save({ rate: o.value })
+          openPopover(null)
+        })
+        return option
+      })
+    )
+  })
+}
+
+function renderVolume(): void {
+  const slider = $<HTMLInputElement>('volume')
+  if (document.activeElement !== slider) slider.value = String(config.volume)
+  paintVolume(Number(slider.value))
+}
+
+function paintVolume(volume: number): void {
+  const slider = $<HTMLInputElement>('volume')
+  slider.style.setProperty('--fill', `${volume}%`)
+  $('volume-out').textContent = `${volume}%`
+  const mute = $('mute')
+  const muted = volume === 0
+  mute.setAttribute('aria-pressed', String(muted))
+  mute.setAttribute('aria-label', muted ? 'Unmute' : 'Mute')
+  mute.title = muted ? 'Unmute' : 'Mute'
+  setIcon($('mute-icon'), M.volumeIcon(volume))
+  setIcon($('volume-icon'), M.volumeIcon(volume))
+}
+
+// ---------- transcript ----------
+
+const transcript = () => $('transcript')
+let transcriptKey = ''
+let readingPid: number | null = null
+let following = true
+let lastProgrammatic = 0
+let currentLine = -1
+let currentMode: M.TranscriptView['mode'] = 'empty'
+const highlights = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights
+const HighlightCtor = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight
+
+function wordRect(): DOMRect | null {
+  const t = M.transcriptView(activity, history, config, pending)
+  if (t.mode !== 'reading' || !t.word) return null
+  const range = wordRangeFor(t.current, t.word)
+  return range ? range.getBoundingClientRect() : null
+}
+
+function wordRangeFor(index: number, word: { start: number; end: number }): Range | null {
+  const text = transcript().querySelector(`[data-i="${index}"]`)?.firstChild
+  if (!text || text.nodeType !== Node.TEXT_NODE) return null
+  const length = text.textContent?.length ?? 0
+  if (word.start >= length) return null
+  const range = document.createRange()
+  range.setStart(text, word.start)
+  range.setEnd(text, Math.min(word.end, length))
+  return range
+}
+
+function setWordHighlight(range: Range | null): void {
+  if (!highlights || !HighlightCtor) return
+  if (range) highlights.set('av-word', new HighlightCtor(range))
+  else highlights.delete('av-word')
+}
+
+/** Centers the current sentence (or the heard word, in a sentence taller than the view). */
+function scrollToCurrent(force: boolean, instant = false): void {
+  if (currentMode !== 'reading' || view.page !== 'player') return
+  const box = transcript()
+  const line = box.querySelector<HTMLElement>(`[data-i="${currentLine}"]`)
+  if (!line) return
+  const viewport = box.getBoundingClientRect()
+  if (viewport.height === 0) return
+  let target: DOMRect = line.getBoundingClientRect()
+  if (target.height > viewport.height * 0.8) target = wordRect() ?? target
+  if (!force && !M.shouldScroll(target, viewport, following)) return
+  const top = box.scrollTop + (target.top - viewport.top) - (viewport.height - target.height) / 2
+  lastProgrammatic = Date.now()
+  box.scrollTo({ top: Math.max(0, top), behavior: instant || reducedMotion() ? 'auto' : 'smooth' })
+}
+
+function stopFollowing(): void {
+  if (currentMode !== 'reading' || !following) return
+  following = false
+  $('jump').hidden = false
+}
+
+function renderTranscript(): void {
+  const t = M.transcriptView(activity, history, config, pending)
+  const box = transcript()
+  const title = $('transcript-title')
+  const meta = $('transcript-meta')
+  const playBtn = $<HTMLButtonElement>('transcript-play')
+  currentMode = t.mode
+
+  if (t.mode === 'reading') {
+    const key = `r:${t.pid}:${t.lines.join('\n')}`
+    if (key !== transcriptKey) {
+      transcriptKey = key
+      if (t.pid !== readingPid) {
+        readingPid = t.pid
+        following = true
+        lastProgrammatic = Date.now()
+        box.scrollTop = 0
+      }
+      currentLine = -1
+      box.replaceChildren(
+        ...t.lines.map((line, i) => {
+          const p = el('p', { class: 'line', 'data-i': String(i), role: 'button', tabindex: '-1', title: 'Read from here' })
+          p.textContent = line
+          return p
+        })
+      )
+    }
+    const paused = activity.playback.paused
+    title.textContent = paused ? 'Paused' : 'Now reading'
+    meta.textContent = t.title
+    playBtn.hidden = true
+    if (t.current !== currentLine) {
+      box.querySelector('.line.current')?.classList.remove('current')
+      const old = box.querySelector('.line[tabindex="0"]')
+      old?.setAttribute('tabindex', '-1')
+      old?.removeAttribute('aria-current')
+      const line = box.querySelector(`[data-i="${t.current}"]`)
+      line?.classList.add('current')
+      line?.setAttribute('tabindex', '0')
+      line?.setAttribute('aria-current', 'true')
+      currentLine = t.current
+    }
+    setWordHighlight(t.word ? wordRangeFor(t.current, t.word) : null)
+    $('jump').hidden = following
+    requestAnimationFrame(() => scrollToCurrent(false))
+    return
+  }
+
+  setWordHighlight(null)
+  readingPid = null
+  currentLine = -1
+  following = true
+  $('jump').hidden = true
+  if (t.mode === 'latest') {
+    const state = M.entryState(t.entry, activity, pending)
+    const key = `l:${t.entry.id}:${t.text}`
+    if (key !== transcriptKey) {
+      transcriptKey = key
+      box.replaceChildren(el('p', { class: 'text', text: t.text }))
+      box.scrollTop = 0
+    }
+    title.textContent = t.title
+    const when = t.entry.timestamp ? M.relativeTime(t.entry.timestamp, Date.now()) : ''
+    meta.textContent = [t.entry.workspace, when].filter(Boolean).join(' · ')
+    playBtn.hidden = false
+    playBtn.disabled = state === 'preparing'
+    const look = state === 'preparing' ? 'spinner' : 'play'
+    if (playBtn.dataset.drawn !== look) {
+      playBtn.dataset.drawn = look
+      playBtn.replaceChildren(look === 'spinner' ? el('span', { class: 'spinner', 'aria-hidden': 'true' }) : iconSvg('play'))
+    }
+    playBtn.classList.add('icon-fill')
+    playBtn.setAttribute('aria-label', 'Read this reply')
+    playBtn.title = 'Read this reply'
+    playBtn.dataset.entry = t.entry.id
+    return
+  }
+  playBtn.hidden = true
+  title.textContent = t.mode === 'preview' ? 'Now reading' : 'Transcript'
+  meta.textContent = t.mode === 'preview' ? t.title : ''
+  const key = `${t.mode}:${t.text}`
+  if (key !== transcriptKey) {
+    transcriptKey = key
+    box.replaceChildren(el('p', { class: t.mode === 'preview' ? 'text' : 'placeholder', text: t.text }))
+  }
+}
+
+function renderPlayerPage(): void {
+  $('selection-hint').textContent = activity.platform === 'linux'
+    ? 'Copy any text, then press Read selection. The current selection works without copying.'
+    : 'Copy any text, then press Read selection.'
+  const setup = currentSetup()
+  once('player-setup', setup, () => {
+    const box = $('player-setup')
+    const node = setupNode(setup)
+    box.hidden = !node
+    box.replaceChildren(...(node ? [...node.childNodes] : []))
+    box.className = node?.className ?? 'setup'
+  })
+  renderTranscript()
+}
+
+// ---------- history ----------
+
+function renderHistory(): void {
+  $<HTMLInputElement>('record-history').checked = config.recordHistory
+  $<HTMLButtonElement>('clear-history').disabled = history.length === 0
+  const h = M.historyView(history, view, config.recordHistory)
+  for (const button of $('who').querySelectorAll<HTMLButtonElement>('[data-who]')) {
+    const checked = button.dataset.who === view.who
+    button.setAttribute('aria-checked', String(checked))
+    button.tabIndex = checked ? 0 : -1
+  }
+  fillSelect($<HTMLSelectElement>('workspace-filter'), [{ label: null, options: [{ value: 'all', label: 'All workspaces' }, ...h.workspaces.map((w) => ({ value: w, label: w }))] }], h.workspace)
+  const empty = $('history-empty')
+  empty.hidden = !h.empty
+  empty.textContent = h.empty ?? ''
+  const now = Date.now()
+  const rows = h.shown.map((e) => ({ e, state: M.entryState(e, activity, pending), when: e.timestamp ? M.relativeTime(e.timestamp, now) : '' }))
+  once('history', rows.map((r) => [r.e.id, r.e.text, r.e.workspace, r.e.source, r.state, r.when]), () => {
+    $('history-list').replaceChildren(...rows.map(({ e, state, when }) => historyRow(e, state, when)))
+  })
+}
+
+function historyRow(entry: HistoryEntry, state: M.EntryState, when: string): HTMLElement {
+  const agent = entry.role === 'assistant'
+  const who = el('span', { class: `who${agent ? ' agent' : ''}` }, iconSpan(agent ? 'bot' : 'user'), agent ? 'Agent' : 'Me')
+  const head = el('div', { class: 'entry-head' }, who,
+    entry.workspace ? el('span', { class: 'entry-ws', text: entry.workspace, title: entry.workspace }) : null,
+    when ? el('span', { class: 'entry-time', text: when, title: entry.timestamp ? new Date(entry.timestamp).toLocaleString() : '' }) : null)
+  const body = el('div', { class: 'entry-body' }, head,
+    entry.source ? el('div', { class: 'entry-source', text: entry.source }) : null,
+    el('p', { class: 'entry-text', text: M.previewText(entry.text, 280) }))
+  const button = el('button', { class: `round-btn${state === 'playing' || state === 'paused' ? ' active' : ''}`, type: 'button' })
+  if (state === 'preparing') {
+    button.disabled = true
+    button.append(el('span', { class: 'spinner', 'aria-hidden': 'true' }))
+    button.setAttribute('aria-label', 'Preparing')
+  } else {
+    const label = state === 'playing' ? 'Pause message' : state === 'paused' ? 'Resume message' : 'Read message'
+    button.classList.add('icon-fill')
+    button.append(iconSpan(state === 'playing' ? 'pause' : 'play'))
+    button.setAttribute('aria-label', label)
+    button.title = label
+    button.addEventListener('click', () => {
+      if (state === 'playing') void command('voice.pause')
+      else if (state === 'paused') void command('voice.resume')
+      else void speakEntry(entry.id)
+    })
+  }
+  return el('li', { class: `entry${state !== 'idle' ? ' reading' : ''}` }, body, button)
+}
+
+// ---------- settings ----------
+
+function renderSettings(): void {
+  renderPicker(settingsPicker, 'settings')
+  for (const input of document.querySelectorAll<HTMLInputElement>('[data-setting]')) {
+    input.checked = config[input.dataset.setting as keyof M.Config] === true
+  }
+  $<HTMLInputElement>('flags').checked = view.flags
+  once('cleanup', cleanup, renderCleanup)
+}
+
+function renderCleanup(): void {
+  const box = $('cleanup')
+  const wrap = el('div', { class: 'cleanup' })
+  if (cleanup.phase === 'running') {
+    wrap.append(el('div', { class: 'setup', role: 'status' }, el('span', { class: 'spinner', 'aria-hidden': 'true' }), el('span', { text: 'Preparing to uninstall…' })))
+  } else if (cleanup.phase === 'confirm') {
+    const cancel = el('button', { class: 'btn btn-small', type: 'button', text: 'Cancel' })
+    const go = el('button', { class: 'btn btn-small btn-danger', type: 'button', text: 'Clean up' })
+    cancel.addEventListener('click', () => { cleanup = { phase: 'idle' }; render() })
+    go.addEventListener('click', () => void prepareUninstall())
+    wrap.append(
+      el('p', { class: 'warn', text: "Stop playback, turn off automatic readback and remove this installation's OpenCode integration? Orca removes downloads and history from its default folder when you uninstall." }),
+      el('div', { class: 'buttons' }, cancel, go)
+    )
+    requestAnimationFrame(() => cancel.focus())
+  } else {
+    if (cleanup.message) wrap.append(el('p', { class: cleanup.phase === 'done' ? 'ok' : 'warn', text: cleanup.message }))
+    if (cleanup.phase === 'done') wrap.append(el('p', { text: "Remove AgentVoice in Orca's plugin settings. Custom voice folders stay in place." }))
+    const start = el('button', { class: 'btn btn-small', type: 'button', text: 'Clean up before uninstall' })
+    start.addEventListener('click', () => { cleanup = { phase: 'confirm' }; render() })
+    wrap.append(start)
+  }
+  box.replaceChildren(wrap)
+}
+
+// ---------- render loop ----------
+
+let frame = 0
+function render(): void {
+  if (frame) return
+  frame = requestAnimationFrame(() => {
+    frame = 0
+    renderHeader()
+    renderTabs()
+    renderPlayer()
+    if (view.page === 'player') renderPlayerPage()
+    if (view.page === 'history') renderHistory()
+    if (view.page === 'settings') renderSettings()
+  })
+}
+
+// ---------- wiring ----------
+
+let settingsPicker: Picker
+let popPicker: Picker
+
+function bind(): void {
+  drawIcons(document)
+  settingsPicker = buildPicker($('settings-voice'), 'settings', true)
+  popPicker = buildPicker($('pop-voice'), 'pop', false)
+
+  $<HTMLInputElement>('auto-read').addEventListener('change', (e) => void save({ enabled: (e.target as HTMLInputElement).checked }))
+  $('last-reply').addEventListener('click', () => void speakLast('assistant'))
+  $('last-prompt').addEventListener('click', () => void speakLast('user'))
+  $('read-selection').addEventListener('click', () => void speakSelection())
+  $('transcript-play').addEventListener('click', (e) => {
+    const id = (e.currentTarget as HTMLElement).dataset.entry
+    if (id) void speakEntry(id)
+  })
+  $('toast-close').addEventListener('click', () => toast(null))
+  $('verse').addEventListener('click', () => void speakVerse())
+
+  // Player bar
+  $('play').addEventListener('click', onPlay)
+  $('prev').addEventListener('click', () => void command('voice.previous'))
+  $('next').addEventListener('click', () => void command('voice.next'))
+  $('stop').addEventListener('click', () => void stop())
+  for (const name of ['speed', 'volume', 'voice'] as const) {
+    $(`${name}-btn`).addEventListener('click', () => openPopover(popover === name ? null : name))
+  }
+  document.addEventListener('pointerdown', (e) => {
+    if (!popover) return
+    const target = e.target as Node
+    if ($(`${popover}-pop`).contains(target) || $(`${popover}-btn`).contains(target)) return
+    openPopover(null, false)
+  })
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && popover) {
+      e.preventDefault()
+      openPopover(null)
+    }
+  })
+  $('speed-list').addEventListener('keydown', (e) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+    e.preventDefault()
+    const items = [...$('speed-list').querySelectorAll<HTMLElement>('.pop-option')]
+    const at = items.indexOf(document.activeElement as HTMLElement)
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+    items[next]?.focus()
+  })
+  const slider = $<HTMLInputElement>('volume')
+  let volumeTimer: ReturnType<typeof setTimeout> | undefined
+  slider.addEventListener('input', () => {
+    paintVolume(Number(slider.value))
+    clearTimeout(volumeTimer)
+    volumeTimer = setTimeout(() => void save({ volume: Number(slider.value) }), 250)
+  })
+  slider.addEventListener('change', () => {
+    clearTimeout(volumeTimer)
+    void save({ volume: Number(slider.value) })
+  })
+  $('mute').addEventListener('click', () => {
+    if (config.volume > 0) {
+      updateView({ lastVolume: config.volume })
+      void save({ volume: 0 })
+    } else void save({ volume: view.lastVolume || 100 })
+    slider.value = String(config.volume)
+  })
+
+  // Tabs
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+  for (const tab of tabs) tab.addEventListener('click', () => setPage(tab.dataset.page as M.Page))
+  document.querySelector('.tabbar')!.addEventListener('keydown', (e) => {
+    const key = (e as KeyboardEvent).key
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return
+    e.preventDefault()
+    const at = tabs.findIndex((t) => t.dataset.page === view.page)
+    const next = key === 'Home' ? 0 : key === 'End' ? tabs.length - 1 : (at + (key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
+    setPage(tabs[next].dataset.page as M.Page, true)
+  })
+
+  // Transcript: seek by sentence, and smart autoscroll
+  const box = transcript()
+  box.addEventListener('click', (e) => {
+    const line = (e.target as HTMLElement).closest<HTMLElement>('.line')
+    if (line && readingPid) void seek(readingPid, Number(line.dataset.i) + 1)
+  })
+  box.addEventListener('keydown', (e) => {
+    const line = (e.target as HTMLElement).closest<HTMLElement>('.line')
+    if (line && readingPid && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault()
+      void seek(readingPid, Number(line.dataset.i) + 1)
+      return
+    }
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) stopFollowing()
+  })
+  box.addEventListener('wheel', stopFollowing, { passive: true })
+  box.addEventListener('touchmove', stopFollowing, { passive: true })
+  box.addEventListener('scroll', () => {
+    if (M.isUserScroll(lastProgrammatic, Date.now())) stopFollowing()
+  }, { passive: true })
+  $('jump').addEventListener('click', () => {
+    following = true
+    $('jump').hidden = true
+    scrollToCurrent(true)
+  })
+  new ResizeObserver(() => scrollToCurrent(false, true)).observe(box)
+
+  // History
+  $<HTMLInputElement>('record-history').addEventListener('change', (e) => void save({ recordHistory: (e.target as HTMLInputElement).checked }))
+  $('clear-history').addEventListener('click', () => void command('voice.clearHistory'))
+  for (const button of $('who').querySelectorAll<HTMLButtonElement>('[data-who]')) {
+    button.addEventListener('click', () => updateView({ who: button.dataset.who as M.Who }))
+  }
+  $('who').addEventListener('keydown', (e) => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return
+    e.preventDefault()
+    const order: M.Who[] = ['all', 'assistant', 'user']
+    const next = order[(order.indexOf(view.who) + (e.key === 'ArrowRight' ? 1 : 2)) % 3]
+    updateView({ who: next })
+    requestAnimationFrame(() => $('who').querySelector<HTMLElement>(`[data-who="${next}"]`)?.focus())
+  })
+  $<HTMLSelectElement>('workspace-filter').addEventListener('change', (e) => updateView({ workspace: (e.target as HTMLSelectElement).value }))
+
+  // Settings switches
+  for (const input of document.querySelectorAll<HTMLInputElement>('[data-setting]')) {
+    input.addEventListener('change', () => void save({ [input.dataset.setting!]: input.checked } as Partial<M.Config>))
+  }
+  $<HTMLInputElement>('flags').addEventListener('change', (e) => updateView({ flags: (e.target as HTMLInputElement).checked }))
+}
+
+function onActivity(value: unknown): void {
+  activity = M.parseActivity(value)
+  if (pending && (activity.playback.phase !== 'idle' || activity.requested)) pending = null
+  if (localPreparing && (activity.setup.phase !== 'idle' || activity.preparingVoice === localPreparing)) localPreparing = null
+  render()
+}
+
+async function load<T>(run: () => Promise<T>): Promise<T | null> {
+  try {
+    return await run()
+  } catch {
+    return null
+  }
+}
+
+async function start(): Promise<void> {
+  bind()
+  orca.settings.onDidChange(() => void reloadSettings())
+  orca.storage.onDidChange(({ key }) => {
+    if (key === ACTIVITY_KEY) void load(() => orca.storage.get(ACTIVITY_KEY)).then(onActivity)
+    else if (key === HISTORY_KEY) void load(() => orca.storage.get(HISTORY_KEY)).then((v) => { history = M.parseHistory(v); render() })
+  })
+  const [, storedActivity, storedHistory, storedView] = await Promise.all([
+    reloadSettings(),
+    load(() => orca.storage.get(ACTIVITY_KEY)),
+    load(() => orca.storage.get(HISTORY_KEY)),
+    load(() => orca.storage.get(M.VIEW_KEY))
+  ])
+  view = M.parseView(storedView)
+  history = M.parseHistory(storedHistory)
+  onActivity(storedActivity)
+  if (!storedHistory) {
+    const answer = await load(() => orca.plugin.request('voice.history'))
+    if (answer) history = answer.entries
+  }
+  render()
+  // Relative times stay fresh.
+  setInterval(render, 30_000)
+}
+
+void start()

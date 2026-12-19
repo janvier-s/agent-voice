@@ -1,6 +1,10 @@
 {
   "extends": "./.orca/types/tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+  },
   "include": [
-    "src"
+    "src",
+    "panel"
   ]
 }

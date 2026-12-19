@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import * as M from './panel-model.ts'
+import { VERSES } from './verses.ts'
+import type { Activity, HistoryEntry, PlaybackStatus } from './protocol.ts'
+
+const root = new URL('../', import.meta.url)
+const read = (path: string) => readFileSync(new URL(path, root), 'utf8')
+
+const history: HistoryEntry[] = [
+  { id: 'a2', role: 'assistant', text: 'Second reply. It has two sentences.', workspace: 'calmet', timestamp: 2000, source: 'claude' },
+  { id: 'u1', role: 'user', text: 'My prompt', workspace: 'lectio', timestamp: 1500 },
+  { id: 'a1', role: 'assistant', text: 'First reply', workspace: 'lectio', timestamp: 1000 }
+]
+
+function activity(playback: PlaybackStatus = { phase: 'idle' }, extra: Partial<Activity> = {}): Activity {
+  return { ...M.EMPTY_ACTIVITY, playback, ...extra }
+}
+
+const config = (patch: Partial<M.Config> = {}): M.Config => ({ ...M.DEFAULTS, ...patch })
+
+test('settings are parsed with defaults, clamped volume and known rates only', () => {
+  const c = M.parseSettings({ enabled: false, volume: 140, rate: '+999%', voice: '  ', readLinksAndIds: true })
+  assert.equal(c.enabled, false)
+  assert.equal(c.volume, 100)
+  assert.equal(c.rate, '-5%')
+  assert.equal(c.voice, M.DEFAULTS.voice)
+  assert.equal(c.readLinksAndIds, true)
+  assert.equal(M.parseSettings({ volume: -3 }).volume, 0)
+})
+
+test('view preferences survive junk and keep favourites', () => {
+  assert.deepEqual(M.parseView(null), M.VIEW_DEFAULTS)
+  const v = M.parseView({ page: 'settings', who: 'user', favourites: ['x', 3], flags: true, lastVolume: 0 })
+  assert.equal(v.page, 'settings')
+  assert.equal(v.who, 'user')
+  assert.deepEqual(v.favourites, ['x'])
+  assert.equal(v.flags, true)
+  assert.equal(v.lastVolume, 100)
+  assert.equal(M.parseView({ page: 'nope' }).page, 'player')
+})
+
+test('idle player names the latest reply workspace and plays nothing on its own', () => {
+  const p = M.playerView(activity(), history, config({ enabled: false }), null)
+  assert.equal(p.state, 'idle')
+  assert.equal(p.title, 'calmet')
+  assert.match(p.status, /Auto-read off/)
+  assert.equal(p.canStop, false)
+  assert.equal(M.playerView(activity(), [], config(), null).status, 'Nothing to read yet')
+})
+
+test('playing player shows the workspace being read, not the voice', () => {
+  const playing = activity({ phase: 'playing', entry: 'u1', sentence: 2, sentences: 4, pid: 9, lines: ['a', 'b', 'c', 'd'] })
+  const p = M.playerView(playing, history, config(), null)
+  assert.equal(p.state, 'playing')
+  assert.equal(p.title, 'lectio')
+  assert.equal(p.status, 'Speaking · sentence 2 of 4')
+  assert.ok(p.progress! > 0 && p.progress! < 1)
+  assert.equal(p.canNext, true)
+  const last = M.playerView(activity({ phase: 'playing', paused: true, sentence: 4, sentences: 4 }), history, config(), null)
+  assert.equal(last.state, 'paused')
+  assert.equal(last.canNext, false)
+  assert.equal(M.playerView(activity({ phase: 'playing', sentence: 4, sentences: 4, estimated: true }), history, config(), null).canNext, true)
+})
+
+test('verse and selection reads are titled by their label or source', () => {
+  assert.equal(M.playbackTitle({ phase: 'playing', label: 'John 3:16' }, history), 'John 3:16')
+  assert.equal(M.playbackTitle({ phase: 'playing', source: 'selection' }, history), 'Selected text')
+})
+
+test('preparing and setup states come from the request, the worker or voice setup', () => {
+  assert.equal(M.playerView(activity(), history, config(), { entry: null }).state, 'preparing')
+  assert.equal(M.playerView(activity({ phase: 'idle' }, { requested: { entry: null } }), history, config(), null).state, 'preparing')
+  const setup = M.playerView(activity({ phase: 'loading' }, { setup: { phase: 'downloading', progress: 0.5 } }), history, config(), null)
+  assert.equal(setup.state, 'setup')
+  assert.equal(setup.status, 'Waiting for voice setup…')
+  assert.equal(setup.canStop, true)
+})
+
+test('transcript highlights a word only with real word timing', () => {
+  const lines = ['One two three.', 'Four  five six.']
+  const withWord = M.transcriptView(activity({ phase: 'playing', pid: 4, sentence: 2, lines, wordIndex: 1 }), history, config(), null)
+  assert.equal(withWord.mode, 'reading')
+  if (withWord.mode !== 'reading') return
+  assert.equal(withWord.current, 1)
+  assert.deepEqual(withWord.word, { start: 6, end: 10 })
+  assert.equal(lines[1].slice(withWord.word!.start, withWord.word!.end), 'five')
+  const cueOnly = M.transcriptView(activity({ phase: 'playing', pid: 4, sentence: 1, lines }), history, config(), null)
+  assert.equal(cueOnly.mode === 'reading' && cueOnly.word, null)
+  assert.equal(M.wordRange('a b', 5), null)
+  assert.equal(M.wordRange('a b', -1), null)
+})
+
+test('auto-read off with history on still shows the latest reply ready to play', () => {
+  const t = M.transcriptView(activity(), history, config({ enabled: false, recordHistory: true }), null)
+  assert.equal(t.mode, 'latest')
+  assert.equal(t.mode === 'latest' && t.entry.id, 'a2')
+  const off = M.transcriptView(activity(), history, config({ recordHistory: false }), null)
+  assert.equal(off.mode, 'empty')
+  assert.equal(M.transcriptView(activity(), [], config(), null).mode, 'empty')
+  assert.equal(M.transcriptView(activity(), history, config(), { entry: null }).mode, 'empty')
+})
+
+test('autoscroll only moves when following and the sentence leaves the view', () => {
+  const viewport = { top: 100, bottom: 400 }
+  assert.equal(M.shouldScroll({ top: 150, bottom: 180 }, viewport, true), false)
+  assert.equal(M.shouldScroll({ top: 380, bottom: 420 }, viewport, true), true)
+  assert.equal(M.shouldScroll({ top: 60, bottom: 90 }, viewport, true), true)
+  assert.equal(M.shouldScroll({ top: 380, bottom: 420 }, viewport, false), false)
+  assert.equal(M.isUserScroll(1000, 1500), false)
+  assert.equal(M.isUserScroll(1000, 2500), true)
+})
+
+test('history rows show preparing, playing and paused for their own entry', () => {
+  const a = history[0]
+  assert.equal(M.entryState(a, activity(), { entry: 'a2' }), 'preparing')
+  assert.equal(M.entryState(a, activity({ phase: 'idle' }, { requested: { entry: 'a2' } }), null), 'preparing')
+  assert.equal(M.entryState(a, activity({ phase: 'loading', entry: 'a2' }), null), 'preparing')
+  assert.equal(M.entryState(a, activity({ phase: 'playing', entry: 'a2' }), null), 'playing')
+  assert.equal(M.entryState(a, activity({ phase: 'playing', entry: 'a2', paused: true }), null), 'paused')
+  assert.equal(M.entryState(history[1], activity({ phase: 'playing', entry: 'a2' }), null), 'idle')
+})
+
+test('history filters by speaker and workspace, with clear empty states', () => {
+  const view = (patch: Partial<M.ViewPrefs>) => ({ ...M.VIEW_DEFAULTS, ...patch })
+  assert.deepEqual(M.historyView(history, view({ who: 'assistant' }), true).shown.map((e) => e.id), ['a2', 'a1'])
+  assert.deepEqual(M.historyView(history, view({ workspace: 'lectio', who: 'user' }), true).shown.map((e) => e.id), ['u1'])
+  const gone = M.historyView(history, view({ workspace: 'deleted' }), true)
+  assert.equal(gone.workspace, 'all')
+  assert.deepEqual(gone.workspaces, ['calmet', 'lectio'])
+  assert.equal(M.historyView([], view({}), true).empty, 'History starts with the first agent reply.')
+  assert.equal(M.historyView([], view({}), false).empty, 'Turn on Save history to keep new messages.')
+  assert.equal(M.historyView(history, view({ who: 'user', workspace: 'calmet' }), true).empty, 'No messages match these filters.')
+})
+
+test('relative times read naturally', () => {
+  const now = 10_000_000
+  assert.equal(M.relativeTime(now - 5_000, now), 'just now')
+  assert.equal(M.relativeTime(now - 5 * 60_000, now), '5 min ago')
+  assert.equal(M.relativeTime(now - 3 * 3_600_000, now), '3 h ago')
+  assert.equal(M.relativeTime(now - 26 * 3_600_000, now), 'yesterday')
+})
+
+test('voice picker marks Edge voices and keeps Edge favourites to the Edge engine', () => {
+  const view = { ...M.VIEW_DEFAULTS, favourites: ['en-US-AndrewMultilingualNeural', 'piper:en_US-ryan-high'] }
+  const piper = M.voicePicker(config(), view, [], null)
+  assert.equal(piper.engine, 'piper')
+  assert.deepEqual(piper.engines.map((e) => e.value), ['piper', 'edge'])
+  assert.deepEqual(piper.quick.map((q) => q.value), ['piper:en_US-ryan-high'])
+  assert.equal(piper.edgeNotice, false)
+  assert.equal(JSON.stringify(piper.voices).includes('• Edge'), false)
+  const edge = M.voicePicker(config({ voice: 'en-US-AndrewMultilingualNeural' }), view, [], null)
+  assert.equal(edge.engine, 'edge')
+  assert.equal(edge.edgeNotice, true)
+  assert.equal(edge.quick.length, 2)
+  assert.equal(M.voicePicker(config({ voice: 'en-US-AndrewMultilingualNeural' }), { ...view, edgeNoticeClosedFor: 'en-US-AndrewMultilingualNeural' }, [], null).edgeNotice, false)
+  assert.equal(M.displayName('en-US-AndrewMultilingualNeural'), 'Andrew • Edge')
+})
+
+test('voice groups become labelled optgroups without dividers', () => {
+  const groups = M.voicePicker(config(), M.VIEW_DEFAULTS, [], null).voices
+  assert.ok(groups.length >= 1)
+  for (const g of groups) {
+    assert.ok(g.options.length > 0)
+    for (const o of g.options) assert.ok(!o.value.startsWith('__divider__'))
+    if (g.label) assert.ok(!g.label.includes('─'))
+  }
+})
+
+test('switching engine keeps the language when it can, else the default Piper voice', () => {
+  assert.deepEqual(M.engineSwitch('piper', 'multilingual', []), { voice: M.DEFAULTS.voice, language: null })
+  const kokoro = [{ id: 'kokoro:af_heart', label: 'Heart', lang: 'en-US', engine: 'kokoro' as const }]
+  assert.deepEqual(M.engineSwitch('kokoro', 'en-US', kokoro), { voice: 'kokoro:af_heart', language: 'en-US' })
+  const picker = M.voicePicker(config({ voice: 'kokoro:af_heart' }), M.VIEW_DEFAULTS, kokoro, null)
+  assert.deepEqual(picker.engines.map((e) => e.value), ['piper', 'kokoro', 'edge'])
+  assert.deepEqual(picker.voices, [{ label: null, options: [{ value: 'kokoro:af_heart', label: 'Heart' }] }])
+})
+
+test('changing language keeps a voice that is in both lists', () => {
+  const c = config({ voice: 'en-US-AndrewMultilingualNeural' })
+  assert.equal(M.languageSwitch('multilingual', c, []), null)
+  const next = M.languageSwitch('fr-FR', config(), [])
+  assert.ok(next && next.length > 0)
+})
+
+test('speed presets keep a saved rate from the longer list visible', () => {
+  const labels = M.speedOptions('+25%').map((o) => o.label)
+  assert.deepEqual(labels, ['0.75x', '1x', '1.25x', '1.32x', '1.5x', '1.64x', '2x'])
+  assert.equal(M.speedOptions('+0%').some((o) => o.label === '1.25x'), false)
+  assert.equal(M.speedLabel('+50%'), '1.5x')
+})
+
+test('volume icon follows the level', () => {
+  assert.equal(M.volumeIcon(0), 'volume-x')
+  assert.equal(M.volumeIcon(30), 'volume-1')
+  assert.equal(M.volumeIcon(80), 'volume-2')
+})
+
+test('setup status names the engine and shows progress', () => {
+  assert.deepEqual(M.setupView({ phase: 'installing', voice: 'kokoro:af_heart' }, 'kokoro:af_heart', null), { kind: 'busy', text: 'Installing Kokoro…' })
+  assert.equal(M.setupView({ phase: 'installing' }, M.DEFAULTS.voice, null)!.text, 'Installing Piper…')
+  const d = M.setupView({ phase: 'downloading', progress: 0.42 }, 'piper:en_US-ryan-high', null)!
+  assert.equal(d.kind, 'progress')
+  assert.equal(d.percent, 42)
+  assert.equal(M.setupView({ phase: 'error', voice: 'x', message: 'Boom' }, 'x', null)!.text, 'Boom')
+  assert.equal(M.setupView({ phase: 'error', voice: 'other' }, 'x', null), null)
+  assert.equal(M.setupView({ phase: 'idle' }, M.DEFAULTS.voice, null), null)
+})
+
+test('the cross button reads a verse labelled by its reference, never twice in a row', () => {
+  const first = M.verseRequest(() => 0)
+  const verse = VERSES.find((v) => v.ref === first.label)
+  assert.ok(verse)
+  assert.ok(first.text.includes(verse!.text))
+  const second = M.verseRequest(() => 0, first.label)
+  assert.notEqual(second.label, first.label)
+})
+
+test('activity and history from storage are parsed safely', () => {
+  assert.deepEqual(M.parseActivity(null), M.EMPTY_ACTIVITY)
+  assert.equal(M.parseActivity({ playback: { phase: 'playing' } }).setup.phase, 'idle')
+  assert.deepEqual(M.parseHistory({ entries: [{ id: 'x', role: 'user', text: 't' }, null, 3] }).map((e) => e.id), ['x'])
+  assert.deepEqual(M.parseHistory('junk'), [])
+})
+
+test('the manifest points at the HTML frame panel', () => {
+  const manifest = JSON.parse(read('orca-plugin.json'))
+  const panel = manifest.contributes.panels[0]
+  assert.equal(panel.entry, 'panel/index.html')
+  assert.equal(panel.ui, 'html')
+  assert.ok(read('panel/index.html').includes('src="panel.ts"'))
+  assert.equal(manifest.contributes.settings.some((s: { key: string }) => s.key === 'volume'), true)
+})
+
+test('panel colours come only from theme variables', () => {
+  const css = read('panel/style.css')
+  assert.equal(/#[0-9a-f]{3,8}\b/i.test(css), false, 'no hex colours')
+  assert.equal(/\b(rgb|rgba|hsl|hsla|oklch)\(/i.test(css), false, 'no literal colour functions')
+  assert.equal(/(?<![-\w])(white|black)(?![-\w])/i.test(css), false, 'no named colours')
+  assert.ok(css.includes('var(--orca-primary'))
+})
+
+test('the panel files use no em dashes', () => {
+  for (const file of ['panel/index.html', 'panel/panel.ts', 'panel/style.css', 'panel/icons.ts', 'src/panel-model.ts']) {
+    assert.equal(read(file).includes('\u2014'), false, file)
+  }
+})
+
+test('every action and the protocol requests are wired in the frame', () => {
+  const ts = read('panel/panel.ts')
+  for (const name of ['voice.speakLast', 'voice.speakEntry', 'voice.speakSelection', 'voice.speakText', 'voice.seek', 'voice.pause', 'voice.resume', 'voice.previous', 'voice.next', 'voice.stop', 'voice.test', 'voice.history', 'voice.clearHistory', 'voice.prepareUninstall']) {
+    assert.ok(ts.includes(`'${name}'`), name)
+  }
+  const html = read('panel/index.html')
+  for (const id of ['auto-read', 'last-reply', 'last-prompt', 'read-selection', 'transcript', 'jump', 'play', 'prev', 'next', 'stop', 'speed-pop', 'volume-pop', 'voice-pop', 'record-history', 'clear-history', 'workspace-filter', 'verse', 'cleanup', 'flags']) {
+    assert.ok(html.includes(`id="${id}"`), id)
+  }
+  for (const key of ['recordHistory', 'readLinksAndIds', 'focusedWorkspaceOnly', 'muteBackground', 'opencodeIntegration']) {
+    assert.ok(html.includes(`data-setting="${key}"`), key)
+  }
+  assert.equal(html.includes('data-setting="volume"'), false, 'volume lives in the player bar')
+})
