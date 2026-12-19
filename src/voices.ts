@@ -197,8 +197,8 @@ export const DIVIDER = '__divider__'
 const GROUP_HEADERS = { featured: '── Top picks ──', Female: '── Female ──', Male: '── Male ──' } as const
 
 /** Options for the voice picker: top picks, female voices, male voices, each under a header. */
-export function voiceOptions(code: string, edge = true): { value: string; label: string; disabled?: boolean }[] {
-  const list = voicesForLanguage(code, edge)
+export function voiceOptions(code: string, edge = true, edgeOnly = false): { value: string; label: string; disabled?: boolean }[] {
+  const list = voicesForLanguage(code, edge).filter(v => !edgeOnly || !isLocal(v.id))
   const options: { value: string; label: string; disabled?: boolean }[] = []
   const group = (v: VoiceInfo) => (v.featured ? 'featured' : v.gender)
   list.forEach((v, i) => {

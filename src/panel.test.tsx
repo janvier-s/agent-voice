@@ -194,7 +194,7 @@ test('emoji flags are an option, off by default', async () => {
   const persisted = (flags: boolean) => ({ plugin: { view: stored({ voiceOpen: true, optionsOpen: true, who: 'all', workspace: 'all', flags, edgeVoices: true }, 2) } })
   const plain = await mount(panel, { host: hostWith(), persisted: persisted(false) })
   assert.equal(JSON.stringify(plain.tree()).includes('🇺🇸'), false)
-  assert.ok(JSON.stringify(plain.tree()).includes('Multilingual • Edge'))
+  assert.ok(JSON.stringify(plain.tree()).includes('English (US)'))
   await plain.toggle({ type: 'Switch', label: 'Flags in the language list' })
   assert.ok(JSON.stringify(plain.tree()).includes('🇺🇸  English (US)'))
 })
@@ -205,14 +205,14 @@ test('Edge voices are off by default; turning them off moves an Edge voice to Pi
   let tree = JSON.stringify(view.tree())
   assert.equal(tree.includes('• Edge'), false)
   assert.equal(tree.includes('Multilingual'), false)
-  await view.toggle({ type: 'Switch', label: 'Edge voices' })
+  await view.select({ type: 'Select', label: 'Engine' }, 'edge')
   tree = JSON.stringify(view.tree())
   assert.ok(tree.includes('Andrew • Edge'))
   assert.ok(tree.includes('Multilingual • Edge'))
 
   const host = mockHost({ settings: { ...settings, voice: 'en-US-AvaMultilingualNeural' }, storage: { voiceActivity: activity() } })
   const edgeView = await mount(panel, { host, persisted })
-  await edgeView.toggle({ type: 'Switch', label: 'Edge voices' })
+  await edgeView.select({ type: 'Select', label: 'Engine' }, 'piper')
   for (let i = 0; i < 20 && host.data().settings.voice !== 'piper:en_US-hfc_male-medium'; i++) await new Promise((r) => setTimeout(r, 10))
   assert.equal(host.data().settings.voice, 'piper:en_US-hfc_male-medium')
   assert.equal(JSON.stringify(edgeView.tree()).includes('• Edge'), false)
@@ -294,4 +294,29 @@ test('header, favourites and sentence transport work during playback', async () 
   assert.ok(view.find({ type: 'Select', label: 'Favourites' }))
   await view.press({ type: 'IconButton', label: 'Next sentence' })
   assert.ok(JSON.stringify(host.callsOf('plugin.request')).includes('voice.next'))
+})
+
+test('clicking a sentence seeks within the current playback', async () => {
+  const host = hostWith({
+    playback: { phase: 'playing', pid: 73, sentence: 1, lines: ['First.', 'Second.'] }
+  }, { 'voice.seek': { ok: true } })
+  const view = await mount(panel, { host })
+  await view.press({ type: 'ListItem', text: 'Second.' })
+  const calls = JSON.stringify(host.callsOf('plugin.request'))
+  assert.ok(calls.includes('voice.seek') && calls.includes('"pid":73') && calls.includes('"sentence":2'))
+})
+
+test('engine selection isolates Kokoro and installed system voices from Edge', async () => {
+  const host = hostWith({ extraVoices: [
+    { engine: 'kokoro', id: 'kokoro:af_heart', label: 'Heart', lang: 'en-US' },
+    { engine: 'system', id: 'system:Samantha', label: 'Samantha', lang: 'en-US' }
+  ] })
+  const view = await mount(panel, { host })
+  await view.select({ type: 'Select', label: 'Engine' }, 'kokoro')
+  assert.equal(host.data().settings.voice, 'kokoro:af_heart')
+  assert.ok(JSON.stringify(view.tree()).includes('Heart'))
+  assert.equal(JSON.stringify(view.tree()).includes('Andrew • Edge'), false)
+  await view.select({ type: 'Select', label: 'Engine' }, 'system')
+  assert.equal(host.data().settings.voice, 'system:Samantha')
+  assert.equal(view.find({ text: /Microsoft's free online service/ }), null)
 })

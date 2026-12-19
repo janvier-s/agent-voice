@@ -29,10 +29,8 @@ import {
   RATES,
   RATE_VALUES,
   VOICES,
-  defaultVoiceForLanguage,
   isLocal,
   languageForVoice,
-  languageLabel,
   languageOptionLabel,
   languagesWithVoices,
   voiceOptions,
@@ -280,7 +278,21 @@ function PlaybackView({ activity, busy }: { activity: Activity; busy: boolean })
           <IconButton icon="stop" label="Stop" variant="outline" onPress={() => void stopVoice()} disabled={busy} />
         </Row>
       </Row>
-      {playback.preview ? (
+      {playing && playback.lines?.length && playback.pid ? (
+        <Box maxHeight={154} scroll="y">
+          <List label="Now reading">
+            {playback.lines.map((line, i) => (
+              <ListItem key={i} current={i + 1 === playback.sentence}
+                onPress={() => void seekSentence(playback.pid!, i + 1)}>
+                <Text size="xs" tone={i + 1 === playback.sentence ? 'accent' : 'neutral'}
+                  weight={i + 1 === playback.sentence ? 'semibold' : 'regular'}>
+                  {line}
+                </Text>
+              </ListItem>
+            ))}
+          </List>
+        </Box>
+      ) : playback.preview ? (
         <Text muted size="xs">
           {previewText(playback.preview)}
         </Text>
@@ -318,6 +330,15 @@ const viewState = atom<ViewState>('view', VIEW_DEFAULTS, {
 
 function updateView(patch: Partial<ViewState>): void {
   set(viewState, { ...read(viewState), ...patch })
+}
+
+async function seekSentence(pid: number, sentence: number): Promise<void> {
+  try {
+    const answer = await plugin.request('voice.seek', { pid, sentence })
+    set(panelState, { ...read(panelState), notice: null, error: answer.ok ? null : answer.message })
+  } catch (err) {
+    set(panelState, { ...read(panelState), error: `Could not jump to sentence: ${String(err)}` })
+  }
 }
 
 async function playbackRequest(name: 'voice.pause' | 'voice.resume' | 'voice.previous' | 'voice.next' | 'voice.clearHistory'): Promise<void> {
@@ -358,18 +379,44 @@ export default function Panel() {
   const history = read(historyState)
   const activity = read(activityState)
   const view = read(viewState)
-  // Edge voices are opt-in; a voice already set to Edge (e.g. from the CLI) still shows.
-  const edge = view.edgeVoices === true || !isLocal(s.voice)
+  const extras = activity.extraVoices ?? []
+  const engineOf = (id: string) => extras.find(v => v.id === id)?.engine ??
+    (id.startsWith('kokoro:') ? 'kokoro' : id.startsWith('system:') ? 'system' : isLocal(id) ? 'piper' : 'edge')
+  const engine = engineOf(s.voice)
+  const edge = engine === 'edge'
+  const extra = engine === 'kokoro' || engine === 'system'
+  const engines = [
+    { value: 'piper', label: 'Piper' },
+    { value: 'kokoro', label: 'Kokoro' },
+    { value: 'system', label: 'System voices' },
+    { value: 'edge', label: 'Microsoft Edge (online)' }
+  ].filter(e => e.value === engine || ['edge', 'piper'].includes(e.value) || extras.some(v => v.engine === e.value))
+  const displayName = (id: string) => extras.find(v => v.id === id)?.label ??
+    (engineOf(id) === 'edge' ? voiceName(id) + ' • Edge' : voiceName(id))
   const favourites = view.favourites ?? []
   const saved = favourites.includes(s.voice)
-  const quick = favourites.filter(v => edge || isLocal(v))
-  const lang = languageForVoice(s.voice, s.language)
-  const languageOptions = languagesWithVoices(edge).map((l) => ({
-    value: l.code,
-    label: languageOptionLabel(l.code, view.flags === true)
-  }))
-  const listed = voiceOptions(lang, edge)
-  const voiceChoices = listed.length ? listed : [{ value: s.voice, label: s.voice }]
+  const quick = favourites.filter(v => edge || engineOf(v) !== 'edge')
+  const available = extras.filter(v => v.engine === engine)
+  const lang = available.find(v => v.id === s.voice)?.lang ?? languageForVoice(s.voice, s.language)
+  const codes = extra ? [...new Set(available.map(v => v.lang))] :
+    languagesWithVoices(edge).map(l => l.code).filter(code => !edge || voicesForLanguage(code).some(v => !isLocal(v.id)))
+  const languageOptions = codes.map(code => ({ value: code, label: languageOptionLabel(code, view.flags === true) }))
+  const choices = (code: string) => extra
+    ? available.filter(v => v.lang === code).map(v => ({ value: v.id, label: v.label }))
+    : voiceOptions(code, edge, edge)
+  const listed = choices(lang)
+  const voiceChoices = listed.length ? listed : [{ value: s.voice, label: displayName(s.voice) }]
+  function changeEngine(next: string) {
+    const pool = next === 'piper' || next === 'edge'
+      ? VOICES.filter(v => engineOf(v.id) === next) : extras.filter(v => v.engine === next)
+    const matching = pool.filter(v => v.lang === lang)
+    const fallback = next === 'piper' ? DEFAULT_VOICE : pool[0]?.id
+    const id = matching.find(v => v.id === DEFAULT_VOICE)?.id ?? matching[0]?.id ?? fallback
+    if (id) {
+      set(panelState, { ...read(panelState), language: matching.length ? lang : null })
+      pickVoice(id)
+    }
+  }
   // Keep an existing speed visible even when it comes from the longer Settings list.
   const rateOptions = RATES.filter((r) => PANEL_RATES.has(r.value) || r.value === s.rate)
   const workspaces = [...new Set(history.entries.map((e) => e.workspace).filter((w): w is string => !!w))].sort()
@@ -405,17 +452,14 @@ export default function Panel() {
       {!view.voiceOpen ? setupStatus : null}
       <Section
         title="Voice"
-        summary={isLocal(s.voice) ? voiceName(s.voice) : `${voiceName(s.voice)} • Edge`}
+        summary={displayName(s.voice)}
         open={view.voiceOpen}
         onToggle={(open) => updateView({ voiceOpen: open })}
       >
         <Stack gap="md">
-          <OptionSwitch
-            label="Edge voices"
-            hint="Include online voices from Microsoft."
-            checked={edge}
-            onChange={(checked) => setEdgeVoices(checked, lang)}
-          />
+          <Field label="Engine">
+            <Select label="Engine" labelHidden value={engine} options={engines} onChange={changeEngine} />
+          </Field>
           <Field label="Language">
             <Select
               label="Language"
@@ -425,9 +469,10 @@ export default function Panel() {
               onChange={(code) => {
                 set(panelState, { ...read(panelState), language: code })
                 // Moving a multilingual voice between its two lists keeps it.
-                if (voicesForLanguage(code, edge).some((v) => v.id === s.voice)) return
-                const first = defaultVoiceForLanguage(code)
-                pickVoice(first, `Voice set to ${languageLabel(code)}.`)
+                const list = choices(code)
+                if (list.some(v => v.value === s.voice)) return
+                const first = list.find(v => !v.value.startsWith(DIVIDER))
+                if (first) pickVoice(first.value)
               }}
             />
           </Field>
@@ -449,7 +494,7 @@ export default function Panel() {
             </Row>
           </Field>
           {setupStatus}
-          {!isLocal(s.voice) && view.edgeNoticeClosedFor !== s.voice ? (
+          {edge && view.edgeNoticeClosedFor !== s.voice ? (
             <Row gap="xs" align="start">
               <Box grow>
                 <Text size="xs" tone="warning">
@@ -594,7 +639,7 @@ export default function Panel() {
           {quick.length ? <Box grow minWidth={0}>
             <Select label="Favourites" value={saved ? s.voice : 'choose'} options={[
               { value: 'choose', label: 'Choose voice' },
-              ...quick.map(value => ({ value, label: voiceName(value) + (isLocal(value) ? '' : ' • Edge') }))
+              ...quick.map(value => ({ value, label: displayName(value) }))
             ]} onChange={voice => { if (voice !== 'choose') pickVoice(voice) }} />
           </Box> : null}
           <Select label="Speed" value={s.rate} options={rateOptions} onChange={(rate) => void savePatch({ rate })} />
@@ -602,15 +647,6 @@ export default function Panel() {
       </Box>
     </Box>
   )
-}
-
-/** Turns Edge voices on or off; turning them off moves an Edge voice to a local one. */
-function setEdgeVoices(on: boolean, lang: string): void {
-  updateView({ edgeVoices: on })
-  const voice = read(panelState).voice
-  if (on || isLocal(voice)) return
-  const local = voicesForLanguage(lang, false)[0]?.id ?? DEFAULT_VOICE
-  pickVoice(local, `Edge voices hidden. Voice set to ${voiceName(local)}.`)
 }
 
 /** A section that folds away: the whole title line toggles it, with a marker on the right. */

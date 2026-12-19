@@ -20,6 +20,8 @@ export type PlaybackStatus = {
   source?: string
   voice?: string
   preview?: string
+  lines?: string[]
+  pid?: number
   sentence?: number
   /** Known once every sentence has been produced. */
   sentences?: number | null
@@ -51,10 +53,12 @@ export type Activity = VoiceStatus & {
   preparingVoice: string | null
   /** `process.platform` of the worker, e.g. `darwin`, `linux`, `win32`. */
   platform: string
+  extraVoices?: { id: string; label: string; lang: string; engine: 'kokoro' | 'system' }[]
 }
 
 declare module 'orca' {
   interface PluginRequests {
+    'voice.seek': { input: { pid: number; sentence: number }; output: SpeakResult }
     'voice.previous': { output: SpeakResult }
     'voice.next': { output: SpeakResult }
     'voice.clearHistory': { output: SpeakResult }

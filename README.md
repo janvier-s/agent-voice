@@ -115,3 +115,11 @@ python3 -m unittest discover -s voice -p 'test_*.py'
 ## License
 
 MIT
+
+## Uninstall
+
+Remove AgentVoice in Orca's plugin settings. Orca removes the installed plugin and its default data directory, including voice downloads, runtime files, history and caches.
+
+If you enabled OpenCode, check its plugins folder (normally `~/.config/opencode/plugins/`). Remove only `agent-voice.js` and `agent-voice.config.json` if they belong to this installation, then restart OpenCode. Turning off the integration stops readback but leaves those files in place.
+
+A custom `voiceDir` stays where you put it. Review its contents before removing any files. Shared programs such as Python, uv and FFmpeg and their package caches are separate from the plugin.
