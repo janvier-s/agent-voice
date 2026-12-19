@@ -84,7 +84,7 @@ h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; whit
 .page { position: absolute; inset: 0; padding: 6px 14px 12px; }
 .page-scroll { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
 .page-player { display: flex; flex-direction: column; gap: 12px; }
-.dock { flex: none; padding: 0 10px 0; }
+.dock { flex: none; padding: 0 10px 10px; }
 
 h2 { margin: 0; }
 .label {
@@ -582,30 +582,40 @@ h2 { margin: 0; }
 .voice-picker.compact .field { margin-bottom: 8px; }
 .voice-picker.compact .favourites { margin-top: 6px; }
 
-/* ---------- tab bar ---------- */
-.tabbar { display: grid; grid-template-columns: repeat(3, 1fr); padding: 4px 0 6px; }
+/* ---------- tab bar (top, full width) ---------- */
+.tabbar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin: 2px 14px 8px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--muted);
+  flex: none;
+}
 .tabbar button {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 2px;
-  min-height: 48px;
-  padding: 4px 0 2px;
-  color: var(--muted-fg);
-  font-size: 11px;
-  font-weight: 550;
-  transition: color var(--fast) var(--ease);
-}
-.tab-icon {
-  width: 52px;
-  height: 28px;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  min-width: 0;
+  padding: 0 6px;
   border-radius: 999px;
-  transition: background 220ms var(--ease), color var(--fast) var(--ease);
+  color: var(--muted-fg);
+  font-size: 12.5px;
+  font-weight: 550;
+  transition: background 220ms var(--ease), color var(--fast) var(--ease), box-shadow 220ms var(--ease);
 }
-.tab-icon svg { width: 19px; height: 19px; }
-.tabbar button:hover .tab-icon { background: var(--accent); color: var(--accent-fg); }
-.tabbar button[aria-selected='true'] { color: var(--fg); }
-.tabbar button[aria-selected='true'] .tab-icon { background: var(--tint-strong); color: var(--primary); }
+.tabbar button > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-icon svg { width: 17px; height: 17px; }
+.tabbar button:hover { color: var(--fg); }
+.tabbar button[aria-selected='true'] {
+  background: var(--card);
+  color: var(--primary);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.tabbar button[aria-selected='true'] > span:last-child { color: var(--fg); }
 
 /* ---------- spinner and motion ---------- */
 .spinner {
@@ -634,6 +644,7 @@ h2 { margin: 0; }
 @media (max-width: 340px) {
   .page { padding-left: 10px; padding-right: 10px; }
   .topbar { padding-left: 10px; padding-right: 10px; }
+  .tabbar { margin-left: 10px; margin-right: 10px; }
   .dock { padding: 0 6px; }
   .icon-btn { width: 36px; height: 36px; }
   .player-main { gap: 10px; }

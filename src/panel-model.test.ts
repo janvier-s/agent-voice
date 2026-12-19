@@ -261,3 +261,14 @@ test('every action and the protocol requests are wired in the frame', () => {
   }
   assert.equal(html.includes('data-setting="volume"'), false, 'volume lives in the player bar')
 })
+
+test('the tab bar sits at the top, under the header, and the player bar at the bottom', () => {
+  const html = read('panel/index.html')
+  const header = html.indexOf('</header>')
+  const tabs = html.indexOf('class="tabbar"')
+  const main = html.indexOf('<main')
+  const footer = html.indexOf('<footer')
+  assert.ok(header < tabs && tabs < main, 'tab bar between header and pages')
+  assert.ok(footer > main && html.indexOf('id="player"') > footer, 'player bar in the bottom dock')
+  assert.equal(html.slice(footer).includes('role="tablist"'), false)
+})

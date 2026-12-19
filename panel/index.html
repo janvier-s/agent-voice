@@ -15,6 +15,11 @@
           <input id="auto-read" class="switch" type="checkbox" role="switch" />
         </label>
       </header>
+      <nav class="tabbar" role="tablist" aria-label="Pages">
+        <button id="tab-player" type="button" role="tab" data-page="player" aria-controls="page-player"><span class="tab-icon" data-icon="audio-lines"></span><span>Player</span></button>
+        <button id="tab-history" type="button" role="tab" data-page="history" aria-controls="page-history"><span class="tab-icon" data-icon="history"></span><span>History</span></button>
+        <button id="tab-settings" type="button" role="tab" data-page="settings" aria-controls="page-settings"><span class="tab-icon" data-icon="settings"></span><span>Settings</span></button>
+      </nav>
 
       <main class="pages">
         <section id="page-player" class="page page-player" role="tabpanel" aria-labelledby="tab-player">
@@ -159,11 +164,6 @@
             <div id="pop-voice" class="voice-picker compact"></div>
           </div>
         </div>
-        <nav class="tabbar" role="tablist" aria-label="Pages">
-          <button id="tab-player" type="button" role="tab" data-page="player" aria-controls="page-player"><span class="tab-icon" data-icon="audio-lines"></span><span>Player</span></button>
-          <button id="tab-history" type="button" role="tab" data-page="history" aria-controls="page-history"><span class="tab-icon" data-icon="history"></span><span>History</span></button>
-          <button id="tab-settings" type="button" role="tab" data-page="settings" aria-controls="page-settings"><span class="tab-icon" data-icon="settings"></span><span>Settings</span></button>
-        </nav>
       </footer>
     </div>
     <script type="module" src="panel.ts"></script>
