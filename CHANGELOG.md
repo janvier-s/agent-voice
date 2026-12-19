@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.29.7
+
+- Open agent works for an agent that finished its turn but is still open; it is refused only once the agent is closed.
+
 ## 1.29.6
 
 - Pause is near-instant (about 20 ms instead of about 1 s): the player stops at once and resumes from the same spot. The heard position and word highlighting now follow the audio clock.

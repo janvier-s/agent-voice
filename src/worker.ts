@@ -1022,7 +1022,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (entry.sessionID && supportsWorkspaceAgentStatus && orca.host.has('agents.list')) {
       const { agents } = await orca.host.call('agents.list', { workspaceId: workspace.id })
       const agent = agents.find((item) => item.sessionId === entry.sessionID)
-      if (!agent || agent.state === 'done') return { ok: false, message: 'That agent has finished, so there is nothing to open. Its reply stays in History.' }
+      // `done` only means the agent finished its turn (its reply is what gets read); it is closed once it has no terminal.
+      if (!agent || !agent.terminalId) return { ok: false, message: 'That agent has finished, so there is nothing to open. Its reply stays in History.' }
     }
     await orca.host.call('workspace.open', { workspaceId: workspace.id })
     return { ok: true, message: `Opened ${workspace.name}.` }
