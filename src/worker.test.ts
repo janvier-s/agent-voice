@@ -332,6 +332,10 @@ test('keeps state outside the versioned install folder', () => {
   assert.equal(main.defaultVoiceDir(join(tmpdir(), 'checkout', 'agent-voice')), main.BUNDLED_VOICE_DIR)
 })
 
+test('1x speed (+0%) is an allowed rate', () => {
+  assert.equal(main.validValue('rate', '+0%'), '+0%')
+})
+
 test('voice and speed are named the way the panel names them', () => {
   assert.equal(main.voiceDisplayName('piper:en_US-hfc_male-medium'), 'HFC')
   assert.equal(main.voiceDisplayName('en-US-AndrewMultilingualNeural'), 'Andrew')

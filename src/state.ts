@@ -42,7 +42,7 @@ const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
 const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'engines.py', 'piper_synth.py', 'samples.py', 'voice.py']
 
 export const ALLOWED_RATES = new Set([
-  '-25%', '-15%', '-5%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
+  '-25%', '-15%', '-5%', '+0%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
 ])
 export const DEFAULT_STATE: VoiceState = {
   enabled: true,

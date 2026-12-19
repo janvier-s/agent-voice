@@ -1045,6 +1045,9 @@ class SpeakResponseTests(unittest.TestCase):
 
     def test_rate_multiplier_and_atempo_chain(self):
         self.assertAlmostEqual(player.rate_multiplier("-5%"), 0.95)
+        self.assertEqual(player.rate_multiplier("+0%"), 1.0)
+        self.assertEqual(player.atempo_filters(player.rate_multiplier("+0%")), [])
+        self.assertEqual(store.ALLOWED_RATES.count("+0%"), 1)
         self.assertAlmostEqual(player.rate_multiplier("+32%"), 1.32)
         self.assertAlmostEqual(player.rate_multiplier("+153%"), 2.53)
         self.assertEqual(player.atempo_filters(1.0), [])

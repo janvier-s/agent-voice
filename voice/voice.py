@@ -4,7 +4,7 @@
 Usage:
   voice.py [on|off|toggle|stop|status|test]
   voice.py voice <voice>                 (e.g. piper:en_US-lessac-medium or en-US-AndrewMultilingualNeural)
-  voice.py rate <delta>                  (one of -25% -15% -5% +5% +15% +25% +32% +50% +64% +75% +100% +153%)
+  voice.py rate <delta>                  (one of -25% -15% -5% +0% +5% +15% +25% +32% +50% +64% +75% +100% +153%)
   voice.py mute-bg <on|off>              (mute background workers/automations)
 """
 import sys
