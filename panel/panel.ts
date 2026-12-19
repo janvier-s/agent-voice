@@ -1341,7 +1341,7 @@ function bind(): void {
   })
 
   // Tabs
-  const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('.tabbar [role="tab"]')]
   for (const tab of tabs) tab.addEventListener('click', () => setPage(tab.dataset.page as M.Page))
   const settingsTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('#settings-tabs [role="tab"]'))
   const showSettings = (group: string, focus = false): void => {
