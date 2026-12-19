@@ -11,7 +11,8 @@
 - **Follow along word by word.** Click any sentence to jump there.
 - **Only what is worth hearing.** Links, hashes, tables, command output and diffs are left out or mentioned briefly.
 - **Replay anything** from History: replies, your own prompts, or any text you copy.
-- **Quiet when it should be.** It skips background runs and other workspaces, and waits while the panel is hidden.
+- **Quiet when it should be.** It skips background runs and other workspaces, waits while the panel is hidden, and stays quiet during calls.
+- **A voice per workspace**, if you like, so you know which agent is talking.
 - **Looks at home in Orca**, in light, dark and custom themes.
 
 | | |
@@ -114,6 +115,21 @@ Replies held for more than 30 minutes are marked **Waiting for you** and play on
 
 Turn on **Keep reading when the sidebar is collapsed** to hear replies either way.
 
+### Quiet mode for calls
+
+Press the moon button at the top of the panel and choose 30 minutes, 1 hour or until you turn it off. Reading stops at once. New replies are saved to History and wait in **Up next**, marked **Waiting for you**. They play only when you pick them, also after quiet mode ends. Replies you ask for yourself still play.
+
+Quiet mode does not change **Auto-read**, and it ends on time even with the panel closed or after a restart. The commands **AgentVoice: Quiet for 30 Minutes** and **AgentVoice: Turn Off Quiet Mode** do the same. They have no shortcut by default.
+
+### A voice for each workspace
+
+Turn on **A different voice for each workspace** in Settings to know by ear which agent is talking. The first workspace keeps your main voice. Each other workspace gets its own when it first has a reply, and keeps it.
+
+- Voices are picked from your current engine and language, male and female in turn, those already downloaded first. If you have fewer than two besides the main one, the missing ones are downloaded (about 60 to 120 MB each) and the progress shows in the panel and the status bar.
+- Pick another voice for any workspace in the list below the switch. Your choice is kept.
+- Reading an entry from History uses its workspace's voice. Selected text uses the main voice.
+- When a voice is not available, the main voice reads instead.
+
 ### Workspace intro
 
 A reply from another workspace starts with a soft chime and a short "From dashboard, Claude." You hear it when the workspace changes, or after two minutes without a read, but never for the workspace in focus.
@@ -141,6 +157,7 @@ One item follows what AgentVoice is doing:
 | --- | --- | --- |
 | Idle | A bot icon | Turns auto-read off |
 | Auto-read off, or waiting for the panel | `Off` | Turns auto-read on or off |
+| Quiet mode | `Quiet`, with the end time in the tooltip | Ends quiet mode |
 | Reading | The workspace, and `+2` when two replies wait | Pauses |
 | Paused | `Paused` | Resumes |
 
@@ -173,7 +190,7 @@ The OpenCode add-on (`agent-voice.js` and `agent-voice.config.json`) speaks only
 
 ## Troubleshooting
 
-- **Nothing is read.** Check that **Auto-read** is on, the panel is showing, the agent runs in the workspace you are in, and `ffplay` is on your `PATH`.
+- **Nothing is read.** Check that **Auto-read** is on, quiet mode is off, the panel is showing, the agent runs in the workspace you are in, and `ffplay` is on your `PATH`.
 - **Claude Code, Codex or Antigravity is silent.** Check the Stop hook and its path to the voice folder.
 - **OpenCode is silent.** Check that **Include OpenCode** is on, then run `orca plugin restart janvier-s.agent-voice`.
 - **The first read is slow.** The voice is downloading, and the panel shows progress.

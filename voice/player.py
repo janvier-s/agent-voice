@@ -15,6 +15,7 @@ import engines
 import playqueue
 import store
 import timing
+import workspace_voices
 
 def find_ffplay():
     """Locate ffplay.exe dynamically so WinGet FFmpeg upgrades never break TTS."""
@@ -233,6 +234,22 @@ def skip(reason="skip"):
     clear_pidfile(player_pid)
     store.log_event(f"skip ({reason}): ended the current read")
     return True
+
+
+def set_quiet(mode):
+    """Quiet mode for calls: "30" or "60" (minutes), "on" (until turned off) or "off". Starting it
+    ends the current read at once and holds the waiting replies. Returns what to tell the user."""
+    if mode == "off":
+        store.update_state({"quiet_until": 0})
+        store.log_event("quiet mode off")
+        return "Quiet mode is off."
+    until = store.QUIET_ALWAYS if mode == "on" else int((time.time() + int(mode) * 60) * 1000)
+    store.update_state({"quiet_until": until})
+    playqueue.hush()
+    skip("quiet mode")
+    if until == store.QUIET_ALWAYS:
+        return "Quiet until you turn it off."
+    return f"Quiet until {time.strftime('%H:%M', time.localtime(until / 1000))}."
 
 
 def hidden_pause(state):
@@ -899,12 +916,19 @@ def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entr
                 return
             voice = state.get("voice") or store.DEFAULT_VOICE
             voice = store.VOICE_ALIASES.get(voice, voice)
+            own = workspace_voices.voice_for(state, cwd, workspaceId) if source in (*AUTOMATIC, "manual") else ""
             rate = state.get("rate") or store.DEFAULT_RATE
             workspace_key = workspaceId or cwd or workspace
             said = intro_text(state, source, workspace or cwd, workspace_key, agent, clip.focus)
             if source in AUTOMATIC and workspace_key:
                 state["last_read"] = {"workspace": workspace_key, "time": time.time()}
                 store.save_state(state)
+        fallback = {}
+        if own and own != voice:
+            if engines.available(own):
+                voice, fallback = own, {"fallback": voice}
+            else:
+                store.log_event(f"workspace voice {own} is not ready: reading with the main voice")
         store.log_event(f"play {source}: {len(prose)} chars, {voice} @ {rate}" + (" with a workspace intro" if said else ""))
         status = {"source": source, "voice": voice, "preview": " ".join(prose.split())[:90] if state.get("record_history", True) else "", "entry": entry or None}
         if label:
@@ -915,7 +939,7 @@ def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entr
         store.write_status("playback", dict(status, phase="loading"))
         started = time.monotonic()
         try:
-            speech = engines.start(prose, voice, rate, clip, ffmpeg)
+            speech = engines.start(prose, voice, rate, clip, ffmpeg, **fallback)
             synth_rate = "+0%" if voice.startswith("system:") else rate
             intro = _intro_audio(said, voice, rate, clip, ffmpeg) if said and (start <= 1 or resumed) else None
             reason = _play(ffplay, ffmpeg, clip, speech, synth_rate, status, start, intro)

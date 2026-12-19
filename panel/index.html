@@ -10,10 +10,18 @@
     <div class="app">
       <header class="topbar">
         <div class="brand"><span class="brand-icon" data-icon="agent-voice"></span><h1>AgentVoice</h1></div>
+        <div class="top-actions">
+        <button id="quiet-btn" class="icon-btn small" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="quiet-pop"><span data-icon="moon"></span></button>
         <label class="autoread" title="Read new agent replies aloud as they arrive"><span id="autoread-icon" data-icon="volume-2" aria-hidden="true"></span>
           <span>Auto-read</span>
           <input id="auto-read" class="switch" type="checkbox" role="switch" />
         </label>
+        </div>
+        <div id="quiet-pop" class="popover popover-top" hidden>
+          <div id="quiet-title" class="pop-title"></div>
+          <div id="quiet-list" class="pop-list" role="menu" aria-labelledby="quiet-title"></div>
+          <p class="hint">Stops reading now. New replies wait in Up next.</p>
+        </div>
       </header>
       <nav class="tabbar" role="tablist" aria-label="Pages">
         <button id="tab-player" type="button" role="tab" data-page="player" aria-controls="page-player"><span class="tab-icon" data-icon="square-play"></span><span>Player</span></button>
@@ -79,6 +87,21 @@
           <div class="card">
             <h2 class="label">Voice</h2>
             <div id="settings-voice" class="voice-picker"></div>
+          </div>
+
+          <div class="card">
+            <h2 class="label">Workspace voices</h2>
+            <div class="options">
+              <label class="switch-row">
+                <span><strong>A different voice for each workspace</strong><small id="ws-voices-hint">So you know which agent is talking. The first workspace keeps your main voice.</small></span>
+                <input data-setting="workspaceVoices" class="switch" type="checkbox" role="switch" aria-describedby="ws-voices-hint" />
+              </label>
+            </div>
+            <div id="ws-voices-more" hidden>
+              <ul id="ws-voices" class="ws-voices" aria-label="Workspace voices"></ul>
+              <p id="ws-voices-empty" class="hint">Workspaces appear here once they have a reply.</p>
+              <div id="ws-voices-setup"></div>
+            </div>
           </div>
 
           <div class="card">

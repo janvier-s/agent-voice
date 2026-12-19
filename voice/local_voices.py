@@ -30,6 +30,12 @@ def verified(path, digest):
     return sha.hexdigest() == digest
 
 
+def kokoro_installed():
+    """The runtime and both model files are there (their checksums are checked on use)."""
+    root = store.HERE / "kokoro"
+    return (root / PACKAGE).is_file() and all((root / name).is_file() for name in ASSETS)
+
+
 def ensure_kokoro(voice):
     import engines
     root = store.HERE / "kokoro"

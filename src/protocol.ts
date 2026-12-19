@@ -24,7 +24,8 @@ export type QueuedReply = {
   /** Start of the spoken text; empty while Save history is off. */
   preview: string
   /**
-   * Waited more than 30 minutes for a hidden panel: it stays listed but never starts by itself.
+   * Arrived during quiet mode, or waited more than 30 minutes for a hidden panel: it stays
+   * listed but never starts by itself.
    * `voice.playQueued` plays it.
    */
   held?: boolean
@@ -92,6 +93,18 @@ export type VoiceStatus = { playback: PlaybackStatus; setup: SetupStatus }
 /** Storage key the worker publishes recent history under (`{ entries }`), whenever it changes. */
 export const HISTORY_KEY = 'voiceHistory'
 
+/** One workspace's voice. */
+export type WorkspaceVoice = {
+  /** Workspace folder; its key in `voice.setWorkspaceVoice`. */
+  path: string
+  name: string
+  /** Voice id, or empty for the main voice. */
+  voice: string
+  /** Picked automatically, not by the user. */
+  auto: boolean
+}
+export type QuietMode = '30' | '60' | 'on' | 'off'
+
 /** Storage key the worker publishes `Activity` under; panels read it as a `storage` atom. */
 export const ACTIVITY_KEY = 'voiceActivity'
 /** Everything the panel's loading indicators need, kept current by the worker. */
@@ -106,6 +119,10 @@ export type Activity = VoiceStatus & {
   panelVisible?: boolean
   /** Automatic reading is on right now: Auto-read on, and the panel showing or Keep reading when the sidebar is collapsed on. */
   autoReadActive?: boolean
+  /** Quiet mode for calls: when it ends (epoch milliseconds), -1 until turned off, 0 when off. */
+  quietUntil?: number
+  /** Known workspaces and their voices, while A different voice for each workspace is on. */
+  workspaceVoices?: WorkspaceVoice[]
   extraVoices?: { id: string; label: string; lang: string; engine: 'kokoro' | 'system' }[]
 }
 
@@ -119,6 +136,13 @@ declare module 'orca' {
     'voice.playQueued': { input: { id: string }; output: SpeakResult }
     /** Drops the replies waiting in the queue; the current read goes on. */
     'voice.clearQueue': { output: SpeakResult }
+    /**
+     * Quiet mode for calls, for 30 or 60 minutes, until turned off, or off. Starting it ends the
+     * current read; automatic replies wait in the queue as `held` and stay held afterwards.
+     */
+    'voice.quiet': { input: { mode: QuietMode }; output: SpeakResult }
+    /** Saves the voice of one entry of `Activity.workspaceVoices`: `auto`, `main` or a voice id. */
+    'voice.setWorkspaceVoice': { input: { path: string; voice: string }; output: SpeakResult }
     'voice.next': { output: SpeakResult }
     /**
      * Panel heartbeat: visible true on load and every 2 s, visible false on pagehide (best

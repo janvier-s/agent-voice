@@ -10,6 +10,7 @@ order, so playback can never stop in the middle of a word.
 """
 import asyncio
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -26,6 +27,7 @@ import urllib.request
 import store
 import local_voices
 import timing
+import workspace_voices
 
 PIPER_PREFIX = "piper:"
 PIPER_VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
@@ -162,15 +164,39 @@ def sentences(text):
     return result
 
 
-def start(text, voice, rate, clip, ffmpeg):
-    """Begin producing `text` as sentences in the background."""
+def available(voice):
+    """True when `voice` can read now, without installing or downloading anything."""
+    voice = str(voice or "")
+    if voice.startswith("kokoro:"):
+        return voice[7:] in local_voices.VOICES and local_voices.kokoro_installed()
+    if voice.startswith("system:"):
+        try:
+            return voice[7:] in {key for key, _, _ in local_voices.system_voices()}
+        except Exception:
+            return False
+    if is_piper(voice):
+        return piper_python().is_file() and _voice_ready(voice[len(PIPER_PREFIX):])
+    return bool(voice) and importlib.util.find_spec("edge_tts") is not None
+
+
+def prepare(voice):
+    """Install the runtime of a local voice and download it, if missing. Progress shows as setup."""
+    if voice.startswith("kokoro:"):
+        local_voices.ensure_kokoro(voice)
+    elif is_piper(voice):
+        ensure_piper(voice[len(PIPER_PREFIX):])
+
+
+def start(text, voice, rate, clip, ffmpeg, fallback=""):
+    """Begin producing `text` as sentences in the background. When `voice` (a workspace's own)
+    fails before any audio, `fallback` (the main voice) reads it instead."""
     speech = Speech()
     speech.expected = estimate_sentences(text)
-    threading.Thread(target=_produce, args=(speech, text, voice, rate, clip, ffmpeg), daemon=True).start()
+    threading.Thread(target=_produce, args=(speech, text, voice, rate, clip, ffmpeg, fallback), daemon=True).start()
     return speech
 
 
-def _produce(speech, text, voice, rate, clip, ffmpeg):
+def _produce(speech, text, voice, rate, clip, ffmpeg, fallback=""):
     started = time.monotonic()
     outcome = "done"
     try:
@@ -203,7 +229,7 @@ def _produce(speech, text, voice, rate, clip, ffmpeg):
             try:
                 done = _edge(speech, text, voice, rate, clip, ffmpeg)
             except Exception as exc:
-                if speech.count or not clip.live():
+                if speech.count or fallback or not clip.live():
                     raise
                 local = fallback_voice(voice)
                 store.log_error(f"Edge TTS failed for {voice}; reading with {local} instead", exc)
@@ -212,6 +238,12 @@ def _produce(speech, text, voice, rate, clip, ffmpeg):
             outcome = "cancelled"
     except Exception as exc:
         outcome = f"failed ({type(exc).__name__})"
+        if fallback and not speech.count and clip.live():
+            store.log_error(f"{voice} failed; reading with the main voice {fallback} instead", exc)
+            speech.lines = []
+            # The player changes the speed of a system voice itself, so do not apply it twice.
+            _produce(speech, text, fallback, "+0%" if voice.startswith("system:") else rate, clip, ffmpeg)
+            return
         if clip.current():
             if voice.startswith(("kokoro:", "system:")):
                 prior = store.read_status("setup")
@@ -221,7 +253,8 @@ def _produce(speech, text, voice, rate, clip, ffmpeg):
             store.log_error(f"Speech synthesis failed ({speech.engine or voice})",
                             exc if store.load_state().get("record_history", True) else None)
     finally:
-        speech.finish()
+        if not speech.finished:
+            speech.finish()
         first = f"{speech.first_after:.1f}s" if speech.first_after is not None else "never"
         store.log_event(
             f"synthesis {outcome} with {speech.engine or voice}: {speech.count} sentences, "
@@ -252,10 +285,14 @@ KEEP_VOICE_DAYS = 7
 def prune_voices(keep):
     """Delete downloaded Piper voices nobody uses, so trying voices does not pile up hundreds of
     megabytes. Keeps `keep` (the current voice) and up to KEEP_RECENT_VOICES others used in the
-    last KEEP_VOICE_DAYS days. A model's modified time is its last use. Returns removed names."""
+    last KEEP_VOICE_DAYS days. A model's modified time is its last use. With a voice per workspace
+    on, their voices and the main voice stay too. Returns removed names."""
     folder = piper_dir() / "voices"
+    state = store.load_state()
+    own = workspace_voices.assigned(state)
+    used = {keep, *(v[len(PIPER_PREFIX):] for v in [*own, str(state.get("voice") or "")] if own and is_piper(v))}
     try:
-        models = [p for p in folder.glob("*.onnx") if p.stem != keep]
+        models = [p for p in folder.glob("*.onnx") if p.stem not in used]
     except OSError:
         return []
     models.sort(key=lambda p: p.stat().st_mtime, reverse=True)

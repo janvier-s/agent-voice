@@ -6,8 +6,9 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rea
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { HistoryEntry, PlaybackStatus, QueuedReply, SetupStatus, VoiceStatus } from './protocol'
-import { DEFAULT_VOICE } from './voices'
+import type { HistoryEntry, PlaybackStatus, QueuedReply, SetupStatus, VoiceStatus, WorkspaceVoice } from './protocol'
+import { DEFAULT_VOICE, PIPER_PREFIX, isLocal } from './voices'
+import { parseWorkspaceVoices } from './workspace-voices'
 
 export type VoiceState = {
   record_history: boolean
@@ -28,7 +29,11 @@ export type VoiceState = {
   read_tables: boolean
   /** Read command output, diffs, file lists and config instead of a short mention. */
   read_technical_output: boolean
+  /** Give each workspace its own voice (kept in `.voice-workspaces.json`). */
+  workspace_voices: boolean
   last_hash: string
+  /** Quiet mode for calls: epoch milliseconds when it ends, -1 until turned off, 0 when off. Written by Python. */
+  quiet_until: number
   /**
    * Written by the worker, never by settings: the panel is not showing, so automatic reading
    * pauses (unless read_when_hidden). The saved `enabled` preference is left as it is.
@@ -37,7 +42,7 @@ export type VoiceState = {
 }
 
 /** The user-facing part of the state, mirrored in Orca settings. */
-export type SyncedState = Omit<VoiceState, 'last_hash' | 'panel_hidden'>
+export type SyncedState = Omit<VoiceState, 'last_hash' | 'panel_hidden' | 'quiet_until'>
 export type ToggleKey = 'enabled' | 'opencode_integration' | 'mute_background'
 
 /** State key → Orca setting key. */
@@ -54,7 +59,8 @@ export const SETTING_KEYS: { [K in keyof SyncedState]: string } = {
   announce_workspace: 'announceWorkspace',
   read_when_hidden: 'readWhenSidebarHidden',
   read_tables: 'readTables',
-  read_technical_output: 'readTechnicalOutput'
+  read_technical_output: 'readTechnicalOutput',
+  workspace_voices: 'workspaceVoices'
 }
 export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 
@@ -62,7 +68,7 @@ export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
 const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
-const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'technical.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py', 'timing.py', 'playqueue.py']
+const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'technical.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py', 'timing.py', 'playqueue.py', 'workspace_voices.py']
 
 export const ALLOWED_RATES = new Set([
   '-25%', '-15%', '-5%', '+0%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
@@ -81,7 +87,9 @@ export const DEFAULT_STATE: VoiceState = {
   read_when_hidden: false,
   read_tables: false,
   read_technical_output: false,
+  workspace_voices: false,
   last_hash: '',
+  quiet_until: 0,
   panel_hidden: false
 }
 
@@ -100,6 +108,7 @@ export function defaultVoiceDir(pluginRoot = PLUGIN_ROOT): string {
 
 export const statePath = (voiceDir: string) => join(voiceDir, '.voice-state')
 export const historyPath = (voiceDir: string) => join(voiceDir, '.voice-history.json')
+export const workspaceVoicesPath = (voiceDir: string) => join(voiceDir, '.voice-workspaces.json')
 export const focusedWorkspacePath = (voiceDir: string) => join(voiceDir, '.voice-focused-workspace')
 
 function processAlive(pid: unknown): boolean {
@@ -201,6 +210,7 @@ export function readVoiceState(voiceDir: string): VoiceState {
   const state: VoiceState = {
     ...DEFAULT_STATE,
     last_hash: typeof raw.last_hash === 'string' ? raw.last_hash : '',
+    quiet_until: typeof raw.quiet_until === 'number' && Number.isFinite(raw.quiet_until) ? raw.quiet_until : 0,
     panel_hidden: raw.panel_hidden === true
   }
   for (const key of SYNCED_KEYS) {
@@ -211,8 +221,25 @@ export function readVoiceState(voiceDir: string): VoiceState {
 }
 
 export function pickSynced(state: VoiceState): SyncedState {
-  const { last_hash: _ignored, panel_hidden: _worker, ...synced } = state
+  const { last_hash: _ignored, panel_hidden: _worker, quiet_until: _quiet, ...synced } = state
   return synced
+}
+
+/** Known workspaces and their voices, or undefined while the setting is off. */
+export function readWorkspaceVoices(voiceDir: string, state = readVoiceState(voiceDir)): WorkspaceVoice[] | undefined {
+  if (!state.workspace_voices) return undefined
+  try {
+    return parseWorkspaceVoices(JSON.parse(readFileSync(workspaceVoicesPath(voiceDir), 'utf8')))
+  } catch {
+    return []
+  }
+}
+
+/** A Piper voice is already downloaded (other engines have nothing to download per voice). */
+export function voiceDownloaded(voiceDir: string, voice: string): boolean {
+  if (!isLocal(voice)) return true
+  const model = join(voiceDir, 'piper', 'voices', `${voice.slice(PIPER_PREFIX.length)}.onnx`)
+  return existsSync(model) && existsSync(`${model}.json`)
 }
 
 // --- Python bridge --------------------------------------------------------------------------

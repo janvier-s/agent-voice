@@ -3,10 +3,11 @@
  * (voice.* handlers) and follows what it publishes in plugin storage (activity and history).
  * The view logic lives in ../src/panel-model.ts, which has tests.
  */
-import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type SpeakResult } from '../src/protocol.ts'
+import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type QuietMode, type SpeakResult } from '../src/protocol.ts'
 import * as M from '../src/panel-model.ts'
 import * as P from '../src/panel-progress.ts'
 import * as K from '../src/panel-keys.ts'
+import * as W from '../src/workspace-voices.ts'
 import type { JsonValue } from 'orca/host'
 import { drawIcons, iconSvg, setIcon } from './icons.ts'
 import { createLanguageList, type LanguageList } from './language-list.ts'
@@ -24,7 +25,8 @@ let languagePick: string | null = null
 let localPreparing: string | null = null
 let testing = false
 let cleanup: { phase: 'idle' | 'confirm' | 'running' | 'done' | 'error'; message?: string } = { phase: 'idle' }
-type Pop = 'speed' | 'volume' | 'voice'
+const POPS = ['speed', 'volume', 'voice', 'quiet'] as const
+type Pop = (typeof POPS)[number]
 let popover: Pop | null = null
 let lastVerse: string | undefined
 
@@ -155,6 +157,36 @@ async function prepareUninstall(): Promise<void> {
     cleanup = { phase: 'error', message: errorText(error) }
   }
   render()
+}
+
+async function setQuiet(mode: QuietMode): Promise<void> {
+  openPopover(null)
+  try {
+    const answer = await orca.plugin.request('voice.quiet', { mode })
+    if (mode !== 'off') pending = null
+    toast(answer.message, !answer.ok)
+  } catch (error) {
+    showError(`Quiet mode failed: ${errorText(error)}`)
+  }
+  render()
+}
+
+async function setWorkspaceVoice(path: string, voice: string): Promise<void> {
+  const failed = (message: string) => {
+    redrawWorkspaceVoices() // back to the saved choice
+    showError(message)
+    render()
+  }
+  try {
+    const answer = await orca.plugin.request('voice.setWorkspaceVoice', { path, voice })
+    if (!answer.ok) failed(answer.message)
+  } catch (error) {
+    failed(`Could not save that voice: ${errorText(error)}`)
+  }
+}
+
+function redrawWorkspaceVoices(): void {
+  for (const slot of [...drawn.keys()]) if (slot.startsWith('ws-voice-')) drawn.delete(slot)
 }
 
 // ---------- settings and view ----------
@@ -374,6 +406,21 @@ function renderTabs(): void {
 function renderHeader(): void {
   $<HTMLInputElement>('auto-read').checked = config.enabled
   setIcon($('autoread-icon'), config.enabled ? 'volume-2' : 'volume-x')
+  const quiet = M.quietLabel(activity.quietUntil, Date.now())
+  const button = $('quiet-btn')
+  button.classList.toggle('on', !!quiet)
+  button.title = quiet ?? 'Quiet mode for calls'
+  button.setAttribute('aria-label', quiet ? `Quiet mode. ${quiet}` : 'Quiet mode for calls')
+  $('quiet-title').textContent = quiet ?? 'Quiet mode for calls'
+  once('quiet', !!quiet, () => {
+    $('quiet-list').replaceChildren(
+      ...M.quietOptions(!!quiet).map((o, i) => {
+        const item = el('button', { class: 'pop-option', type: 'button', role: 'menuitem', tabindex: i === 0 ? '0' : '-1' }, el('span', { text: o.label }))
+        item.addEventListener('click', () => void setQuiet(o.mode))
+        return item
+      })
+    )
+  })
 }
 
 // ---------- player bar ----------
@@ -409,7 +456,7 @@ function renderPlayer(): void {
   volumeBtn.setAttribute('aria-label', `Volume ${config.volume}%`)
   volumeBtn.title = `Volume ${config.volume}%`
   setIcon($('volume-icon'), M.volumeIcon(config.volume))
-  for (const name of ['speed', 'volume', 'voice'] as const) {
+  for (const name of POPS) {
     $(`${name}-btn`).setAttribute('aria-expanded', String(popover === name))
     $(`${name}-pop`).hidden = popover !== name
   }
@@ -964,8 +1011,35 @@ function renderSettings(): void {
   announceInput.checked = announce.checked
   announceInput.disabled = announce.disabled
   if ($('announce-hint').textContent !== announce.hint) $('announce-hint').textContent = announce.hint
+  renderWorkspaceVoices()
   once('cleanup', cleanup, renderCleanup)
   once('shortcuts', platform(), renderShortcuts)
+}
+
+function renderWorkspaceVoices(): void {
+  $('ws-voices-more').hidden = !config.workspaceVoices
+  if (!config.workspaceVoices) return
+  const picker = M.voicePicker(config, view, extras(), languagePick)
+  const known = activity.workspaceVoices ?? []
+  const rows = W.workspaceRows(known, config.voice, picker.language, picker.quick, extras())
+  $('ws-voices-empty').hidden = rows.length > 0
+  const list = $('ws-voices')
+  // The rows stay while a list is open or focused; only their options and choice are refreshed.
+  once('ws-voices', rows.map((r) => [r.path, r.name]), () => {
+    redrawWorkspaceVoices() // new selects start empty
+    list.replaceChildren(...rows.map((row, i) => {
+      const select = el('select', { id: `ws-voice-${i}` })
+      select.addEventListener('change', () => void setWorkspaceVoice(row.path, select.value))
+      return el('li', {}, el('label', { for: select.id, text: row.name, title: row.path }), el('span', { class: 'select' }, select, iconSpan('chevron-down')))
+    }))
+  })
+  // A choice just made stays shown until the worker has saved it.
+  const selects = list.querySelectorAll('select')
+  rows.forEach((row, i) => once(`ws-voice-${i}`, [row], () => fillSelect(selects[i], row.groups, row.value)))
+  // Download progress shows under Voice above; a failed workspace voice is named here.
+  const voice = activity.setup.voice ?? ''
+  const setup = activity.setup.phase === 'error' && voice !== config.voice && known.some((w) => w.voice === voice) ? M.setupView(activity.setup, voice, null, extras()) : null
+  once('ws-voices:setup', setup, () => $('ws-voices-setup').replaceChildren(...[setupNode(setup)].filter((n): n is HTMLElement => !!n)))
 }
 
 function renderCleanup(): void {
@@ -1037,7 +1111,7 @@ function bind(): void {
   $('stop').addEventListener('click', () => void stop())
   $('skip').addEventListener('click', () => void queueCommand('voice.skip'))
   $('clear-queue').addEventListener('click', () => void queueCommand('voice.clearQueue'))
-  for (const name of ['speed', 'volume', 'voice'] as const) {
+  for (const name of POPS) {
     $(`${name}-btn`).addEventListener('click', () => openPopover(popover === name ? null : name))
   }
   document.addEventListener('pointerdown', (e) => {
@@ -1047,10 +1121,10 @@ function bind(): void {
     openPopover(null, false)
   })
   document.addEventListener('keydown', onPanelKey)
-  $('speed-list').addEventListener('keydown', (e) => {
+  for (const list of [$('speed-list'), $('quiet-list')]) list.addEventListener('keydown', (e) => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
     e.preventDefault()
-    const items = [...$('speed-list').querySelectorAll<HTMLElement>('.pop-option')]
+    const items = [...list.querySelectorAll<HTMLElement>('.pop-option')]
     const at = items.indexOf(document.activeElement as HTMLElement)
     const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
     items[next]?.focus()

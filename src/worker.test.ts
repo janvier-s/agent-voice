@@ -909,3 +909,95 @@ test('an old Skip technical output that was off becomes Read technical output on
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
+
+test('quiet mode: status bar, commands, a restart and its end with the panel closed', async () => {
+  const dir = stateDir('agent-voice-quiet-', { ...main.DEFAULT_STATE, voice: 'system:Fixture', opencode_integration: false, focused_workspace_only: false, read_when_hidden: true })
+  try {
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    let worker = await mountWorker(main, { host })
+    const bar = () => (host.callsOf('statusBar.update') as { id: string; text: string; tooltip: string }[]).filter((item) => item.id === 'agent-voice-toggle').at(-1)!
+    const activity = () => host.data().storage.voiceActivity as { quietUntil?: number; autoReadActive?: boolean } | undefined
+    const until = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await sleep(50) }
+
+    assert.match(String(await worker.command('agent-voice.quiet-30')), /^Quiet until \d\d:\d\d\.$/)
+    await until(() => bar().text === 'Quiet')
+    assert.equal(bar().text, 'Quiet')
+    assert.match(bar().tooltip, /^Quiet until \d\d:\d\d$/)
+    await until(() => activity()?.autoReadActive === false)
+    assert.equal(activity()?.autoReadActive, false)
+    assert.equal(host.data().settings.enabled, true)
+
+    await worker.deactivate()
+    worker = await mountWorker(main, { host })
+    await until(() => (activity()?.quietUntil ?? 0) > Date.now())
+    assert.ok(main.readVoiceState(dir).quiet_until > Date.now())
+    assert.equal(bar().text, 'Quiet')
+
+    // It runs out: no panel and no request, the worker's own timer notices.
+    spawnSync('python3', [join(dir, 'speak_response.py'), '--write-state'], { input: JSON.stringify({ quiet_until: Date.now() + 300 }) })
+    await until(() => bar().text === '' && activity()?.autoReadActive === true)
+    assert.equal(bar().tooltip, 'Read agent replies aloud: ON')
+    assert.equal(activity()?.quietUntil, 0)
+
+    assert.equal((await worker.request('voice.quiet', { mode: 'on' })).message, 'Quiet until you turn it off.')
+    // A click on the status bar ends quiet mode and leaves Auto-read alone.
+    assert.equal(await worker.command('agent-voice.status-action'), 'Quiet mode is off.')
+    assert.equal(main.readVoiceState(dir).quiet_until, 0)
+    assert.equal(main.readVoiceState(dir).enabled, true)
+    await worker.request('voice.quiet', { mode: '60' })
+    assert.equal(await worker.command('agent-voice.quiet-off'), 'Quiet mode is off.')
+    assert.equal((await worker.request('voice.quiet', { mode: '--stop' } as never)).ok, false)
+    assert.equal(worker.refusals.length, 0)
+  } finally {
+    for (const worker of [...mounted]) await worker.deactivate().catch(() => {})
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('a reading shows over quiet mode in the status bar', () => {
+  const now = Date.now()
+  const status = { playback: { phase: 'playing' as const, workspace: 'web' }, setup: { phase: 'idle' as const } }
+  assert.equal(main.statusBarView(main.DEFAULT_STATE, true, status, now + 1000, now).main.text, 'web')
+  assert.equal(main.statusBarView(main.DEFAULT_STATE, true, { ...status, playback: { phase: 'idle' } }, now + 1000, now).main.text, 'Quiet')
+  assert.equal(main.statusBarView(main.DEFAULT_STATE, true, { ...status, playback: { phase: 'idle' } }, now, now).main.text, '')
+})
+
+test('workspace voices: off by default, given out when on, saved per workspace', async () => {
+  const dir = stateDir('agent-voice-workspaces-', { ...main.DEFAULT_STATE, voice: 'en-US-AndrewMultilingualNeural', opencode_integration: false, focused_workspace_only: false })
+  try {
+    assert.equal(main.DEFAULT_STATE.workspace_voices, false)
+    const space = (name: string, hostId = 'local') => ({ id: `id-${name}`, kind: 'worktree', name, project: null, projectId: null, path: `/w/${name}`, branch: 'main', hostId })
+    writeFileSync(join(dir, '.voice-history.json'), JSON.stringify([
+      { id: '1', role: 'assistant', text: 'Done.', cwd: '/w/web/src' }, { id: '2', role: 'assistant', text: 'Done.', cwd: '/w/api' }
+    ]), 'utf8')
+    const host = mockHost({
+      settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir },
+      results: {
+        'workspace.readContext': { workspaceId: 'id-api', branch: 'main', displayName: 'api', terminals: [] },
+        'workspace.list': { workspaces: [space('web'), space('api'), space('docs'), space('far', 'ssh:box')], truncated: false }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    const rows = () => (host.data().storage.voiceActivity as { workspaceVoices?: { name: string; voice: string; auto: boolean; path: string }[] } | undefined)?.workspaceVoices
+    const until = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await sleep(50) }
+    assert.equal(host.data().settings.workspaceVoices, false)
+    assert.equal(existsSync(join(dir, '.voice-workspaces.json')), false)
+    assert.equal(rows(), undefined)
+
+    spawnSync('python3', [join(dir, 'speak_response.py'), '--write-state'], { input: JSON.stringify({ workspace_voices: true }) })
+    await until(() => rows()?.length === 2)
+    assert.deepEqual(rows(), [
+      { path: '/w/api', name: 'api', voice: '', auto: true }, // in focus, so it keeps the main voice
+      { path: '/w/web', name: 'web', voice: 'en-US-AvaMultilingualNeural', auto: true }
+    ])
+    assert.equal((await worker.request('voice.setWorkspaceVoice', { path: '/w/web', voice: 'en-US-JennyNeural' })).ok, true)
+    await until(() => rows()?.[1].voice === 'en-US-JennyNeural')
+    assert.deepEqual(rows()?.[1], { path: '/w/web', name: 'web', voice: 'en-US-JennyNeural', auto: false })
+    assert.equal((await worker.request('voice.setWorkspaceVoice', { path: '/w/docs', voice: 'main' })).ok, false)
+    assert.equal((await worker.request('voice.setWorkspaceVoice', { path: '/w/web', voice: ' ' })).ok, false)
+    assert.equal(worker.refusals.length, 0)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})

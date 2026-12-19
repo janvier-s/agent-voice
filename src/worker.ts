@@ -2,8 +2,10 @@ import { spawn } from 'node:child_process'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type SpeakResult, type VoiceStatus } from './protocol'
+import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type QuietMode, type SpeakResult, type VoiceStatus } from './protocol'
+import { isQuiet, quietLabel } from './panel-model'
 import { PIPER_PREFIX, RATES, VOICES, isLocal } from './voices'
+import { autoPool } from './workspace-voices'
 import {
   AgentCapture,
   localAgents,
@@ -22,6 +24,8 @@ import {
   readVoiceState,
   claudeSessionCwd,
   readVoiceStatus,
+  readWorkspaceVoices,
+  voiceDownloaded,
   type Workspace,
   workspaceName,
   runSpeakScript,
@@ -85,8 +89,8 @@ export async function refreshFocusedWorkspace(orca: OrcaWorkerApi, voiceDir: str
 }
 
 /** Automatic reading is on right now. The saved `enabled` preference is never changed by this. */
-export function autoReadActive(state: SyncedState, panelVisible: boolean): boolean {
-  return state.enabled && (panelVisible || state.read_when_hidden)
+export function autoReadActive(state: SyncedState, panelVisible: boolean, quiet = false): boolean {
+  return state.enabled && !quiet && (panelVisible || state.read_when_hidden)
 }
 
 type BarIcon = 'bot' | 'pause' | 'play' | 'stop' | 'download' | 'warning'
@@ -101,9 +105,12 @@ function clip(text: string, max: number): string {
 /**
  * The single status bar item (plus a stop button shown only while reading), from the state in
  * effect. Orca fixes an item's command in the manifest, so its command
- * (agent-voice.status-action) acts by state: pause, resume, open the panel, or toggle auto-read.
+ * (agent-voice.status-action) acts by state: pause, resume, open the panel, end quiet mode, or
+ * toggle auto-read.
  */
-export function statusBarView(state: SyncedState, panelVisible: boolean, status: VoiceStatus): { main: BarItem; stop: BarItem } {
+export function statusBarView(state: SyncedState, panelVisible: boolean, status: VoiceStatus, quietUntil = 0, now = Date.now()):
+  { main: BarItem; stop: BarItem } {
+  const quiet = quietLabel(quietUntil, now)
   const on = autoReadActive(state, panelVisible)
   const playback = status.playback
   const setup = status.setup
@@ -128,6 +135,8 @@ export function statusBarView(state: SyncedState, panelVisible: boolean, status:
   } else if (playback.phase === 'playing') {
     main = { id: 'agent-voice-toggle', text: `${clip(what || 'Reading', 16)}${more}`, icon: 'pause', tone: 'accent',
       tooltip: 'Reading. Click to pause' }
+  } else if (quiet) {
+    main = { id: 'agent-voice-toggle', text: 'Quiet', icon: 'bot', tone: 'neutral', tooltip: quiet }
   } else if (on) {
     main = { id: 'agent-voice-toggle', text: '', icon: 'bot', tone: 'neutral',
       tooltip: 'Read agent replies aloud: ON' }
@@ -145,7 +154,8 @@ const barShown = new Map<string, string>()
 /** Updates the status bar items when what they show changed. */
 async function refreshStatusBar(orca: OrcaWorkerApi, state: SyncedState, panelVisible = panel?.visible ?? true,
   status: VoiceStatus | null = null): Promise<void> {
-  const view = statusBarView(state, panelVisible, status ?? readVoiceStatus(active?.dir ?? defaultVoiceDir()))
+  const dir = active?.dir ?? defaultVoiceDir()
+  const view = statusBarView(state, panelVisible, status ?? readVoiceStatus(dir), readVoiceState(dir).quiet_until)
   for (const item of [view.main, view.stop]) {
     const json = JSON.stringify(item)
     if (barShown.get(item.id) === json) continue
@@ -405,6 +415,7 @@ class StateSync {
     }
     await refreshStatusBar(this.orca, next)
     feed?.nudge()
+    voicesByWorkspace?.nudge()
     if (next.opencode_integration) {
       try {
         syncOpenCodeIntegration(this.voiceDir, true)
@@ -424,7 +435,7 @@ class StateSync {
 
 /** Backup check; file-change events do the real work (and the grace periods below end on it). */
 const TICK_MS = 2000
-const WATCHED = new Set(['.voice-status.json', '.voice-setup.json', '.voice-history.json', '.voice-queue.json'])
+const WATCHED = new Set(['.voice-status.json', '.voice-setup.json', '.voice-history.json', '.voice-queue.json', '.voice-workspaces.json'])
 const REQUEST_GRACE_MS = 6000
 const PICK_GRACE_MS = 5000
 
@@ -439,7 +450,7 @@ class ActivityFeed {
   private published = ''
   private historyStamp = ''
   private historyBusy = false
-  private extraVoices: Activity['extraVoices'] = []
+  extraVoices: NonNullable<Activity['extraVoices']> = []
 
   private listener: { dispose(): void } | null = null
   private watcher: FSWatcher | null = null
@@ -458,6 +469,7 @@ class ActivityFeed {
       if (dir !== this.dir() || !this.timer) return
       const voices = JSON.parse(result.stdout)
       if (Array.isArray(voices)) this.extraVoices = voices
+      voicesByWorkspace?.nudge() // system and Kokoro voices can be given out now
       await this.tick()
     } catch (err) {
       this.orca.log(`Voice discovery failed: ${String(err)}`)
@@ -504,7 +516,7 @@ class ActivityFeed {
 
   /** A read was just asked for; shown as "Preparing speech…" until it starts or fails. */
   /** Panel visibility and the effective auto-read state, published with the activity. */
-  panelState: () => { panelVisible: boolean; autoReadActive: boolean } = () => ({ panelVisible: true, autoReadActive: true })
+  panelState: () => Pick<Activity, 'panelVisible' | 'autoReadActive' | 'quietUntil' | 'workspaceVoices'> = () => ({ panelVisible: true, autoReadActive: true })
 
   /** Called with every status read, so the status bar follows playback. */
   onStatus: (status: VoiceStatus) => void = () => {}
@@ -578,6 +590,7 @@ class ActivityFeed {
     try {
       await this.orca.storage.set(HISTORY_KEY, { entries: await labelledHistory(this.orca, this.dir()) })
       this.historyStamp = stamp
+      voicesByWorkspace?.nudge() // a reply may be from a workspace not listed yet
     } catch (err) {
       if (strict) throw err
       this.orca.log(`History publish error: ${String(err)}`)
@@ -618,6 +631,90 @@ class ActivityFeed {
     } catch (err) {
       this.published = ''
       this.orca.log(`Activity publish error: ${String(err)}`)
+    }
+  }
+}
+
+/**
+ * Tells the Python side which workspaces Orca has and which voices it may give them, and downloads
+ * voices a workspace was given. Until one is there, its workspace is read with the main voice.
+ */
+class WorkspaceVoices {
+  private sent = ''
+  private queue: Promise<unknown> = Promise.resolve()
+  private waiting = false
+  private stopped = false
+  private readonly tried = new Set<string>()
+
+  constructor(
+    private readonly orca: OrcaWorkerApi,
+    private readonly dir: () => string,
+    private readonly state: () => SyncedState | null,
+    private readonly extras: () => NonNullable<Activity['extraVoices']>
+  ) {}
+
+  /** Something it depends on may have changed. Calls that come together run once. */
+  nudge(): void {
+    if (this.waiting || this.stopped || !this.state()?.workspace_voices) return
+    this.waiting = true
+    void this.serial(async () => {
+      this.waiting = false
+      await this.sync()
+    }).catch((err) => this.orca.log(`Workspace voices error: ${String(err)}`))
+  }
+
+  set(path: string, voice: string): Promise<SpeakResult> {
+    return this.serial(async () => {
+      const result = await runSpeakScript(this.dir(), ['--workspace-voice'], { input: JSON.stringify({ path, voice }) })
+      const answer = result.code === 0 ? (JSON.parse(result.stdout) as { ok?: unknown; missing?: unknown }) : null
+      if (!answer?.ok) return { ok: false, message: 'Could not save that voice.' }
+      this.tried.delete(voice) // picked again: try its download again
+      this.download(answer.missing)
+      return { ok: true, message: 'Voice saved.' }
+    })
+  }
+
+  dispose(): void {
+    this.stopped = true
+  }
+
+  private serial<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task)
+    this.queue = run.catch(() => undefined)
+    return run
+  }
+
+  private async sync(): Promise<void> {
+    const state = this.state()
+    if (this.stopped || !state?.workspace_voices) return
+    const dir = this.dir()
+    const list = await this.orca.host.call('workspace.list', { includeStatus: false }).catch(() => null)
+    const roots = list?.workspaces.filter((w) => w.path && (!w.hostId || w.hostId === 'local')).map((w) => ({ id: w.id, path: w.path, name: w.name }))
+    // The first workspace keeps the main voice, so the one in focus comes first in a new list.
+    const context = readWorkspaceVoices(dir)?.length ? null : await this.orca.host.call('workspace.readContext', {}).catch(() => null)
+    const focused = roots?.find((w) => w.id === context?.workspaceId)?.path
+    const recent = readHistory(dir).reverse().map((e) => e.cwd ?? '')
+    const input = JSON.stringify({
+      // A cut off list would look as if workspaces were gone.
+      roots: list && !list.truncated ? roots : null,
+      pool: autoPool(state.voice, this.extras(), (voice) => voiceDownloaded(dir, voice)),
+      seen: [...new Set([focused ?? '', ...recent])].filter(Boolean)
+    })
+    if (this.stopped || dir !== this.dir() || this.sent === dir + input) return
+    const result = await runSpeakScript(dir, ['--sync-workspaces'], { input })
+    if (result.code !== 0) throw new Error('The voice list was not saved')
+    this.sent = dir + input
+    this.download((JSON.parse(result.stdout) as { missing?: unknown }).missing)
+  }
+
+  /** One at a time (Python holds a lock), with progress in the panel and the status bar. */
+  private download(missing: unknown): void {
+    for (const voice of Array.isArray(missing) ? missing : []) {
+      if (typeof voice !== 'string' || this.tried.has(voice)) continue
+      this.tried.add(voice)
+      void runSpeakScript(this.dir(), ['--prepare-voice', voice], { timeoutMs: 15 * 60_000 }).catch((err) =>
+        this.orca.log(`Voice setup error: ${String(err)}`)
+      )
     }
   }
 }
@@ -723,6 +820,7 @@ let stopCapture: (() => void) | null = null
 let active: StateSync | null = null
 let feed: ActivityFeed | null = null
 let panel: PanelVisibility | null = null
+let voicesByWorkspace: WorkspaceVoices | null = null
 
 /**
  * Forget that the panel was hidden (the worker is starting or stopping, so nothing reports it).
@@ -758,14 +856,27 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
   activity.panelState = () => {
     const state = sync.current
-    return { panelVisible: visibility.visible, autoReadActive: state ? autoReadActive(state, visibility.visible) : visibility.visible }
+    const saved = readVoiceState(sync.dir)
+    const now = Date.now()
+    const quiet = isQuiet(saved.quiet_until, now)
+    const own = readWorkspaceVoices(sync.dir, saved)
+    return {
+      panelVisible: visibility.visible,
+      autoReadActive: state ? autoReadActive(state, visibility.visible, quiet) : visibility.visible,
+      quietUntil: quiet ? saved.quiet_until : 0, // the feed's timer notices the end, panel open or not
+      ...(own ? { workspaceVoices: own } : {}) // storage takes no undefined values
+    }
   }
+  const workspaceVoices = new WorkspaceVoices(orca, () => sync.dir, () => sync.current, () => activity.extraVoices)
+  voicesByWorkspace = workspaceVoices
+  workspaceVoices.nudge()
   stopCapture = watchAgents(orca, sync)
   activity.start()
   void activity.discover()
   orca.settings.onDidChange(() => void sync.schedule())
 
   orca.events.on('workspace.changed', () => {
+    workspaceVoices.nudge()
     if (!sync.current?.focused_workspace_only && !sync.current?.announce_workspace) return
     void refreshFocusedWorkspace(orca, sync.dir).catch((err) =>
       orca.log(`Focused workspace sync error: ${String(err)}`)
@@ -849,6 +960,23 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return tracked(null, () => speak(sync.dir, ['--play-queued', id], 'Reading the selected reply aloud.'))
   })
   orca.panels.handle('voice.clearQueue', clearQueue)
+  const setQuiet = async (mode: QuietMode): Promise<SpeakResult> => {
+    const result = await speak(sync.dir, ['--quiet', mode], mode === 'off' ? 'Quiet mode is off.' : 'Quiet mode is on.')
+    activity.nudge()
+    return result
+  }
+  orca.panels.handle('voice.quiet', async (input) => {
+    const mode = input?.mode
+    if (!['30', '60', 'on', 'off'].includes(mode)) return { ok: false, message: 'Choose how long to stay quiet.' }
+    return setQuiet(mode)
+  })
+  orca.panels.handle('voice.setWorkspaceVoice', async (input) => {
+    const { path, voice } = input ?? {}
+    if (typeof path !== 'string' || typeof voice !== 'string' || !voice.trim() || voice.length > 200) {
+      return { ok: false, message: 'Choose a workspace and a voice.' }
+    }
+    return workspaceVoices.set(path, voice)
+  })
   orca.panels.handle('voice.clearHistory', async () => {
     const result = await speak(sync.dir, ['--clear-history'], 'History cleared.')
     if (result.ok) await activity.refreshHistory()
@@ -903,8 +1031,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         ? (await speak(sync.dir, ['--resume'], 'Resumed.')).message
         : (await speak(sync.dir, ['--pause'], 'Paused.')).message
     }
+    if (isQuiet(readVoiceState(sync.dir).quiet_until, Date.now())) return (await setQuiet('off')).message
     return toggle()
   })
+  orca.commands.register('agent-voice.quiet-30', async () => (await setQuiet('30')).message)
+  orca.commands.register('agent-voice.quiet-off', async () => (await setQuiet('off')).message)
   orca.commands.register('agent-voice.skip', async () => (await skip()).message)
   orca.commands.register('agent-voice.clear-queue', async () => (await clearQueue()).message)
 }
@@ -919,6 +1050,8 @@ export function deactivate(): void {
   active = null
   feed?.dispose()
   feed = null
+  voicesByWorkspace?.dispose()
+  voicesByWorkspace = null
   barShown.clear()
   panel?.dispose()
   panel = null

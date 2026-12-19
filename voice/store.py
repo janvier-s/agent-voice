@@ -69,7 +69,9 @@ DEFAULT_STATE = {
     "read_when_hidden": False,
     "read_tables": False,
     "read_technical_output": False,
+    "workspace_voices": False,
     "panel_hidden": False,
+    "quiet_until": 0,
     "last_hash": "",
 }
 
@@ -94,6 +96,18 @@ def load_state():
     if merged.get("rate") not in ALLOWED_RATES:
         merged["rate"] = DEFAULT_RATE
     return merged
+
+
+QUIET_ALWAYS = -1  # quiet_until: no end time, quiet until the user turns it off
+
+
+def is_quiet(state, now=None):
+    """Quiet mode (a call) is on: automatic replies wait in Up next until the user plays them.
+    `quiet_until` is epoch milliseconds, so it ends by itself even if nothing runs then."""
+    until = state.get("quiet_until")
+    if isinstance(until, bool) or not isinstance(until, (int, float)):
+        return False
+    return until == QUIET_ALWAYS or until > (time.time() if now is None else now) * 1000
 
 
 def status_file(kind):

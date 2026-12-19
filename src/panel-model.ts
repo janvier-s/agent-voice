@@ -18,7 +18,7 @@ import {
   voicesForLanguage
 } from './voices.ts'
 import { pickVerse, verseSpeech } from './verses.ts'
-import type { Activity, HistoryEntry, PlaybackStatus, QueuedReply, SetupStatus } from './protocol.ts'
+import type { Activity, HistoryEntry, PlaybackStatus, QueuedReply, QuietMode, SetupStatus } from './protocol.ts'
 
 export type Config = {
   enabled: boolean
@@ -34,6 +34,7 @@ export type Config = {
   readWhenSidebarHidden: boolean
   readTables: boolean
   readTechnicalOutput: boolean
+  workspaceVoices: boolean
 }
 
 export const DEFAULTS: Config = {
@@ -49,7 +50,8 @@ export const DEFAULTS: Config = {
   announceWorkspace: true,
   readWhenSidebarHidden: false,
   readTables: false,
-  readTechnicalOutput: false
+  readTechnicalOutput: false,
+  workspaceVoices: false
 }
 
 const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback)
@@ -69,7 +71,8 @@ export function parseSettings(values: Record<string, unknown>, current: Config =
     announceWorkspace: bool(values.announceWorkspace, current.announceWorkspace),
     readWhenSidebarHidden: bool(values.readWhenSidebarHidden, current.readWhenSidebarHidden),
     readTables: bool(values.readTables, current.readTables),
-    readTechnicalOutput: bool(values.readTechnicalOutput, current.readTechnicalOutput)
+    readTechnicalOutput: bool(values.readTechnicalOutput, current.readTechnicalOutput),
+    workspaceVoices: bool(values.workspaceVoices, current.workspaceVoices)
   }
 }
 
@@ -629,6 +632,35 @@ export function setupView(setup: SetupStatus, voice: string, preparing: string |
   if (setup.phase === 'error' && setup.voice === voice) return { kind: 'error', text: setup.message ?? `Could not set up ${name}.` }
   if (preparing && preparing === voice) return { kind: 'busy', text: `Preparing ${voiceName(voice, extras)}…` }
   return null
+}
+
+// ---------- quiet mode ----------
+
+/** Quiet mode has no end time. */
+export const QUIET_ALWAYS = -1
+
+export function isQuiet(until: number | undefined, now: number): boolean {
+  return until === QUIET_ALWAYS || (until ?? 0) > now
+}
+
+/** "Quiet until 15:30", or null when quiet mode is off. */
+export function quietLabel(until: number | undefined, now: number): string | null {
+  if (!isQuiet(until, now)) return null
+  if (until === QUIET_ALWAYS) return 'Quiet until you turn it off'
+  const end = new Date(until!)
+  return `Quiet until ${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`
+}
+
+export type QuietOption = { mode: QuietMode; label: string }
+
+/** The moon menu; turning quiet mode off comes first while it is on. */
+export function quietOptions(quiet: boolean): QuietOption[] {
+  return [
+    ...(quiet ? [{ mode: 'off' as const, label: 'Turn off quiet mode' }] : []),
+    { mode: '30', label: 'For 30 minutes' },
+    { mode: '60', label: 'For 1 hour' },
+    { mode: 'on', label: 'Until I turn it off' }
+  ]
 }
 
 // ---------- easter egg ----------

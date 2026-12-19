@@ -18,11 +18,17 @@ Modes:
   --skip                 End the current read; the next queued reply starts.
   --play-queued ID       Read one waiting (or held) reply now, ending the current read.
   --hold-queue           Keep the waiting replies, but start none of them without being asked.
+  --quiet MODE           Quiet mode for calls: 30 or 60 (minutes), on or off. Ends the current
+                         read and holds the waiting replies.
   --clear-queue          Drop the replies waiting in the queue.
   --transcript ID        Print the sentence rows a replay of that entry would show, as JSON.
   --speak-history ROLE   Replay the latest "user" prompt or "assistant" reply.
   --speak-selection      Read the clipboard (or primary selection) aloud.
   --speak-text           Read clean text from stdin as is (no cleanup, no history).
+  --sync-workspaces      Take Orca's workspaces and the automatic voices from stdin (JSON) and
+                         print the workspace voices still to download: {"missing": [...]}.
+  --workspace-voice      Save one workspace's voice from stdin: {"path", "voice"}.
+  --prepare-voice ID     Install and download one local voice, like --prepare.
   --prepare              Install Piper and the selected local voice now, so the first read
                          does not wait for the download. Does nothing for online voices.
 """
@@ -42,6 +48,7 @@ import player
 import playqueue
 import store
 import transcripts
+import workspace_voices
 
 def response_hash(prose, message_id=""):
     """Deduplicate repeated hook deliveries without suppressing later identical replies."""
@@ -96,10 +103,11 @@ def _cleaned(prose, keep_code=False):
                                 read_technical=bool(state.get("read_technical_output", False)))
 
 
-def speak_manual(prose, source="manual", entry="", clean=True, label="", start=1):
+def speak_manual(prose, source="manual", entry="", clean=True, label="", start=1, cwd=""):
     """Queue an explicitly requested clip, bypassing automatic mute/focus rules.
 
-    `clean=False` speaks text that is already clean (voice.speakText) exactly as given."""
+    `clean=False` speaks text that is already clean (voice.speakText) exactly as given. `cwd` is
+    the folder a History entry came from, for its workspace's voice."""
     text = _cleaned(prose, keep_code=source == "selection") if clean else str(prose or "").strip()
     if len(text.strip()) < 1:
         return False
@@ -110,7 +118,7 @@ def speak_manual(prose, source="manual", entry="", clean=True, label="", start=1
     playqueue.add(queue_id, preview="" if private else " ".join(text.split())[:90], front=True)
     player.skip(f"new {source} read")
     player.spawn_worker(text, source=source, generation=store.read_stop_generation(), entry=entry, label=label,
-                        start=start, queue_id=queue_id)
+                        start=start, queue_id=queue_id, cwd=cwd)
     return True
 
 
@@ -148,7 +156,8 @@ def speak_history_entry(entry_id, start=1):
     text = _cleaned(entry.get("text", ""))
     count = len(_spoken_lines(text))
     start = min(max(1, int(start or 1)), max(1, count))
-    if not count or not speak_manual(text, source="manual", entry=entry_id, clean=False, start=start):
+    if not count or not speak_manual(text, source="manual", entry=entry_id, clean=False, start=start,
+                                         cwd=str(entry.get("cwd") or "")):
         return False, "That message has no speakable text."
     return True, "Reading the selected message aloud." if start == 1 else f"Reading from sentence {start}."
 
@@ -165,7 +174,8 @@ def speak_last_history(role):
     entry = next((item for item in reversed(store.load_history()) if item.get("role") == role), None)
     if entry is None:
         return False, f"No recent {'prompt' if role == 'user' else 'reply'} to read."
-    if not speak_manual(entry.get("text", ""), source="manual", entry=entry.get("id", "")):
+    if not speak_manual(entry.get("text", ""), source="manual", entry=entry.get("id", ""),
+                        cwd=str(entry.get("cwd") or "")):
         return False, "That message has no speakable text."
     return True, f"Reading the last {'prompt' if role == 'user' else 'reply'} aloud."
 
@@ -186,6 +196,24 @@ def write_state_mode():
         raise ValueError("State payload must be a JSON object")
     data.pop("last_hash", None)
     store.update_state(data)
+
+
+def _missing_voices():
+    """Workspace voices that must be downloaded before they can read."""
+    voices = workspace_voices.assigned(store.load_state())
+    return [v for v in voices if v.startswith(("piper:", "kokoro:")) and not engines.available(v)]
+
+
+def sync_workspaces_mode():
+    data = json.loads(sys.stdin.read())
+    workspace_voices.sync(data.get("roots"), data.get("pool"), data.get("seen") or ())
+    print(json.dumps({"missing": _missing_voices()}))
+
+
+def workspace_voice_mode():
+    data = json.loads(sys.stdin.read())
+    ok = workspace_voices.choose(str(data.get("path") or ""), str(data.get("voice") or "auto"))
+    print(json.dumps({"ok": ok, "missing": _missing_voices()}))
 
 
 def toggle_state_mode():
@@ -389,6 +417,10 @@ def _parser():
     mode.add_argument("--play-queued", metavar="ID")
     mode.add_argument("--hold-queue", action="store_true")
     mode.add_argument("--clear-queue", action="store_true")
+    mode.add_argument("--quiet", choices=("30", "60", "on", "off"))
+    mode.add_argument("--sync-workspaces", action="store_true")
+    mode.add_argument("--workspace-voice", action="store_true")
+    mode.add_argument("--prepare-voice", metavar="ID")
     mode.add_argument("--speak-history", choices=("user", "assistant"))
     mode.add_argument("--speak-selection", action="store_true")
     mode.add_argument("--speak-text", action="store_true")
@@ -442,6 +474,14 @@ def main():
         elif args.clear_queue:
             count = playqueue.clear()
             _report((True, f"Cleared {count} waiting repl{'y' if count == 1 else 'ies'}." if count else "The queue is empty."))
+        elif args.quiet:
+            _report((True, player.set_quiet(args.quiet)))
+        elif args.sync_workspaces:
+            sync_workspaces_mode()
+        elif args.workspace_voice:
+            workspace_voice_mode()
+        elif args.prepare_voice:
+            engines.prepare(args.prepare_voice)
         elif args.transcript:
             print(json.dumps(entry_transcript(args.transcript), ensure_ascii=False))
         elif args.speak_history:
@@ -473,11 +513,7 @@ def main():
         elif args.resume:
             _report((True, "Resumed.") if player.resume() else (False, "Nothing is paused."))
         elif args.prepare:
-            voice = store.load_state().get("voice") or store.DEFAULT_VOICE
-            if voice.startswith("kokoro:"):
-                engines.local_voices.ensure_kokoro(voice)
-            elif engines.is_piper(voice):
-                engines.ensure_piper(voice[len(engines.PIPER_PREFIX):])
+            engines.prepare(store.load_state().get("voice") or store.DEFAULT_VOICE)
         elif args.worker:
             player.worker_mode(
                 args.worker,
@@ -500,7 +536,8 @@ def main():
     except Exception as exc:
         store.log_error(f"speak_response {' '.join(sys.argv[1:2]) or 'hook'} failed", exc)
         # State writes must report failure to the Orca worker; hooks must never fail.
-        sys.exit(1 if args.capture or args.stop or args.jump or args.clear_history or args.seek or args.write_state or args.toggle_state else 0)
+        sys.exit(1 if args.capture or args.stop or args.jump or args.clear_history or args.seek or args.quiet
+                 or args.sync_workspaces or args.workspace_voice or args.write_state or args.toggle_state else 0)
     sys.exit(0)
 
 

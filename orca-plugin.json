@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-voice",
   "name": "AgentVoice",
-  "version": "1.26.0",
+  "version": "1.27.0",
   "icon": "images/icon.png",
   "license": "MIT",
   "description": "Hear your coding agents' replies read aloud while you keep working, in natural voices that run offline or online. Follow along word by word, click any sentence to jump there, and replay anything from History.",
@@ -94,6 +94,16 @@
       {
         "id": "agent-voice.clear-queue",
         "title": "AgentVoice: Clear the Reply Queue",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.quiet-30",
+        "title": "AgentVoice: Quiet for 30 Minutes",
+        "when": "global"
+      },
+      {
+        "id": "agent-voice.quiet-off",
+        "title": "AgentVoice: Turn Off Quiet Mode",
         "when": "global"
       }
     ],
@@ -285,6 +295,13 @@
         "key": "readTechnicalOutput",
         "title": "Read technical output",
         "description": "Read command output, diffs, file lists and config aloud. Off: a short mention, such as \"A diff.\"",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "workspaceVoices",
+        "title": "A different voice for each workspace",
+        "description": "So you know which agent is talking. The first workspace keeps your main voice. Change each one in the AgentVoice panel.",
         "type": "boolean",
         "default": false
       },

@@ -454,3 +454,15 @@ test('every language in the picker has an inlined flag', () => {
     }
   }
 })
+
+test('quiet mode: label, end and menu', () => {
+  const now = new Date(2026, 11, 19, 15, 0).getTime()
+  const until = new Date(2026, 11, 19, 15, 30).getTime()
+  assert.equal(M.quietLabel(until, now), 'Quiet until 15:30')
+  assert.equal(M.quietLabel(until, until), null)
+  assert.equal(M.quietLabel(M.QUIET_ALWAYS, now), 'Quiet until you turn it off')
+  assert.equal(M.quietLabel(0, now), null)
+  assert.equal(M.quietLabel(undefined, now), null)
+  assert.deepEqual(M.quietOptions(false).map((o) => o.mode), ['30', '60', 'on'])
+  assert.equal(M.quietOptions(true)[0].mode, 'off')
+})

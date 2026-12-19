@@ -6,7 +6,8 @@ current read. Stop empties the queue. Every change happens under the state lock.
 
 Automatic replies that wait while the AgentVoice panel is hidden are "parked": they play when it
 shows again, except those older than HOLD_AFTER, which become "held". A held reply stays in the
-list, never blocks the others, and plays only when asked for (`play`).
+list, never blocks the others, and plays only when asked for (`play`). Replies that arrive or
+wait while quiet mode is on are held at once, and stay held when it ends.
 
 Each entry: id, pid (of the waiting or playing worker, once started), session, workspace,
 agent, preview (empty when Save history is off), time, front (a manual read, or one asked for), playing,
@@ -115,6 +116,8 @@ def add(entry_id, session="", workspace="", agent="", preview="", front=False):
         if front:
             queue.insert(_front(queue), entry)
         else:
+            if store.is_quiet(store.load_state()):
+                entry["held"] = True
             queue.append(entry)
         removed += _trim(queue)
         _save(queue)
@@ -135,9 +138,12 @@ def claim(entry_id, pid, hidden=False):
             return "gone"
         mine["pid"] = pid
         now = time.time()
+        quiet = store.is_quiet(store.load_state())  # read under the lock: nothing slips past its start
         for e in queue:
             if e.get("playing") or e.get("front"):
                 continue
+            if quiet:
+                e["held"] = True
             if hidden:
                 e["parked"] = True
             elif e.pop("parked", False) and now - e["time"] > HOLD_AFTER:
@@ -196,6 +202,20 @@ def hold():
                 e.pop("parked", None)
                 e["held"] = True
         _save(queue)
+
+
+def hush():
+    """Quiet mode starts: hold everything that waits, and drop manual reads that have not started."""
+    with store.state_lock():
+        kept = []
+        for e in _load():
+            if not e.get("playing"):
+                if e.get("front") and not e.get("asked"):
+                    continue
+                e.pop("asked", None)
+                e.update(front=False, held=True)
+            kept.append(e)
+        _save(kept)
 
 
 def finish(entry_id):

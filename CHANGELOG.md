@@ -2,6 +2,11 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.27.0
+
+- A different voice for each workspace (off by default), so you know which agent is talking. Voices are picked from the current engine and language, downloaded ones first, and stay the same. The first workspace keeps your main voice. Change each one in Settings. Replays from History use their workspace's voice.
+- Quiet mode for calls: the moon button in the panel header stops reading for 30 minutes, 1 hour or until you turn it off. New replies wait in Up next and never start by themselves, even when quiet mode ends. Commands: Quiet for 30 Minutes and Turn Off Quiet Mode.
+
 ## 1.26.0
 
 - Settings: Read technical output (off by default) replaces Skip technical output. Your choice is carried over.
