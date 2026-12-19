@@ -29,7 +29,7 @@ test('toggles voice state, updates status bar, and syncs settings to .voice-stat
     assert.equal(main.readVoiceState(dir).enabled, false)
 
     const onMsg = await worker.command('agent-voice.toggle')
-    assert.equal(onMsg, 'AgentVoice ON (en-US-AndrewNeural @ -5%)')
+    assert.equal(onMsg, 'AgentVoice ON (Andrew at 0.95x)')
     assert.equal(main.readVoiceState(dir).enabled, true)
 
     const stopMsg = await worker.command('agent-voice.stop')
@@ -130,6 +130,26 @@ test('reads captured history entries and ignores malformed files', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('hides harness notices from history and names entries by workspace', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-voice-history-'))
+  try {
+    const notice = { id: 'n', role: 'user', text: '<background-result kind="shell" id="sh_1" state="completed">', source: 'opencode' }
+    const reply = { id: 'r', role: 'assistant', text: 'Posted.', source: 'opencode' }
+    writeFileSync(main.historyPath(dir), JSON.stringify([notice, reply]), 'utf8')
+    assert.deepEqual(main.readHistory(dir), [reply])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+  const spaces = [
+    { path: '/Users/me/Work', name: 'Work' },
+    { path: '/Users/me/Work/00-09-system/02-scratch', name: 'Scratch' }
+  ]
+  assert.equal(main.workspaceName('/Users/me/Work/00-09-system/02-scratch/a', spaces), 'Scratch')
+  assert.equal(main.workspaceName('/Users/me/Work/10-19-websites', spaces), 'Work')
+  assert.equal(main.workspaceName('/Users/me/Workshop/x', spaces), 'x')
+  assert.equal(main.workspaceName('', spaces), '')
 })
 
 test('migrates a removed saved speed to the default and updates settings', async () => {
@@ -249,6 +269,42 @@ test('voice.py CLI changes reach Orca settings and the status bar', async () => 
   }
 })
 
+test('pause and resume reach the playing worker, and activity reports the platform', async () => {
+  const dir = stateDir('agent-voice-pause-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  try {
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    assert.equal((await worker.request('voice.pause')).ok, false)
+    writeFileSync(join(dir, '.voice-status.json'), JSON.stringify({ phase: 'playing', pid: process.pid }), 'utf8')
+    const paused = await worker.request('voice.pause')
+    assert.equal(paused.ok, true)
+    assert.equal(readFileSync(join(dir, '.voice-pause'), 'utf8').trim(), String(process.pid))
+    assert.equal((await worker.request('voice.resume')).ok, true)
+    assert.equal(existsSync(join(dir, '.voice-pause')), false)
+    for (let i = 0; i < 20 && !host.data().storage.voiceActivity; i++) await sleep(50)
+    assert.equal((host.data().storage.voiceActivity as { platform: string }).platform, process.platform)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('publishes history to the panel whenever the file changes', async () => {
+  const dir = stateDir('agent-voice-hist-', { ...main.DEFAULT_STATE, opencode_integration: false, focused_workspace_only: false })
+  try {
+    const host = mockHost({ settings: { opencodeIntegration: false, focusedWorkspaceOnly: false, voiceDir: dir } })
+    const worker = await mountWorker(main, { host })
+    const reply = { id: 'r1', role: 'assistant', text: 'Fresh reply.', cwd: dir }
+    writeFileSync(main.historyPath(dir), JSON.stringify([reply]), 'utf8')
+    const entries = () => (host.data().storage.voiceHistory as { entries?: { id: string; workspace?: string }[] } | undefined)?.entries ?? []
+    for (let i = 0; i < 60 && !entries().some((e) => e.id === 'r1'); i++) await sleep(100)
+    assert.ok(entries().some((e) => e.id === 'r1'))
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
 test('keeps state outside the versioned install folder', () => {
   const orca = join(tmpdir(), 'orca-home')
   assert.equal(
@@ -256,4 +312,13 @@ test('keeps state outside the versioned install folder', () => {
     join(orca, 'plugins-data', 'janvier-s.agent-voice', 'voice')
   )
   assert.equal(main.defaultVoiceDir(join(tmpdir(), 'checkout', 'agent-voice')), main.BUNDLED_VOICE_DIR)
+})
+
+test('voice and speed are named the way the panel names them', () => {
+  assert.equal(main.voiceDisplayName('piper:en_US-hfc_male-medium'), 'HFC')
+  assert.equal(main.voiceDisplayName('en-US-AndrewMultilingualNeural'), 'Andrew')
+  assert.equal(main.voiceDisplayName('piper:xx_XX-someone-high'), 'someone')
+  assert.equal(main.voiceDisplayName('en-GB-UnknownNeural'), 'Unknown')
+  assert.equal(main.speedLabel('+32%'), '1.32x')
+  assert.equal(main.speedLabel('+7%'), '+7%')
 })

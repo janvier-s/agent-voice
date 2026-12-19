@@ -3,7 +3,7 @@
 
 Usage:
   voice.py [on|off|toggle|stop|status|test]
-  voice.py voice <edge-tts-voice-name>   (e.g. en-US-AndrewNeural)
+  voice.py voice <voice>                 (e.g. piper:en_US-lessac-medium or en-US-AndrewMultilingualNeural)
   voice.py rate <delta>                  (one of -25% -15% -5% +5% +15% +25% +32% +50% +64% +75% +100% +153%)
   voice.py mute-bg <on|off>              (mute background workers/automations)
 """
@@ -14,7 +14,27 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import player
+import samples
 import store
+
+
+def voice_name(voice):
+    """Speaker name, as the panel shows it: piper:en_US-hfc_male-medium -> HFC, en-US-AndrewMultilingualNeural -> Andrew."""
+    voice = str(voice or "")
+    if voice.startswith("piper:"):
+        parts = voice[len("piper:"):].split("-")
+        name = parts[1] if len(parts) > 1 else voice
+        return "HFC" if name == "hfc_male" else name.replace("_", " ").title()
+    return voice.split("-")[-1].replace("MultilingualNeural", "").replace("Neural", "")
+
+
+def speed_label(rate):
+    """+32% -> 1.32x, -5% -> 0.95x."""
+    try:
+        text = f"{1 + int(str(rate).strip('%')) / 100:.2f}"
+        return (text[:-1] if text.endswith("0") else text) + "x"  # 1.32x, 1.5x, 2.0x like the panel
+    except ValueError:
+        return str(rate)
 
 
 def main():
@@ -27,18 +47,18 @@ def main():
         print(f"Voice output is now ON ({state['voice']} @ {state['rate']})")
     elif cmd == "off":
         state = store.update_state({"enabled": False})
-        player.stop_previous()
+        player.stop_previous("voice.py off")
         print("Voice output is now OFF")
     elif cmd == "toggle":
         state = store.toggle_state("enabled")
         if not state["enabled"]:
-            player.stop_previous()
+            player.stop_previous("voice.py toggle")
         print(
             f"Voice output is now {'ON' if state['enabled'] else 'OFF'} "
             f"({state['voice']} @ {state['rate']})"
         )
     elif cmd == "stop":
-        player.stop_previous()
+        player.stop_previous("voice.py stop")
         print("Stopped current voice playback.")
     elif cmd == "voice" and len(args) >= 2:
         state = store.update_state({"voice": args[1]})
@@ -66,11 +86,9 @@ def main():
         if not ffp:
             print("ERROR: ffplay not found on PATH.")
             sys.exit(1)
-        player.spawn_worker(
-            "Andrew voice online. Orca readback is ready.",
-            source="test",
-        )
-        print(f"Playing test line with {state['voice']} @ {state['rate']} via {ffp}")
+        player.stop_previous("voice test")
+        player.spawn_worker(samples.test_line(state.get("voice")), source="test", generation=store.read_stop_generation())
+        print(f"Reading the test line with {voice_name(state.get('voice'))} at {speed_label(state.get('rate'))}.")
     elif cmd == "status":
         ffp = player.find_ffplay()
         print(

@@ -1,11 +1,12 @@
 // File and Python I/O shared by the worker. `.voice-state` in the voice folder is the single
 // source of truth; every write goes through speak_response.py so it shares the hook's lock.
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { HistoryEntry } from './protocol'
+import type { HistoryEntry, PlaybackStatus, SetupStatus, VoiceStatus } from './protocol'
+import { DEFAULT_VOICE } from './voices'
 
 export type VoiceState = {
   enabled: boolean
@@ -38,14 +39,14 @@ export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
 const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
-const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'voice.py', 'voice_sample.py']
+const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'player.py', 'engines.py', 'piper_synth.py', 'samples.py', 'voice.py', 'voice_sample.py']
 
 export const ALLOWED_RATES = new Set([
   '-25%', '-15%', '-5%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
 ])
 export const DEFAULT_STATE: VoiceState = {
   enabled: true,
-  voice: 'en-US-AndrewMultilingualNeural',
+  voice: DEFAULT_VOICE,
   rate: '-5%',
   volume: 100,
   mute_background: true,
@@ -70,6 +71,40 @@ export function defaultVoiceDir(pluginRoot = PLUGIN_ROOT): string {
 export const statePath = (voiceDir: string) => join(voiceDir, '.voice-state')
 export const historyPath = (voiceDir: string) => join(voiceDir, '.voice-history.json')
 export const focusedWorkspacePath = (voiceDir: string) => join(voiceDir, '.voice-focused-workspace')
+
+function processAlive(pid: unknown): boolean {
+  if (typeof pid !== 'number' || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+function readStatusFile(path: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : { phase: 'idle' }
+  } catch {
+    return { phase: 'idle' }
+  }
+}
+
+const BUSY_PHASES = new Set(['loading', 'playing', 'installing', 'downloading'])
+
+/** A busy status only counts while its process is alive, so a crash never leaves a spinner. */
+function settled(status: Record<string, unknown>): Record<string, unknown> {
+  return BUSY_PHASES.has(String(status.phase)) && !processAlive(status.pid) ? { phase: 'idle' } : status
+}
+
+/** Current playback and Piper setup progress, as published by the Python side. */
+export function readVoiceStatus(voiceDir: string): VoiceStatus {
+  return {
+    playback: settled(readStatusFile(join(voiceDir, '.voice-status.json'))) as PlaybackStatus,
+    setup: settled(readStatusFile(join(voiceDir, '.voice-setup.json'))) as SetupStatus
+  }
+}
 
 /** Returns the valid value for `key`, or undefined when `value` is missing or invalid. */
 export function validValue<K extends keyof SyncedState>(key: K, value: unknown): SyncedState[K] | undefined {
@@ -173,8 +208,8 @@ export async function toggleVoiceState(voiceDir: string, key: ToggleKey): Promis
 }
 
 /** Stops playback and cancels queued replies. Resolves true when a clip was playing. */
-export async function stopPlayback(voiceDir: string): Promise<boolean> {
-  return (await runChecked(voiceDir, ['--stop'])) === 'stopped'
+export async function stopPlayback(voiceDir: string, reason: string): Promise<boolean> {
+  return (await runChecked(voiceDir, ['--stop', '--reason', reason])) === 'stopped'
 }
 
 // --- Files the worker keeps in sync ---------------------------------------------------------
@@ -249,7 +284,91 @@ export function readHistory(voiceDir: string): HistoryEntry[] {
       typeof e.id === 'string' &&
       (e.role === 'user' || e.role === 'assistant') &&
       typeof e.text === 'string' &&
-      e.text.trim().length > 0
+      e.text.trim().length > 0 &&
+      !isMachineText(e.text)
     )
   })
+}
+
+/**
+ * Harness notices delivered as user turns (`<background-result …>`, `<task-notification>`,
+ * `<system-reminder>`, slash-command echoes): never something a person typed.
+ * Mirrors `store.is_machine_text`.
+ */
+export function isMachineText(text: string): boolean {
+  return /^(?:<[a-z][\w-]*(?:[\s>]|\/>)|Base directory for this skill:|This session is being continued from a previous conversation)/i.test(text.trim())
+}
+
+export type Workspace = { path: string; name: string }
+
+/** Orca workspace folders and names, from `orca worktree list --json`. */
+export function listWorkspaces(timeoutMs = 5000): Promise<Workspace[]> {
+  const cli = process.env.ORCA_CLI_COMMAND || 'orca'
+  return new Promise((done) => {
+    let out = ''
+    let child
+    try {
+      child = spawn(cli, ['worktree', 'list', '--json'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+    } catch {
+      done([])
+      return
+    }
+    const timer = setTimeout(() => child.kill(), timeoutMs)
+    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
+    child.on('error', () => done([]))
+    child.on('close', () => {
+      clearTimeout(timer)
+      try {
+        const list = (JSON.parse(out) as { result?: { worktrees?: { path?: unknown; displayName?: unknown }[] } })
+          .result?.worktrees ?? []
+        done(
+          list
+            .filter((w) => typeof w.path === 'string' && typeof w.displayName === 'string' && w.displayName)
+            .map((w) => ({ path: resolve(w.path as string), name: w.displayName as string }))
+        )
+      } catch {
+        done([])
+      }
+    })
+  })
+}
+
+/** Name of the deepest workspace containing `cwd`, else the folder's own name. */
+export function workspaceName(cwd: string, workspaces: Workspace[]): string {
+  if (!cwd) return ''
+  const dir = resolve(cwd)
+  let best: Workspace | null = null
+  for (const w of workspaces) {
+    if ((dir === w.path || dir.startsWith(w.path.endsWith('/') ? w.path : `${w.path}/`)) && (!best || w.path.length > best.path.length)) best = w
+  }
+  return best?.name ?? basename(dir)
+}
+
+const claudeCwds = new Map<string, string>()
+
+/** Folder of a Claude Code session, from its transcript, for entries saved before `cwd` was. */
+export function claudeSessionCwd(sessionID: string, home = homedir()): string {
+  if (!/^[0-9a-f-]{36}$/i.test(sessionID)) return ''
+  const known = claudeCwds.get(sessionID)
+  if (known !== undefined) return known
+  let found = ''
+  try {
+    const root = join(home, '.claude', 'projects')
+    for (const project of readdirSync(root)) {
+      const file = join(root, project, `${sessionID}.jsonl`)
+      if (!existsSync(file)) continue
+      const fd = openSync(file, 'r')
+      const buffer = Buffer.alloc(256 * 1024)
+      const size = readSync(fd, buffer, 0, buffer.length, 0)
+      closeSync(fd)
+      const head = buffer.subarray(0, size).toString('utf8')
+      found = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(head)?.[1] ?? ''
+      if (found) found = JSON.parse(`"${found}"`) as string
+      break
+    }
+  } catch {
+    found = ''
+  }
+  claudeCwds.set(sessionID, found)
+  return found
 }

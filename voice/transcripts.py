@@ -105,11 +105,20 @@ def last_codex_text(transcript_path):
     return ""
 
 
+# Harness notices sent as user turns (<background-result ...>, <task-notification>, ...).
+_MACHINE_TEXT = re.compile(
+    r"^(?:<[a-z][\w-]*(?:[\s>]|/>)|Base directory for this skill:|This session is being continued from a previous conversation)",
+    re.IGNORECASE,
+)
+
+
 def last_user_text(transcript_path):
     """Latest human prompt from a Claude or Codex JSONL."""
     for obj in reversed(_records(transcript_path)):
+        if obj.get("isMeta") or obj.get("sourceToolUseID"):
+            continue  # skill text, hook output and other harness turns: nothing the user typed
         text = _joined_text(_message_content(obj, "user"), _USER_TYPES)
-        if text:
+        if text and not _MACHINE_TEXT.match(text.strip()):
             return text
     return ""
 

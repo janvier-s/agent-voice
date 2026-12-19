@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
-import { existsSync, watch, type FSWatcher } from 'node:fs'
+import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { SpeakResult } from './protocol'
+import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type SpeakResult } from './protocol'
+import { PIPER_PREFIX, RATES, VOICES, isLocal } from './voices'
 import {
   BUNDLED_VOICE_DIR,
   SETTING_KEYS,
@@ -11,8 +12,14 @@ import {
   focusedWorkspacePath,
   pickSynced,
   pythonFor,
+  historyPath,
   readHistory,
   readVoiceState,
+  claudeSessionCwd,
+  listWorkspaces,
+  readVoiceStatus,
+  type Workspace,
+  workspaceName,
   runSpeakScript,
   statePath,
   stopPlayback,
@@ -30,8 +37,17 @@ export * from './state'
 
 const TOGGLE_HOTKEY = process.platform === 'darwin' ? 'Cmd+Alt+V' : 'Ctrl+Alt+V'
 
-function shortVoiceLabel(voice: string): string {
-  return (voice.split('-').pop() ?? voice).replace(/Neural$/i, '')
+/** The name the panel shows: "HFC", "Andrew". Unknown ids fall back to the speaker part. */
+export function voiceDisplayName(voice: string): string {
+  const known = VOICES.find((v) => v.id === voice)
+  if (known) return known.label
+  if (isLocal(voice)) return voice.slice(PIPER_PREFIX.length).split('-')[1] ?? voice // piper:<lang>-<speaker>-<quality>
+  return (voice.split('-').pop() ?? voice).replace(/(Multilingual)?Neural$/i, '')
+}
+
+/** "1.32x" for the speeds the panel offers, else the raw value. */
+export function speedLabel(rate: string): string {
+  return RATES.find((r) => r.value === rate)?.label ?? rate
 }
 
 function sameSynced(a: SyncedState, b: SyncedState): boolean {
@@ -64,12 +80,12 @@ export async function refreshFocusedWorkspace(orca: OrcaWorkerApi, voiceDir: str
 async function refreshStatusBar(orca: OrcaWorkerApi, state: SyncedState): Promise<void> {
   await orca.host.call('statusBar.update', {
     id: 'agent-voice-toggle',
-    text: state.enabled ? `Voice: ${shortVoiceLabel(state.voice)}` : 'Voice: OFF',
+    text: state.enabled ? `Voice: ${voiceDisplayName(state.voice)}` : 'Voice: OFF',
     icon: state.enabled ? 'play' : 'pause',
     tone: state.enabled ? 'success' : 'neutral',
     tooltip: state.enabled
-      ? `AgentVoice ON (${state.voice} @ ${state.rate}) — click or ${TOGGLE_HOTKEY} to mute`
-      : `AgentVoice OFF — click or ${TOGGLE_HOTKEY} to enable`
+      ? `AgentVoice ON (${voiceDisplayName(state.voice)} at ${speedLabel(state.rate)}). Click or ${TOGGLE_HOTKEY} to mute.`
+      : `AgentVoice OFF. Click or ${TOGGLE_HOTKEY} to enable.`
   })
 }
 
@@ -85,7 +101,7 @@ function startTestVoice(voiceDir: string): SpeakResult {
     return { ok: false, message: `Could not start test voice: ${String(err)}` }
   }
   const state = readVoiceState(voiceDir)
-  return { ok: true, message: `Playing test line with ${shortVoiceLabel(state.voice)} at ${state.rate}.` }
+  return { ok: true, message: `Reading the test line with ${voiceDisplayName(state.voice)} at ${speedLabel(state.rate)}.` }
 }
 
 async function speak(voiceDir: string, args: string[], fallback: string): Promise<SpeakResult> {
@@ -191,7 +207,14 @@ class StateSync {
     const previous = this.applied
     if (previous && sameSynced(previous, next)) return
     this.applied = next
-    if (!next.enabled && (previous?.enabled ?? true)) await stopPlayback(this.voiceDir).catch(() => false)
+    if (!next.enabled && (previous?.enabled ?? true)) await stopPlayback(this.voiceDir, 'readback turned off').catch(() => false)
+    if (isLocal(next.voice) && next.voice !== previous?.voice) {
+      // Install Piper and download the voice now, so the first read does not wait for it.
+      feed?.pickVoice(next.voice)
+      void runSpeakScript(this.voiceDir, ['--prepare'], { timeoutMs: 15 * 60_000 }).catch((err) =>
+        this.orca.log(`Piper setup error: ${String(err)}`)
+      )
+    }
     await refreshStatusBar(this.orca, next)
     if (next.opencode_integration) {
       try {
@@ -208,11 +231,195 @@ class StateSync {
   }
 }
 
+/** Backup check; file-change events do the real work (and the grace periods below end on it). */
+const TICK_MS = 2000
+const WATCHED = new Set(['.voice-status.json', '.voice-setup.json', '.voice-history.json'])
+const REQUEST_GRACE_MS = 6000
+const PICK_GRACE_MS = 5000
+
+/**
+ * Publishes playback and setup progress to plugin storage, where the panel's `storage` atom
+ * picks it up. All timing lives here, so the panel needs no timers of its own.
+ */
+class ActivityFeed {
+  private timer: ReturnType<typeof setInterval> | null = null
+  private requested: { entry: string | null; at: number } | null = null
+  private picked: { voice: string; at: number } | null = null
+  private published = ''
+  private historyStamp = ''
+  private historyBusy = false
+  private listener: { dispose(): void } | null = null
+  private watcher: FSWatcher | null = null
+  private watchedDir = ''
+  private soon: ReturnType<typeof setTimeout> | null = null
+
+  constructor(
+    private readonly orca: OrcaWorkerApi,
+    private readonly dir: () => string
+  ) {}
+
+  start(): void {
+    this.timer = setInterval(() => void this.tick(), TICK_MS)
+    this.timer.unref?.() // never the only thing keeping a process alive (tests, shutdown)
+    this.watchDir()
+    this.listener = this.orca.storage.onDidChange((change) => {
+      if (change.key === ACTIVITY_KEY) void this.adoptPanelWrite()
+    })
+    void this.tick()
+  }
+
+  dispose(): void {
+    if (this.timer) clearInterval(this.timer)
+    this.timer = null
+    if (this.soon) clearTimeout(this.soon)
+    this.watcher?.close()
+    this.watcher = null
+    this.listener?.dispose()
+    this.listener = null
+  }
+
+  /**
+   * The panel writes the same key for instant feedback (a click, a voice pick). Take over what
+   * it asked for, so the grace periods here decide when it ends, then publish again.
+   */
+  private async adoptPanelWrite(): Promise<void> {
+    let value: Partial<Activity> | null = null
+    try {
+      value = (await this.orca.storage.get(ACTIVITY_KEY)) as Partial<Activity> | null
+    } catch {
+      return
+    }
+    if (!value || JSON.stringify(value) === this.published) return
+    if (value.requested && !this.requested) this.request(value.requested.entry ?? null)
+    if (value.preparingVoice && this.picked?.voice !== value.preparingVoice) this.pickVoice(value.preparingVoice)
+    this.published = ''
+    void this.tick()
+  }
+
+  /** A read was just asked for; shown as "Preparing speech…" until it starts or fails. */
+  request(entry: string | null = null): void {
+    this.requested = { entry, at: Date.now() }
+    void this.tick()
+  }
+
+  /** The request ended without starting playback (nothing to read, error). */
+  cancelRequest(): void {
+    this.requested = null
+    void this.tick()
+  }
+
+  pickVoice(voice: string): void {
+    this.picked = { voice, at: Date.now() }
+    void this.tick()
+  }
+
+  /** Ticks as soon as the Python side writes status or history: no polling while idle. */
+  private watchDir(): void {
+    const dir = this.dir()
+    if (dir === this.watchedDir && this.watcher) return
+    this.watcher?.close()
+    this.watcher = null
+    this.watchedDir = dir
+    try {
+      this.watcher = watch(dir, { persistent: false }, (_event, name) => {
+        // Python writes through `<name>.<pid>.tmp` + rename; either name may be reported.
+        const file = String(name ?? '')
+        if (![...WATCHED].some((w) => file.startsWith(w))) return
+        if (this.soon) return
+        this.soon = setTimeout(() => {
+          this.soon = null
+          void this.tick()
+        }, 30)
+      })
+      this.watcher.on('error', () => {
+        this.watcher?.close()
+        this.watcher = null
+      })
+    } catch {
+      this.watcher = null // the backup check still runs
+    }
+  }
+
+  /** Publishes recent history whenever `.voice-history.json` changes, so the panel list stays current. */
+  private async publishHistory(): Promise<void> {
+    if (this.historyBusy) return
+    let stamp = 'missing'
+    try {
+      const info = statSync(historyPath(this.dir()))
+      stamp = `${info.mtimeMs}:${info.size}`
+    } catch {
+      // no history yet
+    }
+    if (stamp === this.historyStamp) return
+    this.historyBusy = true
+    try {
+      await this.orca.storage.set(HISTORY_KEY, { entries: await labelledHistory(this.dir()) })
+      this.historyStamp = stamp
+    } catch (err) {
+      this.orca.log(`History publish error: ${String(err)}`)
+    } finally {
+      this.historyBusy = false
+    }
+  }
+
+  private async tick(): Promise<void> {
+    this.watchDir()
+    void this.publishHistory()
+    const now = Date.now()
+    const status = readVoiceStatus(this.dir())
+    const busy = status.playback.phase !== 'idle'
+    // Done once the requested read starts playing, or if it never starts within the grace period.
+    if (this.requested) {
+      const started = busy && (this.requested.entry === null || status.playback.entry === this.requested.entry)
+      if (started || now - this.requested.at > REQUEST_GRACE_MS) this.requested = null
+    }
+    if (this.picked) {
+      const setupBusy = status.setup.phase !== 'idle' && status.setup.voice === this.picked.voice
+      if (setupBusy || now - this.picked.at > PICK_GRACE_MS) this.picked = null
+    }
+    const activity: Activity = {
+      ...status,
+      requested: this.requested ? { entry: this.requested.entry } : null,
+      preparingVoice: this.picked?.voice ?? null,
+      platform: process.platform
+    }
+    const json = JSON.stringify(activity)
+    if (json === this.published) return
+    this.published = json
+    try {
+      await this.orca.storage.set(ACTIVITY_KEY, activity)
+    } catch (err) {
+      this.published = ''
+      this.orca.log(`Activity publish error: ${String(err)}`)
+    }
+  }
+}
+
+const WORKSPACES_TTL_MS = 60_000
+let workspaces: { at: number; list: Workspace[] } | null = null
+
+/** Recent history, newest first, each entry labelled with the Orca workspace it came from. */
+async function labelledHistory(voiceDir: string): Promise<HistoryEntry[]> {
+  const entries = readHistory(voiceDir).slice(-12).reverse()
+  if (!workspaces || Date.now() - workspaces.at > WORKSPACES_TTL_MS) {
+    workspaces = { at: Date.now(), list: await listWorkspaces() }
+  }
+  const list = workspaces.list
+  return entries.map((entry) => {
+    const cwd = entry.cwd || claudeSessionCwd(entry.sessionID ?? '')
+    return { ...entry, workspace: workspaceName(cwd, list) || undefined }
+  })
+}
+
 let active: StateSync | null = null
+let feed: ActivityFeed | null = null
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const sync = new StateSync(orca)
   active = sync
+  const activity = new ActivityFeed(orca, () => sync.dir)
+  feed = activity
+  activity.start()
   await sync.schedule().catch(() => {})
   orca.settings.onDidChange(() => void sync.schedule())
 
@@ -223,36 +430,51 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     )
   })
 
-  const stop = async () => {
-    const stopped = await stopPlayback(sync.dir).catch(() => false)
+  const stop = async (reason: string) => {
+    const stopped = await stopPlayback(sync.dir, reason).catch(() => false)
     return { stopped, message: stopped ? 'Stopped voice playback.' : 'No active voice playback.' }
   }
-  const speakSelection = () => speak(sync.dir, ['--speak-selection'], 'No selected text found on the clipboard.')
+  /** Runs a read and keeps the panel's "Preparing speech…" indicator honest. */
+  const tracked = async (entry: string | null, run: () => Promise<SpeakResult>): Promise<SpeakResult> => {
+    activity.request(entry)
+    const result = await run()
+    if (!result.ok) activity.cancelRequest()
+    return result
+  }
+  const speakSelection = () =>
+    tracked(null, () => speak(sync.dir, ['--speak-selection'], 'No selected text found on the clipboard.'))
   const speakLast = (role: 'user' | 'assistant') =>
-    speak(
-      sync.dir,
-      ['--speak-history', role],
-      role === 'user' ? 'No recent prompt to read.' : 'No recent reply to read.'
+    tracked(null, () =>
+      speak(
+        sync.dir,
+        ['--speak-history', role],
+        role === 'user' ? 'No recent prompt to read.' : 'No recent reply to read.'
+      )
     )
+  const testVoice = () =>
+    tracked(null, async () => startTestVoice(sync.dir))
 
-  orca.panels.handle('voice.test', async () => startTestVoice(sync.dir))
-  orca.panels.handle('voice.stop', stop)
-  orca.panels.handle('voice.history', async () => ({ entries: readHistory(sync.dir).slice(-12).reverse() }))
+  orca.panels.handle('voice.test', testVoice)
+  orca.panels.handle('voice.stop', () => stop('panel Stop button'))
+  orca.panels.handle('voice.status', async () => readVoiceStatus(sync.dir))
+  orca.panels.handle('voice.history', async () => ({ entries: await labelledHistory(sync.dir) }))
   orca.panels.handle('voice.speakEntry', async (input) => {
     const id = typeof input?.id === 'string' ? input.id.trim() : ''
     if (!id) return { ok: false, message: 'No message selected.' }
-    return speak(sync.dir, ['--speak-entry', id], 'Could not read that message.')
+    return tracked(id, () => speak(sync.dir, ['--speak-entry', id], 'Could not read that message.'))
   })
   orca.panels.handle('voice.speakSelection', speakSelection)
+  orca.panels.handle('voice.pause', () => speak(sync.dir, ['--pause'], 'Paused.'))
+  orca.panels.handle('voice.resume', () => speak(sync.dir, ['--resume'], 'Resumed.'))
   orca.panels.handle('voice.speakLast', async (input) => speakLast(input?.role === 'user' ? 'user' : 'assistant'))
 
   orca.commands.register('agent-voice.toggle', async () => {
     const next: VoiceState = await toggleVoiceState(sync.dir, 'enabled')
     await sync.schedule()
-    return next.enabled ? `AgentVoice ON (${next.voice} @ ${next.rate})` : 'AgentVoice OFF'
+    return next.enabled ? `AgentVoice ON (${voiceDisplayName(next.voice)} at ${speedLabel(next.rate)})` : 'AgentVoice OFF'
   })
-  orca.commands.register('agent-voice.stop', async () => (await stop()).message)
-  orca.commands.register('agent-voice.test', async () => startTestVoice(sync.dir).message)
+  orca.commands.register('agent-voice.stop', async () => (await stop('Stop command or hotkey')).message)
+  orca.commands.register('agent-voice.test', async () => (await testVoice()).message)
   orca.commands.register('agent-voice.speak-selection', async () => (await speakSelection()).message)
   orca.commands.register('agent-voice.read-last-reply', async () => (await speakLast('assistant')).message)
   orca.commands.register('agent-voice.read-last-user', async () => (await speakLast('user')).message)
@@ -261,4 +483,6 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 export function deactivate(): void {
   active?.dispose()
   active = null
+  feed?.dispose()
+  feed = null
 }

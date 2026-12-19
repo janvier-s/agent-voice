@@ -33,5 +33,53 @@ export default defineCheck({
       opencodeIntegration: false,
       focusedWorkspaceOnly: false
     }
+  },
+  downloading: {
+    settings: {
+      enabled: true,
+      voice: 'piper:en_US-ryan-high',
+      rate: '+32%',
+      volume: 100,
+      muteBackground: true,
+      opencodeIntegration: false,
+      focusedWorkspaceOnly: false
+    },
+    storage: {
+      voiceActivity: {
+        playback: { phase: 'loading', preview: 'Very good! When selecting a new voice I need to see a loading animation.' },
+        setup: { phase: 'downloading', voice: 'piper:en_US-ryan-high', progress: 0.42 },
+        requested: null,
+        preparingVoice: null,
+        platform: 'darwin'
+      }
+    },
+    requests: {
+      'voice.history': {
+        entries: [
+          { id: 'a', role: 'assistant', text: 'Posting of Vol. 2 pages is complete.', workspace: 'Work' },
+          { id: 'b', role: 'assistant', text: '1.13.0 is installed with the loading indicators.', workspace: 'Scratch' }
+        ]
+      }
+    }
+  },
+  speaking: {
+    settings: {
+      enabled: true,
+      voice: 'en-US-AndrewMultilingualNeural',
+      rate: '+32%',
+      volume: 100,
+      muteBackground: true,
+      opencodeIntegration: false,
+      focusedWorkspaceOnly: false
+    },
+    storage: {
+      voiceActivity: {
+        playback: { phase: 'playing', sentence: 3, sentences: 12, preview: 'AgentVoice 1.12.0 is installed and your voice is set to Piper.' },
+        setup: { phase: 'idle' },
+        requested: null,
+        preparingVoice: null,
+        platform: 'darwin'
+      }
+    }
   }
 })

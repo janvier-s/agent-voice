@@ -1,16 +1,16 @@
-"""Synthesize replies with edge-tts and play them with ffplay, one clip at a time."""
-import asyncio
+"""Play replies with ffplay, one clip at a time, from Piper or Edge TTS (see engines.py)."""
 import glob
 import os
 import pathlib
+import queue
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 
+import engines
 import store
 
 def find_ffplay():
@@ -39,12 +39,30 @@ def find_ffplay():
     return ""
 
 
-def spawn_worker(prose, source="hook", background=False, generation=None, cwd="", workspaceId=""):
+def pause():
+    """Pause what is playing, keeping its exact position. True if something was playing."""
+    status = store.read_status("playback")
+    if status.get("phase") not in ("loading", "playing") or not status.get("pid"):
+        return False
+    store.set_paused(status["pid"])
+    return True
+
+
+def resume():
+    """Resume paused playback. True if something was paused."""
+    if store.paused_pid() is None:
+        return False
+    store.set_paused(None)
+    return True
+
+
+def spawn_worker(prose, source="hook", background=False, generation=None, cwd="", workspaceId="", entry=""):
     """Start a detached `--worker` process that waits its turn and plays `prose`.
 
     Voice and speed are read when the clip plays, so changes made while a reply waits in
     the queue apply to it.
     """
+    store.set_paused(None)  # a new read never starts paused
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as tf:
         tf.write(prose)
 
@@ -62,6 +80,8 @@ def spawn_worker(prose, source="hook", background=False, generation=None, cwd=""
         cmd.extend(["--cwd", cwd])
     if workspaceId:
         cmd.extend(["--workspace-id", workspaceId])
+    if entry:
+        cmd.extend(["--entry", entry])
 
     if os.name == "nt":
         detached, new_group, no_window = 0x00000008, 0x00000200, 0x08000000
@@ -81,9 +101,10 @@ def spawn_worker(prose, source="hook", background=False, generation=None, cwd=""
         store.log_error("Could not start the playback worker", exc)
 
 
-def stop_previous():
+def stop_previous(reason="stop"):
     """Cancel the current clip and every queued worker from older generations."""
     killed = False
+    store.set_paused(None)
     with store.state_lock():
         generation = store.read_stop_generation() + 1
         try:
@@ -116,6 +137,7 @@ def stop_previous():
                 store.PIDFILE.unlink(missing_ok=True)
         except Exception:
             pass
+    store.log_event(f"stop ({reason}): {'killed the player' if killed else 'nothing was playing'}")
     return killed
 
 
@@ -133,15 +155,7 @@ def playback_allowed(source, background, state, data=None):
     return True
 
 
-def rate_multiplier(rate):
-    """Convert an Edge TTS rate such as -5% or +32% into a speed multiplier."""
-    try:
-        value = str(rate or "").strip()
-        if value.endswith("%"):
-            return max(0.1, 1.0 + float(value[:-1]) / 100.0)
-    except Exception:
-        pass
-    return 1.0
+rate_multiplier = engines.rate_multiplier
 
 
 def atempo_filters(tempo):
@@ -162,17 +176,6 @@ def atempo_filters(tempo):
     return filters
 
 
-def audio_filter(volume, tempo, pad=0.8):
-    parts = []
-    if volume != 100:
-        parts.append(f"volume={volume / 100:.2f}")
-    parts.extend(atempo_filters(tempo))
-    if pad:
-        # Trailing silence keeps ffplay from cutting the last syllable when it exits.
-        parts.append(f"apad=pad_dur={pad:g}")
-    return ",".join(parts)
-
-
 def clear_pidfile(pid):
     try:
         if store.PIDFILE.exists() and store.PIDFILE.read_text(encoding="utf-8").strip() == str(pid):
@@ -181,10 +184,9 @@ def clear_pidfile(pid):
         pass
 
 
-# Edge TTS speed varies widely (sub-second for a long reply when idle, slower than playback
-# when busy or throttling), so waiting for a finished file or chunk can delay speech by tens
-# of seconds. The single edge-tts stream is piped into ffplay as it arrives instead.
-IDLE_TIMEOUT = 20  # seconds without audio from edge-tts before giving up
+BLOCK_SECONDS = 0.1  # PCM is written, and settings rechecked, in blocks this long
+LEAD_SECONDS = 0.5  # audio written ahead of playback; also how soon a live change is heard
+TAIL_SECONDS = 0.4  # silence after the last sentence so ffplay never cuts the final syllable
 
 
 class _Clip:
@@ -206,76 +208,46 @@ class _Clip:
         return playback_allowed(self.source, self.background, state or store.load_state(), self.focus)
 
 
-class _AudioBuffer:
-    """Audio bytes from one edge-tts stream, replayable by each ffplay that plays them."""
+class _Output:
+    """One ffplay playing raw PCM from stdin for the whole reply.
 
-    def __init__(self):
-        self._data = bytearray()
-        self._done = False
-        self._cond = threading.Condition()
+    PCM is written at real-time pace, a little ahead of playback, and silence fills any wait
+    for the next sentence, so ffplay never runs dry. A player that runs dry mid-stream is what
+    made words go missing or the audio go silent.
+    """
 
-    def append(self, data):
-        with self._cond:
-            self._data.extend(data)
-            self._cond.notify_all()
+    def __init__(self, ffplay, sample_rate):
+        self.sample_rate = sample_rate
+        self.proc = subprocess.Popen(
+            [
+                ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet",
+                "-f", "s16le", "-ar", str(sample_rate), "-ch_layout", "mono", "-i", "pipe:0",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self._started = None
+        self._written = 0.0  # seconds of audio written
 
-    def finish(self):
-        with self._cond:
-            self._done = True
-            self._cond.notify_all()
+    def ahead(self):
+        if self._started is None:
+            return 0.0
+        return self._written - (time.monotonic() - self._started)
 
-    def read_from(self, position):
-        """Bytes after `position`, waiting for more; b"" once the stream has ended."""
-        with self._cond:
-            while len(self._data) <= position and not self._done:
-                self._cond.wait()
-            return bytes(self._data[position:])
+    def write(self, pcm):
+        """Write PCM, waiting while more than LEAD_SECONDS is already queued. Raises OSError
+        or ValueError once ffplay is gone (stopped or crashed)."""
+        if self._started is None:
+            self._started = time.monotonic()
+        while self.ahead() > LEAD_SECONDS:
+            time.sleep(0.02)
+        self.proc.stdin.write(pcm)
+        self.proc.stdin.flush()
+        self._written += len(pcm) / 2 / self.sample_rate
 
-
-def _synthesize(edge_tts, clip, text, voice, rate, buffer):
-    """Stream `text` from edge-tts into `buffer`. Always finishes the buffer."""
-
-    async def stream():
-        parts = edge_tts.Communicate(text, voice, rate=rate).stream().__aiter__()
-        while True:
-            try:
-                part = await asyncio.wait_for(parts.__anext__(), timeout=IDLE_TIMEOUT)
-            except StopAsyncIteration:
-                return True
-            if not clip.live():
-                return False
-            if part["type"] == "audio":
-                buffer.append(part["data"])
-
-    try:
-        if asyncio.run(stream()) and clip.current():
-            store.clear_error()
-    except Exception as exc:
-        if clip.current():
-            store.log_error("Speech synthesis failed", exc)
-    finally:
-        buffer.finish()
-
-
-def _feed(proc, buffer, timing):
-    """Copy the buffer into ffplay's stdin from the start, then close it at the end."""
-    position = 0
-    try:
-        while True:
-            data = buffer.read_from(position)
-            if not data:
-                break
-            proc.stdin.write(data)
-            proc.stdin.flush()
-            timing.setdefault("first_audio", time.monotonic())
-            position += len(data)
-    except (OSError, ValueError):
-        pass  # ffplay was stopped or restarted
-    finally:
-        try:
-            proc.stdin.close()
-        except (OSError, ValueError):
-            pass
+    def silence(self, seconds):
+        self.write(b"\0\0" * int(seconds * self.sample_rate))
 
 
 def _kill(proc):
@@ -293,54 +265,211 @@ def _kill(proc):
 
 def _tempo_and_volume(state, synth_rate):
     tempo = rate_multiplier(state.get("rate") or synth_rate) / rate_multiplier(synth_rate)
-    return tempo, store.state_volume(state)
+    return round(tempo, 3), store.state_volume(state)
 
 
-def _play(ffplay, clip, buffer, synth_rate):
-    """Play the stream. A live speed or volume change restarts ffplay at the same position."""
-    offset = 0.0
-    while True:
-        # Check and start under the state lock so Stop can never miss a just-started player.
-        with store.state_lock():
+def _end_reason(clip):
+    if not clip.current():
+        return "stopped (Stop pressed or replaced by a newer read)"
+    return "muted by the current settings"
+
+
+def _render(ffmpeg, pcm, sample_rate, tempo, volume):
+    """Apply speed and volume to PCM with ffmpeg. Unchanged PCM if nothing applies, or if
+    ffmpeg fails: playing every word matters more than the setting."""
+    filters = []
+    if volume != 100:
+        filters.append(f"volume={volume / 100:.2f}")
+    filters.extend(atempo_filters(tempo))
+    if not filters or not pcm:
+        return pcm
+    if not ffmpeg:
+        store.log_error("ffmpeg was not found, so speed and volume changes are not applied")
+        return pcm
+    raw = ["-f", "s16le", "-ar", str(sample_rate), "-ac", "1"]
+    try:
+        proc = subprocess.run(
+            [ffmpeg, "-hide_banner", "-loglevel", "error", *raw, "-i", "pipe:0", "-af", ",".join(filters), *raw, "pipe:1"],
+            input=pcm,
+            capture_output=True,
+            timeout=60,
+            **engines._quiet(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        store.log_error("ffmpeg could not apply speed or volume", exc)
+        return pcm
+    if proc.returncode != 0 or not proc.stdout:
+        store.log_error(f"ffmpeg could not apply speed or volume: {proc.stderr.decode('utf-8', 'replace')[-300:]}")
+        return pcm
+    return proc.stdout
+
+
+def _hold_while_paused(out, clip, on_pause):
+    """While this worker is paused, keep ffplay fed with silence. Returns an end reason
+    if playback was stopped meanwhile, else None (resumed, or never paused)."""
+    paused = False
+    while store.paused_pid() == os.getpid():
+        if not paused:
+            paused = True
+            if on_pause:
+                on_pause(True)
+        if not clip.live():
+            return _end_reason(clip)
+        out.silence(BLOCK_SECONDS)
+    if paused and on_pause:
+        on_pause(False)
+    return None
+
+
+def _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, on_pause=None):
+    """Play one sentence. A speed or volume change re-renders the rest of it from the exact
+    sample reached, so nothing is skipped or repeated. Returns an end reason, or None."""
+    rate = out.sample_rate
+    block = int(BLOCK_SECONDS * rate) * 2
+    position = 0  # bytes of `pcm` already written
+    while position < len(pcm):
+        state = store.load_state()
+        if not clip.live(state):
+            return _end_reason(clip)
+        tempo, volume = _tempo_and_volume(state, synth_rate)
+        rendered = _render(ffmpeg, pcm[position:], rate, tempo, volume)
+        if not rendered:
+            return None
+        sent = 0
+        change = None
+        while sent < len(rendered):
+            out.write(rendered[sent:sent + block])
+            sent = min(len(rendered), sent + block)
+            reason = _hold_while_paused(out, clip, on_pause)
+            if reason:
+                return reason
             state = store.load_state()
             if not clip.live(state):
-                return
-            tempo, volume = _tempo_and_volume(state, synth_rate)
-            command = [ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet", "-af", audio_filter(volume, tempo)]
-            if offset > 0.01:
-                command.extend(["-ss", f"{offset:.2f}"])
-            command.extend(["-i", "pipe:0"])
+                return _end_reason(clip)
+            if _tempo_and_volume(state, synth_rate) != (tempo, volume):
+                change = _tempo_and_volume(state, synth_rate)
+                break
+        if change is None:
+            return None
+        # atempo output is input / tempo long, so `sent` output bytes cover sent * tempo input.
+        used = min(len(pcm) - position, int(sent * tempo) // 2 * 2)
+        position += used
+        store.log_event(
+            f"live change at {position / 2 / rate:.1f}s of a sentence: speed x{tempo:.2f} -> x{change[0]:.2f}, "
+            f"volume {volume} -> {change[1]}"
+        )
+    return None
+
+
+BUFFER_MARGIN = 1.15  # synthesis speed varies; buffer a little more than the estimate
+
+
+def _needs_buffer(speech, played, ahead):
+    """True while starting (or continuing) now would run out of audio before synthesis ends.
+
+    When the engine is slower than real time (Edge when Microsoft throttles), playing each
+    sentence as soon as it arrives leaves a gap after every one. Waiting until enough audio is
+    buffered gives one wait up front instead, then continuous speech. `played` is seconds of
+    audio already handed to the player; `ahead` is what the player has queued.
+    """
+    if speech.finished or not speech.count:
+        return False
+    elapsed = speech.elapsed()
+    if elapsed <= 0:
+        return False
+    speed = speech.seconds / elapsed  # seconds of audio made per second
+    if speech.expected <= speech.count:
+        return False  # the estimate says this was the last sentence: nothing to wait for
+    total = speech.seconds * speech.expected / speech.count
+    remaining = max(0.0, total - speech.seconds)
+    if speed >= 1.0 or not remaining:
+        return False
+    buffered = speech.seconds - played + ahead
+    return buffered < BUFFER_MARGIN * remaining / speed - remaining
+
+
+def _progress(speech, sentence):
+    """Sentence `sentence` of the total: exact once synthesis has finished, estimated before."""
+    if speech.finished:
+        return {"sentence": sentence, "sentences": speech.count, "estimated": False}
+    return {"sentence": sentence, "sentences": max(speech.expected, speech.count, sentence), "estimated": True}
+
+
+def _wait_for_exit(proc, clip):
+    while True:
+        code = proc.poll()
+        if code is not None:
+            return "finished" if code == 0 else f"ffplay exited with code {code}"
+        if not clip.live():
+            return _end_reason(clip)
+        time.sleep(0.05)
+
+
+def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None):
+    """Play `speech` sentence by sentence through one ffplay. Returns why playback ended."""
+    out = None
+    played = 0
+    played_seconds = 0.0
+    try:
+        while True:
             try:
-                proc = subprocess.Popen(
-                    command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-            except OSError as exc:
-                store.log_error("Could not start ffplay", exc)
-                return
-            try:
-                store.PIDFILE.write_text(str(proc.pid), encoding="utf-8")
-            except OSError:
-                _kill(proc)
-                return
-        timing = {}
-        threading.Thread(target=_feed, args=(proc, buffer, timing), daemon=True).start()
-        try:
-            while True:
-                if proc.poll() is not None:
-                    return
-                state = store.load_state()
-                if not clip.live(state):
-                    return
-                next_tempo, next_volume = _tempo_and_volume(state, synth_rate)
-                if abs(next_tempo - tempo) >= 0.005 or next_volume != volume:
-                    started = timing.get("first_audio")
-                    if started is not None:
-                        offset += max(0.0, time.monotonic() - started) * tempo
-                    break
-                time.sleep(0.06)
-        finally:
-            _kill(proc)
-            clear_pidfile(proc.pid)
+                pcm = speech.get(timeout=BLOCK_SECONDS)
+            except queue.Empty:
+                if not clip.live():
+                    return _end_reason(clip)
+                if out is not None:
+                    out.silence(BLOCK_SECONDS)  # the next sentence is not ready: keep ffplay fed
+                continue
+            if pcm is None:
+                break
+            # A slow engine: wait here (silently) until the rest can play without gaps.
+            while _needs_buffer(speech, played_seconds, out.ahead() if out else 0.0):
+                if not clip.live():
+                    return _end_reason(clip)
+                if out is not None:
+                    out.silence(BLOCK_SECONDS)
+                else:
+                    time.sleep(BLOCK_SECONDS)
+            if out is None:
+                # Start under the state lock so Stop can never miss a just-started player.
+                with store.state_lock():
+                    if not clip.live():
+                        return _end_reason(clip)
+                    try:
+                        out = _Output(ffplay, speech.sample_rate)
+                    except OSError as exc:
+                        store.log_error("Could not start ffplay", exc)
+                        return "ffplay could not start"
+                    try:
+                        store.PIDFILE.write_text(str(out.proc.pid), encoding="utf-8")
+                    except OSError:
+                        return "could not write the player PID file"
+            progress = {}
+
+            def report(paused=False):
+                if status is not None:
+                    store.write_status("playback", dict(status, phase="playing", paused=paused, **progress))
+
+            progress = _progress(speech, played + 1)
+            report()
+            reason = _speak_sentence(out, ffmpeg, clip, pcm, synth_rate, report)
+            played += 1
+            played_seconds += len(pcm) / 2 / speech.sample_rate
+            if reason:
+                return reason
+        if out is None:
+            return "no audio to play"
+        out.silence(TAIL_SECONDS)
+        out.proc.stdin.close()
+        return _wait_for_exit(out.proc, clip)
+    except (OSError, ValueError):
+        if not clip.current():
+            return _end_reason(clip)
+        return "ffplay stopped unexpectedly"
+    finally:
+        if out is not None:
+            _kill(out.proc)
+            clear_pidfile(out.proc.pid)
 
 
 def _read_and_delete(textfile):
@@ -355,8 +484,8 @@ def _read_and_delete(textfile):
             pass
 
 
-def worker_mode(textfile, source="hook", background=False, generation=None, cwd="", workspaceId=""):
-    """Wait for the playback queue, then stream the reply from edge-tts into ffplay."""
+def worker_mode(textfile, source="hook", background=False, generation=None, cwd="", workspaceId="", entry=""):
+    """Wait for the playback queue, then synthesize the reply and play it sentence by sentence."""
     prose = _read_and_delete(textfile).strip()
     if not prose:
         return
@@ -364,7 +493,7 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
     if not ffplay:
         store.log_error("ffplay was not found; install FFmpeg and put ffplay on PATH")
         return
-    import edge_tts
+    ffmpeg = engines.find_ffmpeg(ffplay)
 
     if generation is None:
         generation = store.read_stop_generation()
@@ -374,10 +503,21 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
         with store.state_lock():
             state = store.load_state()
             if not clip.live(state):
+                if source in ("manual", "selection", "test") or not clip.current():
+                    store.log_event(f"skip {source}: {_end_reason(clip)}")
                 return
             voice = state.get("voice") or store.DEFAULT_VOICE
             voice = store.VOICE_ALIASES.get(voice, voice)
             rate = state.get("rate") or store.DEFAULT_RATE
-        buffer = _AudioBuffer()
-        threading.Thread(target=_synthesize, args=(edge_tts, clip, prose, voice, rate, buffer), daemon=True).start()
-        _play(ffplay, clip, buffer, rate)
+        store.log_event(f"play {source}: {len(prose)} chars, {voice} @ {rate}, {prose[:60]!r}")
+        status = {"source": source, "voice": voice, "preview": " ".join(prose.split())[:90], "entry": entry or None}
+        store.write_status("playback", dict(status, phase="loading"))
+        started = time.monotonic()
+        try:
+            speech = engines.start(prose, voice, rate, clip, ffmpeg)
+            reason = _play(ffplay, ffmpeg, clip, speech, rate, status)
+        finally:
+            if store.paused_pid() == os.getpid():
+                store.set_paused(None)
+            store.clear_status("playback")
+        store.log_event(f"end {source} after {time.monotonic() - started:.1f}s: {reason}")

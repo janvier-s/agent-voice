@@ -6,9 +6,52 @@ export type HistoryEntry = {
   source?: string
   sessionID?: string
   timestamp?: number
+  /** Folder the agent ran in. */
+  cwd?: string
+  /** Orca workspace name for `cwd`, added by the worker. */
+  workspace?: string
 }
 
 export type SpeakResult = { ok: boolean; message: string }
+
+/** Progress published by the Python side (`.voice-status.json`, `.voice-setup.json`). */
+export type PlaybackStatus = {
+  phase: 'idle' | 'loading' | 'playing'
+  source?: string
+  voice?: string
+  preview?: string
+  sentence?: number
+  /** Known once every sentence has been produced. */
+  sentences?: number | null
+  /** `sentences` is an estimate until synthesis has finished. */
+  estimated?: boolean
+  paused?: boolean
+  /** History entry being read, when the read came from the history list or "last" buttons. */
+  entry?: string | null
+}
+export type SetupStatus = {
+  phase: 'idle' | 'installing' | 'downloading' | 'ready' | 'error'
+  voice?: string
+  /** 0 to 1 while downloading. */
+  progress?: number
+  message?: string
+}
+export type VoiceStatus = { playback: PlaybackStatus; setup: SetupStatus }
+
+/** Storage key the worker publishes recent history under (`{ entries }`), whenever it changes. */
+export const HISTORY_KEY = 'voiceHistory'
+
+/** Storage key the worker publishes `Activity` under; panels read it as a `storage` atom. */
+export const ACTIVITY_KEY = 'voiceActivity'
+/** Everything the panel's loading indicators need, kept current by the worker. */
+export type Activity = VoiceStatus & {
+  /** A read was asked for and has not started loading yet; `entry` is the history id, if any. */
+  requested: { entry: string | null } | null
+  /** A local voice was picked and its setup has not reported yet. */
+  preparingVoice: string | null
+  /** `process.platform` of the worker, e.g. `darwin`, `linux`, `win32`. */
+  platform: string
+}
 
 declare module 'orca' {
   interface PluginRequests {
@@ -22,6 +65,12 @@ declare module 'orca' {
     'voice.speakEntry': { input: { id: string }; output: SpeakResult }
     /** Reads the current clipboard selection aloud. */
     'voice.speakSelection': { output: SpeakResult }
+    /** What playback and Piper setup are doing right now, for loading indicators. */
+    'voice.status': { output: VoiceStatus }
+    /** Pauses what is playing, keeping its exact position. */
+    'voice.pause': { output: SpeakResult }
+    /** Resumes paused playback. */
+    'voice.resume': { output: SpeakResult }
     /** Reads the most recent saved prompt or reply for a role. */
     'voice.speakLast': { input: { role: 'user' | 'assistant' }; output: SpeakResult }
   }

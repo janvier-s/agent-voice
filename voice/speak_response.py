@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""AgentVoice entry point: reads agent replies aloud via edge-tts and ffplay.
+"""AgentVoice entry point: reads agent replies aloud with Piper or Edge TTS, played by ffplay.
 
 Supports Stop hooks from Claude Code, Antigravity (AGY in Orca) and Codex, plus direct
 reply payloads from the bundled OpenCode 1/2 plugin. Code lives in store.py (state,
-locks, history), transcripts.py (transcript parsing) and player.py (synthesis, playback).
+locks, history), transcripts.py (transcript parsing), engines.py (speech synthesis) and
+player.py (playback).
 
 Modes:
   (no args)              Stop-hook mode. Reads hook JSON from stdin, records the reply in
@@ -16,6 +17,8 @@ Modes:
   --speak-entry ID       Replay one history entry.
   --speak-history ROLE   Replay the latest "user" prompt or "assistant" reply.
   --speak-selection      Read the clipboard (or primary selection) aloud.
+  --prepare              Install Piper and the selected local voice now, so the first read
+                         does not wait for the download. Does nothing for online voices.
 """
 import argparse
 import hashlib
@@ -24,6 +27,7 @@ import os
 import subprocess
 import sys
 
+import engines
 import player
 import store
 import transcripts
@@ -72,12 +76,14 @@ def read_clipboard_text():
     return ""
 
 
-def speak_manual(prose, source="manual"):
+def speak_manual(prose, source="manual", entry=""):
     """Queue an explicitly requested clip, bypassing automatic mute/focus rules."""
     text = transcripts.to_prose(str(prose or ""), keep_code=source == "selection")
     if len(text.strip()) < 1:
         return False
-    player.spawn_worker(text, source=source, generation=store.read_stop_generation())
+    # An explicit request replaces whatever is playing or queued instead of waiting behind it.
+    player.stop_previous(f"new {source} read")
+    player.spawn_worker(text, source=source, generation=store.read_stop_generation(), entry=entry)
     return True
 
 
@@ -85,7 +91,7 @@ def speak_history_entry(entry_id):
     entry = next((item for item in reversed(store.load_history()) if item.get("id") == entry_id), None)
     if entry is None:
         return False, "Message not found in readback history."
-    if not speak_manual(entry.get("text", ""), source="manual"):
+    if not speak_manual(entry.get("text", ""), source="manual", entry=entry_id):
         return False, "That message has no speakable text."
     return True, "Reading the selected message aloud."
 
@@ -94,7 +100,7 @@ def speak_last_history(role):
     entry = next((item for item in reversed(store.load_history()) if item.get("role") == role), None)
     if entry is None:
         return False, f"No recent {'prompt' if role == 'user' else 'reply'} to read."
-    if not speak_manual(entry.get("text", ""), source="manual"):
+    if not speak_manual(entry.get("text", ""), source="manual", entry=entry.get("id", "")):
         return False, "That message has no speakable text."
     return True, f"Reading the last {'prompt' if role == 'user' else 'reply'} aloud."
 
@@ -201,6 +207,7 @@ def hook_mode():
             assistant_text=reply,
             source=str(data.get("source") or ""),
             session_id=str(data.get("sessionID") or data.get("session_id") or data.get("conversationId") or ""),
+            cwd=str(data.get("cwd") or os.getcwd()),
         )
         if not data.get("lastUserInput") and user_text:
             data["lastUserInput"] = user_text  # lets is_background_run see dispatch prompts
@@ -237,11 +244,16 @@ def _parser():
     mode.add_argument("--speak-entry", metavar="ID")
     mode.add_argument("--speak-history", choices=("user", "assistant"))
     mode.add_argument("--speak-selection", action="store_true")
+    mode.add_argument("--prepare", action="store_true")
+    mode.add_argument("--pause", action="store_true")
+    mode.add_argument("--resume", action="store_true")
+    parser.add_argument("--reason", default="stop command")
     parser.add_argument("--source", default="hook")
     parser.add_argument("--background", nargs="?", const="1", default=None)
     parser.add_argument("--generation", type=int)
     parser.add_argument("--cwd", default="")
     parser.add_argument("--workspace-id", default="")
+    parser.add_argument("--entry", default="")
     # Accepted from workers queued by older versions; voice and speed now come from state.
     parser.add_argument("--voice", help=argparse.SUPPRESS)
     parser.add_argument("--rate", help=argparse.SUPPRESS)
@@ -262,13 +274,21 @@ def main():
         elif args.toggle_state:
             toggle_state_mode()
         elif args.stop:
-            print("stopped" if player.stop_previous() else "idle")
+            print("stopped" if player.stop_previous(args.reason) else "idle")
         elif args.speak_entry:
             _report(speak_history_entry(args.speak_entry))
         elif args.speak_history:
             _report(speak_last_history(args.speak_history))
         elif args.speak_selection:
             _report(speak_selection())
+        elif args.pause:
+            _report((True, "Paused.") if player.pause() else (False, "Nothing is playing."))
+        elif args.resume:
+            _report((True, "Resumed.") if player.resume() else (False, "Nothing is paused."))
+        elif args.prepare:
+            voice = store.load_state().get("voice") or store.DEFAULT_VOICE
+            if engines.is_piper(voice):
+                engines.ensure_piper(voice[len(engines.PIPER_PREFIX):])
         elif args.worker:
             player.worker_mode(
                 args.worker,
@@ -277,6 +297,7 @@ def main():
                 generation=args.generation,
                 cwd=args.cwd,
                 workspaceId=args.workspace_id,
+                entry=args.entry,
             )
         else:
             hook_mode()

@@ -6,6 +6,7 @@ so the Orca worker, the hooks, the OpenCode plugin and voice.py all see the same
 import json
 import os
 import pathlib
+import re
 import time
 import traceback
 import uuid
@@ -19,9 +20,11 @@ STOP_GENERATION = HERE / ".voice-stop-generation"
 FOCUSED_WORKSPACE = HERE / ".voice-focused-workspace"
 HISTORY = HERE / ".voice-history.json"
 PIDFILE = HERE / ".voice-play.pid"
+PAUSE = HERE / ".voice-pause"  # pid of the playback worker that is paused
 MAX_ERROR_LOG_BYTES = 20_000
+MAX_PLAYBACK_LOG_BYTES = 40_000
 MAX_HISTORY_ENTRIES = 60
-DEFAULT_VOICE = "en-US-AndrewMultilingualNeural"
+DEFAULT_VOICE = "piper:en_US-hfc_male-medium"
 DEFAULT_RATE = "-5%"
 
 
@@ -74,6 +77,60 @@ def load_state():
     if merged.get("rate") not in ALLOWED_RATES:
         merged["rate"] = DEFAULT_RATE
     return merged
+
+
+def status_file(kind):
+    """Status file for "playback" (what is being read) or "setup" (Piper install, downloads)."""
+    return HERE / (".voice-status.json" if kind == "playback" else ".voice-setup.json")
+
+
+def write_status(kind, data):
+    """Publish progress for the panel (via the Orca worker). Never raises."""
+    try:
+        payload = dict(data, pid=os.getpid(), updated=time.time())
+        path = status_file(kind)
+        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def read_status(kind):
+    try:
+        data = json.loads(status_file(kind).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def set_paused(pid):
+    """Pause the playback worker `pid`, or resume (None)."""
+    try:
+        if pid is None:
+            PAUSE.unlink(missing_ok=True)
+        else:
+            PAUSE.write_text(str(int(pid)), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def paused_pid():
+    try:
+        return int(PAUSE.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def clear_status(kind):
+    """Mark `kind` idle, unless another process has published newer status since."""
+    try:
+        current = json.loads(status_file(kind).read_text(encoding="utf-8"))
+        if current.get("pid") != os.getpid():
+            return
+    except Exception:
+        pass
+    write_status(kind, {"phase": "idle"})
 
 
 def save_state(d):
@@ -204,6 +261,7 @@ def load_history():
             and entry.get("role") in ("user", "assistant")
             and isinstance(entry.get("text"), str)
             and entry["text"].strip()
+            and not is_machine_text(entry["text"])
         ]
     except Exception:
         return []
@@ -218,10 +276,25 @@ def save_history(entries):
         pass
 
 
-def record_history(user_text="", assistant_text="", source="", session_id=""):
+# Harness notices sent as user turns: tags like <background-result ...>, skill instructions,
+# and the summary that continues a compacted session. Mirrored in src/state.ts.
+_MACHINE_TEXT = re.compile(
+    r"^(?:<[a-z][\w-]*(?:[\s>]|/>)|Base directory for this skill:|This session is being continued from a previous conversation)",
+    re.IGNORECASE,
+)
+
+
+def is_machine_text(text):
+    """Harness notices sent as user turns (<background-result ...>, <task-notification>, ...)."""
+    return bool(_MACHINE_TEXT.match(str(text or "").strip()))
+
+
+def record_history(user_text="", assistant_text="", source="", session_id="", cwd=""):
     """Remember recent prompts and replies so the user can replay any of them."""
     user_text = str(user_text or "").strip()
     assistant_text = str(assistant_text or "").strip()
+    if is_machine_text(user_text):
+        user_text = ""
     if not user_text and not assistant_text:
         return
     with state_lock():
@@ -249,6 +322,7 @@ def record_history(user_text="", assistant_text="", source="", session_id=""):
                 "text": text,
                 "source": str(source or ""),
                 "sessionID": str(session_id or ""),
+                "cwd": str(cwd or ""),
                 "timestamp": now,
             })
 
@@ -275,21 +349,31 @@ def _error_log():
     return HERE / ".voice-last-error.log"
 
 
+def _playback_log():
+    return HERE / ".voice-playback.log"
+
+
+def _append_log(path, message, limit):
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{os.getpid()}] {message}\n"
+    try:
+        old = path.read_text(encoding="utf-8") if path.exists() else ""
+        path.write_text((old + line)[-limit:], encoding="utf-8")
+    except OSError:
+        pass
+
+
 def log_error(context, exc=None):
-    """Append a failure to .voice-last-error.log; hooks stay silent, so this is the trail."""
+    """Append a failure to .voice-last-error.log; hooks stay silent, so this is the trail.
+
+    Entries are kept (bounded) rather than cleared by the next success, so a failure that
+    cut a reply short is still there when someone looks.
+    """
     detail = ""
     if exc is not None:
         detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()
-    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {context}{': ' + detail if detail else ''}\n"
-    try:
-        old = _error_log().read_text(encoding="utf-8") if _error_log().exists() else ""
-        _error_log().write_text((old + line)[-MAX_ERROR_LOG_BYTES:], encoding="utf-8")
-    except OSError:
-        pass
+    _append_log(_error_log(), f"{context}{': ' + detail if detail else ''}", MAX_ERROR_LOG_BYTES)
 
 
-def clear_error():
-    try:
-        _error_log().unlink(missing_ok=True)
-    except OSError:
-        pass
+def log_event(message):
+    """Append to .voice-playback.log: what started, restarted, stopped or ended, and why."""
+    _append_log(_playback_log(), message, MAX_PLAYBACK_LOG_BYTES)

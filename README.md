@@ -1,11 +1,12 @@
 # AgentVoice
 
-An Orca plugin that reads your AI agents' final replies aloud with Microsoft Edge neural voices.
+An Orca plugin that reads your AI agents' final replies aloud, with local Piper voices (the default) or Microsoft Edge neural voices.
 
 ## Features
 
 - **Sidebar panel** with a speaker icon: choose language and voice, adjust speed and volume, mute background runs, play a test line, stop playback, and replay recent replies or prompts.
-- **60 neural voices across 21 languages**, including English (US, UK, Australia), French, Spanish, German, Italian, Portuguese, Dutch, Polish, Russian, Japanese, Chinese, Korean, Arabic, Hindi, Turkish and Swedish.
+- **Local Piper voices** (32, about 20 languages): run on your machine, start instantly, work offline and are never rate limited. Each is downloaded once on first use (about 60–120 MB).
+- **64 online Edge neural voices across 21 languages**, including English (US, UK, Australia), French, Spanish, German, Italian, Portuguese, Dutch, Polish, Russian, Japanese, Chinese, Korean, Arabic, Hindi, Turkish and Swedish. The **Multilingual** language lists every multilingual voice (Andrew, Ava, Brian, Emma, William, Remy, Vivienne, Florian, Seraphina, Giuseppe, Thalita, Hyunsu), which read mixed-language text in one voice.
 - **Status bar toggle** and hotkeys (`Mod+Alt+V` toggles readback, `Mod+Alt+X` stops playback, `Mod+Alt+S` reads selected text, `Mod+Alt+R` reads the last reply, `Mod+Alt+U` reads the last prompt).
 - **Automatic reply readback for OpenCode 1/2, Claude Code, Codex and Antigravity**, with background-run muting and a queue that plays each accepted reply in full.
 - **Specific-response and user-post readback**: the panel lists recent replies and prompts; click **Read** on any entry or use the read-last commands.
@@ -14,8 +15,9 @@ An Orca plugin that reads your AI agents' final replies aloud with Microsoft Edg
 ## Requirements
 
 - Orca 1.4.300 or later
-- Python 3 with `edge-tts`
-- `ffplay` from FFmpeg on `PATH`
+- Python 3 with `edge-tts` (for online voices)
+- `ffplay` and `ffmpeg` from FFmpeg on `PATH`
+- For local voices: [uv](https://docs.astral.sh/uv/) or Python 3.10–3.14 (Piper's onnxruntime does not support newer Pythons yet). Piper installs itself into `voice/piper/` the first time a local voice is selected.
 - OpenCode 1.18.29+ or OpenCode 2 for OpenCode readback (optional)
 
 ## Install
@@ -36,8 +38,8 @@ orca plugin install /path/to/agent-voice
 
 No Stop hook or `opencode.json(c)` edit is needed. When the Orca worker starts, and whenever its settings change, it installs or updates:
 
-- `agent-voice.js` — the hybrid OpenCode 1/2 event plugin.
-- `agent-voice.config.json` — the AgentVoice scripts folder used by the event plugin.
+- `agent-voice.js`: the hybrid OpenCode 1/2 event plugin.
+- `agent-voice.config.json`: the AgentVoice scripts folder used by the event plugin.
 
 These files live in OpenCode's global plugin directory:
 
@@ -45,7 +47,7 @@ These files live in OpenCode's global plugin directory:
 ${XDG_CONFIG_HOME:-~/.config}/opencode/plugins/
 ```
 
-OpenCode 2 watches this directory and reloads plugin changes automatically; `/reload` forces a reload. The plugin buffers streaming text and speaks only after the root turn succeeds. It reads the complete final assistant message, including multiple sentences and text parts, but not intermediate status messages such as “Subagent launched.” Subagents, unknown-background sessions, and explicit automation turns—even automations targeting a root session—are passed through the existing **Mute background runs** setting. Claude/Codex transcript history is also checked for dispatch and automation markers. Mute is rechecked when a queued clip starts and during playback. OpenCode 2 provenance is snapshotted per assistant message from inbox delivery and step-start events, so queued input cannot rewrite an earlier reply’s classification or prompt text; coalesced replies are grouped by input batch. Direct synthetic events without an inbox ID and OpenCode V1 use best-effort snapshots because those APIs lack delivery correlation. Identical replies in later turns are not suppressed, and cross-process delivery deduplication is atomic.
+OpenCode 2 watches this directory and reloads plugin changes automatically; `/reload` forces a reload. The plugin buffers streaming text and speaks only after the root turn succeeds. It reads the complete final assistant message, including multiple sentences and text parts, but not intermediate status messages such as “Subagent launched.” Subagents, unknown-background sessions, and explicit automation turns, even automations targeting a root session, are passed through the existing **Mute background runs** setting. Claude/Codex transcript history is also checked for dispatch and automation markers. Mute is rechecked when a queued clip starts and during playback. OpenCode 2 provenance is snapshotted per assistant message from inbox delivery and step-start events, so queued input cannot rewrite an earlier reply’s classification or prompt text; coalesced replies are grouped by input batch. Direct synthetic events without an inbox ID and OpenCode V1 use best-effort snapshots because those APIs lack delivery correlation. Identical replies in later turns are not suppressed, and cross-process delivery deduplication is atomic.
 
 The worker uses the same Python virtualenv and `.voice-state` as **Test voice**, so the sidebar's voice, speed, volume, enable, and background-mute controls apply to OpenCode too. Changing **Voice scripts folder** updates the OpenCode configuration automatically. Disable **OpenCode reply readback** to turn off only this integration.
 
@@ -78,7 +80,7 @@ OpenCode does not use this Stop hook; it uses the bundled event plugin above.
 
 ### Replaying specific messages and selected text
 
-Recent prompts and replies are saved locally in `.voice-history.json` when automatic readback captures them. The panel's **Read again** list and the **Read last** commands replay any entry through the current voice, speed and volume; manual replay works even while automatic readback is paused, muted, or focused on another workspace.
+Recent prompts and replies are saved locally in `.voice-history.json` when automatic readback captures them. The panel's **Read again** list and the **Read last** commands replay any entry through the current voice, speed and volume; manual replay works even while automatic readback is paused, muted, or focused on another workspace. A manual read (an entry, read-last or selected text) stops whatever is playing and clears the queue, so it starts at once.
 
 Selected-text readback uses the platform clipboard tool: copy the selection first on macOS and Windows; on Linux it also tries the primary selection directly. If no clipboard tool or selected text is available, the command reports that nothing was found.
 
@@ -94,11 +96,11 @@ The sidebar panel saves changes immediately. The same options are available unde
 
 Available choices: **0.75×, 0.85×, 0.95× (Default), 1.05×, 1.15×, 1.25×, 1.32×, 1.5×, 1.64×, 1.75×, 2.0×, 2.53×**.
 
-Each reply is streamed straight from Edge TTS into ffplay as audio arrives, so speech starts with the first audio instead of after the whole reply is synthesized, with no pauses between pieces. This matters because Edge TTS speed varies a lot: from well under a second for a long reply to slower than playback when the service is busy or throttling. Voice and speed are read when a queued reply starts. Changing speed while a reply is playing updates it live: playback resumes from the current position at the new tempo (volume changes apply the same way).
+Speech is produced as whole sentences and played through a single ffplay as raw audio, written at real-time pace slightly ahead of playback. Only complete sentences are played, and silence fills any wait for the next one, so a slow voice service can pause speech between sentences but never cut a word or starve the player. Piper is much faster than real time, so local voices start within a second. Edge TTS is online and is throttled or blocked after heavy use: its finished audio is cached in `voice/.voice-cache/` (last 40 replies) so re-reads need no request, and when Edge cannot start a reply it is read with the local voice for that language instead. Voice and speed are read when a queued reply starts. Changing speed or volume while a reply is playing re-renders the rest of the current sentence from the exact sample reached, so nothing is skipped or repeated; the change is heard within about half a second.
 
-Failures (Edge TTS errors, missing ffplay, crashes) are appended to `.voice-last-error.log` in the voice folder; the hooks themselves always stay silent.
+Failures (Edge TTS errors, missing ffplay, crashes) are appended to `.voice-last-error.log` in the voice folder and kept (the file is size-capped); the hooks themselves always stay silent. `.voice-playback.log` records each clip's start, which engine read it, live speed and volume changes, synthesis timing, Piper setup, every stop with what triggered it (panel Stop button, Stop command or hotkey, readback turned off, a newer manual read, `voice.py`), and why each clip ended. Check it when a reply stops early.
 
-Automatic replies wait for the current clip instead of interrupting it. Each accepted reply captures its playback generation atomically. **Stop speaking** advances that generation, kills the current player, and prevents older queued workers from starting—even if they had not begun executing yet.
+Automatic replies wait for the current clip instead of interrupting it. Each accepted reply captures its playback generation atomically. **Stop speaking** advances that generation, kills the current player, and prevents older queued workers from starting, even if they had not begun executing yet.
 
 ## Development checks
 

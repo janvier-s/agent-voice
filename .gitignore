@@ -13,4 +13,10 @@ voice/.voice-focused-workspace
 voice/.voice-history.json
 voice/.voice-history.tmp
 voice/.voice-last-error.log
+voice/.voice-playback.log
 voice/.venv/
+voice/piper/
+voice/.voice-cache/
+voice/.voice-status.json
+voice/.voice-setup.json
+voice/*.tmp

@@ -12,10 +12,29 @@ import unittest
 from contextlib import contextmanager
 from unittest import mock
 
+import engines
 import player
 import speak_response as sr
 import store
 import transcripts
+
+# Keep log writes from tests that do not patch store.HERE out of the real voice folder.
+_LOG_DIR = tempfile.TemporaryDirectory()
+_LOG_PATCHES = [
+    mock.patch.object(store, "_error_log", lambda: pathlib.Path(_LOG_DIR.name) / ".voice-last-error.log"),
+    mock.patch.object(store, "_playback_log", lambda: pathlib.Path(_LOG_DIR.name) / ".voice-playback.log"),
+]
+
+
+def setUpModule():
+    for patch in _LOG_PATCHES:
+        patch.start()
+
+
+def tearDownModule():
+    for patch in _LOG_PATCHES:
+        patch.stop()
+    _LOG_DIR.cleanup()
 
 
 class FakeStdin:
@@ -34,8 +53,9 @@ class FakeStdin:
 
 
 class FakeProcess:
-    def __init__(self, pid, events, poll_after=2, finish_event=None):
+    def __init__(self, pid, events, poll_after=2, finish_event=None, stderr=b""):
         self.pid = pid
+        self.stderr = io.BytesIO(stderr)
         self.events = events
         self.poll_after = poll_after
         self.finish_event = finish_event
@@ -81,6 +101,33 @@ def edge_module(communicate):
     module = types.ModuleType("edge_tts")
     module.Communicate = communicate
     return module
+
+
+def fake_engine(communicate, sample_rate=24_000):
+    """Stand-in for engines.start: each audio part of the fake Communicate is one sentence."""
+
+    def start(text, voice, rate, clip, _ffmpeg):
+        speech = engines.Speech()
+        speech.sample_rate = sample_rate
+        speech.engine = "fake"
+
+        def run():
+            async def produce():
+                async for part in communicate(text, voice, rate=rate).stream():
+                    if not clip.live():
+                        return
+                    if part["type"] == "audio":
+                        speech.put(part["data"])
+
+            try:
+                asyncio.run(produce())
+            finally:
+                speech.finish()
+
+        threading.Thread(target=run, daemon=True).start()
+        return speech
+
+    return start
 
 
 class SpeakResponseTests(unittest.TestCase):
@@ -156,6 +203,18 @@ class SpeakResponseTests(unittest.TestCase):
                 sr.hook_mode()
                 self.assertEqual(store.load_state()["last_hash"], "unchanged")
             spawn.assert_not_called()
+
+    def test_last_user_text_skips_skill_text_and_other_harness_turns(self):
+        with tempfile.TemporaryDirectory() as dir:
+            transcript = pathlib.Path(dir) / "history.jsonl"
+            rows = [
+                {"type": "user", "message": {"content": "perfect"}},
+                {"type": "user", "isMeta": True, "sourceToolUseID": "toolu_1",
+                 "message": {"content": [{"type": "text", "text": "Base directory for this skill: /x"}]}},
+                {"type": "user", "message": {"content": "<task-notification>done</task-notification>"}},
+            ]
+            transcript.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+            self.assertEqual(transcripts.last_user_text(str(transcript)), "perfect")
 
     def test_transcript_marker_scan_handles_later_followups(self):
         with tempfile.TemporaryDirectory() as dir:
@@ -340,7 +399,7 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(store, "PIDFILE", root / ".voice-play.pid"), \
                     mock.patch.object(player, "find_ffplay", return_value="fake-ffplay"), \
                     mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events)), \
-                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                    mock.patch.object(player.engines, "start", fake_engine(Communicate)):
                 store.save_state(dict(store.DEFAULT_STATE))
                 threads = [
                     threading.Thread(target=run, args=(first,), daemon=True),
@@ -404,7 +463,7 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(player, "find_ffplay", return_value="fake-ffplay"), \
                     mock.patch.object(store, "playback_lock", tracking_lock), \
                     mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events, poll_after=1000, on_start=lambda _pid: started.set())), \
-                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                    mock.patch.object(player.engines, "start", fake_engine(Communicate)):
                 store.save_state(dict(store.DEFAULT_STATE))
                 current = threading.Thread(target=run, args=(first,), name="current-worker", daemon=True)
                 queued = threading.Thread(target=run, args=(second,), name="queued-worker", daemon=True)
@@ -464,7 +523,7 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(store, "PIDFILE", root / ".voice-play.pid"), \
                     mock.patch.object(player, "find_ffplay", return_value="fake-ffplay"), \
                     mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events)), \
-                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                    mock.patch.object(player.engines, "start", fake_engine(Communicate)):
                 store.save_state(dict(store.DEFAULT_STATE, mute_background=False))
                 with mock.patch.object(store, "playback_lock", tracking_lock):
                     with original_playback_lock():
@@ -510,7 +569,7 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(store, "PIDFILE", root / ".voice-play.pid"), \
                     mock.patch.object(player, "find_ffplay", return_value="fake-ffplay"), \
                     mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events, poll_after=1000, on_start=lambda _pid: started.set())), \
-                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                    mock.patch.object(player.engines, "start", fake_engine(Communicate)):
                 store.save_state(dict(store.DEFAULT_STATE, mute_background=False))
                 thread = threading.Thread(target=run, daemon=True)
                 thread.start()
@@ -544,7 +603,7 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(player, "find_ffplay", return_value="fake-ffplay"), \
                     mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events)), \
                     mock.patch.dict(os.environ, {}, clear=True), \
-                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                    mock.patch.object(player.engines, "start", fake_engine(Communicate)):
                 store.save_state(dict(store.DEFAULT_STATE))
                 claimed = sr.claim_response({"source": "opencode", "messageID": "before-stop"}, "Reply")
                 ticket = claimed
@@ -684,7 +743,7 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(store, "PIDFILE", root / ".voice-play.pid"), \
                     mock.patch.object(player, "find_ffplay", return_value="fake-ffplay"), \
                     mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events, on_start=lambda _pid: started.set(), finish_event=finish)), \
-                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                    mock.patch.object(player.engines, "start", fake_engine(Communicate)):
                 store.save_state(dict(store.DEFAULT_STATE))
                 thread = threading.Thread(target=run, daemon=True)
                 thread.start()
@@ -707,35 +766,158 @@ class SpeakResponseTests(unittest.TestCase):
             self.assertEqual(len([event for event in events if event[0] == "start"]), 1)
             self.assertIn(("close", 1001), events)
 
-    def test_live_rate_change_restarts_same_audio_at_new_tempo(self):
+    def test_unused_piper_voices_are_pruned(self):
+        with tempfile.TemporaryDirectory() as dir:
+            voices = pathlib.Path(dir) / "voices"
+            voices.mkdir()
+            now = time.time()
+            ages = {"current": 30, "recent": 1, "recent2": 2, "recent3": 3, "old": 9}
+            for name, days in ages.items():
+                for suffix in (".onnx", ".onnx.json"):
+                    path = voices / f"{name}{suffix}"
+                    path.write_text("x", encoding="utf-8")
+                    os.utime(path, (now - days * 86400, now - days * 86400))
+            (voices / "partial.onnx.part").write_text("x", encoding="utf-8")
+            with mock.patch.object(engines, "piper_dir", return_value=pathlib.Path(dir)):
+                removed = engines.prune_voices(keep="current")
+            left = sorted(p.name for p in voices.iterdir())
+            self.assertEqual(sorted(removed), ["old", "recent3"])
+            expected = [f"{n}{s}" for n in ("current", "recent", "recent2") for s in (".onnx", ".onnx.json")]
+            self.assertEqual(left, sorted(expected + ["partial.onnx.part"]))
+
+    def test_cli_names_voice_and_speed_like_the_panel(self):
+        import voice as cli
+        self.assertEqual(cli.voice_name("piper:en_US-hfc_male-medium"), "HFC")
+        self.assertEqual(cli.voice_name("piper:en_US-lessac-medium"), "Lessac")
+        self.assertEqual(cli.voice_name("en-US-AndrewMultilingualNeural"), "Andrew")
+        self.assertEqual(cli.speed_label("+32%"), "1.32x")
+        self.assertEqual(cli.speed_label("+50%"), "1.5x")
+        self.assertEqual(cli.speed_label("+100%"), "2.0x")
+        self.assertEqual(cli.speed_label("-5%"), "0.95x")
+
+    def test_test_line_is_localized(self):
+        import re as _re
+        import samples
+        self.assertEqual(samples.test_line("piper:en_US-lessac-medium"), (
+            "This is a voice test. Here's how a typical reply might sound: I've fixed the bug and "
+            "added a test for it. All 42 tests pass now. One thing I couldn't check: the staging "
+            "server was down. Should I deploy once it's back? End of test. If you like this voice, "
+            "you're all set."
+        ))
+        self.assertTrue(samples.test_line("piper:fr_FR-siwis-medium").startswith("Ceci est un test"))
+        self.assertTrue(samples.test_line("de-DE-ConradNeural").startswith("Dies ist ein Stimmtest"))
+        self.assertEqual(samples.test_line("xx-YY-Foo"), samples.TEST_LINES["en"])
+        voices_ts = (pathlib.Path(__file__).resolve().parent.parent / "src" / "voices.ts").read_text(encoding="utf-8")
+        languages = set(_re.findall(r"code: '([a-z]{2})-", voices_ts))
+        self.assertTrue(languages)
+        self.assertEqual(languages - set(samples.TEST_LINES), set())
+
+    def test_slow_synthesis_buffers_enough_to_play_without_gaps(self):
+        speech = engines.Speech()
+        speech.expected = 10
+        speech.count = 2
+        speech.seconds = 8.0  # 2 of ~10 sentences: about 40 s of audio in total
+        with mock.patch.object(engines.time, "monotonic", return_value=speech._started + 10.0):
+            # 0.8x real time: 32 s left to make takes 40 s, so 8 s must be buffered first.
+            self.assertTrue(player._needs_buffer(speech, played=0.0, ahead=0.0))
+            self.assertTrue(player._needs_buffer(speech, played=0.5, ahead=0.0))
+            speech.count, speech.seconds = 3, 12.0
+            self.assertFalse(player._needs_buffer(speech, played=0.0, ahead=0.0))
+        with mock.patch.object(engines.time, "monotonic", return_value=speech._started + 2.0):
+            self.assertFalse(player._needs_buffer(speech, played=0.0, ahead=0.0))  # faster than real time
+        speech.finished = True
+        self.assertFalse(player._needs_buffer(speech, played=11.0, ahead=0.0))
+
+    def test_sentence_total_is_estimated_until_synthesis_finishes(self):
+        self.assertEqual(engines.estimate_sentences("One. Two! Three? Four"), 4)
+        self.assertEqual(engines.estimate_sentences("v1.16.0 is out. Done."), 2)
+        speech = engines.Speech()
+        speech.expected, speech.count = 9, 3
+        self.assertEqual(player._progress(speech, 1), {"sentence": 1, "sentences": 9, "estimated": True})
+        speech.finished = True
+        self.assertEqual(player._progress(speech, 3), {"sentence": 3, "sentences": 3, "estimated": False})
+
+    def test_pause_feeds_silence_and_resumes_at_the_same_sample(self):
+        sentence = bytes(range(1, 256)) * 400  # no zero bytes, so silence is easy to tell apart
+        writes = []
+
+        class Out:
+            sample_rate = 24000
+
+            def write(self, pcm):
+                writes.append(bytes(pcm))
+
+            def silence(self, seconds):
+                writes.append(b"\0\0" * int(seconds * self.sample_rate))
+
+        class Clip:
+            def live(self, state=None):
+                return True
+
+            def current(self):
+                return True
+
+        # Paused after the second block, for three checks, then resumed.
+        answers = iter([None, os.getpid(), os.getpid(), os.getpid()])
+        reports = []
+        with mock.patch.object(store, "load_state", return_value={"rate": "+0%", "volume": 100}), \
+                mock.patch.object(store, "paused_pid", side_effect=lambda: next(answers, None)), \
+                mock.patch.object(player, "_render", side_effect=lambda _f, pcm, *_a: pcm):
+            reason = player._speak_sentence(Out(), None, Clip(), sentence, "+0%", reports.append)
+        self.assertIsNone(reason)
+        speech = b"".join(w for w in writes if w.strip(b"\0"))
+        self.assertEqual(speech, sentence)
+        silent = [i for i, w in enumerate(writes) if not w.strip(b"\0")]
+        self.assertEqual(len(silent), 3)
+        self.assertEqual(silent, [2, 3, 4])
+        self.assertEqual(reports, [True, False])
+
+    def test_stop_and_new_reads_clear_pause(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            with mock.patch.object(store, "HERE", root), \
+                    mock.patch.object(store, "PAUSE", root / ".voice-pause"), \
+                    mock.patch.object(store, "STATE", root / ".voice-state"), \
+                    mock.patch.object(store, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(store, "STOP_GENERATION", root / ".voice-stop-generation"), \
+                    mock.patch.object(store, "PIDFILE", root / ".voice-play.pid"):
+                store.set_paused(4242)
+                self.assertEqual(store.paused_pid(), 4242)
+                player.stop_previous("test")
+                self.assertIsNone(store.paused_pid())
+                store.set_paused(4242)
+                with mock.patch.object(player.subprocess, "Popen"):
+                    player.spawn_worker("Hello", source="manual")
+                self.assertIsNone(store.paused_pid())
+                store.write_status("playback", {"phase": "playing"})
+                self.assertTrue(player.pause())
+                self.assertEqual(store.paused_pid(), os.getpid())
+                self.assertTrue(player.resume())
+                self.assertIsNone(store.paused_pid())
+                store.clear_status("playback")
+                self.assertFalse(player.pause())
+
+    def test_live_rate_change_rerenders_the_rest_of_the_sentence_from_the_exact_sample(self):
+        store._playback_log().unlink(missing_ok=True)
+        sentence = bytes(range(256)) * 375  # 96,000 bytes: two seconds at 24 kHz
         with tempfile.TemporaryDirectory() as dir:
             root = pathlib.Path(dir)
             events = []
-            commands = []
-            first_started = threading.Event()
-            finish_allowed = threading.Event()
-            communicated = []
+            renders = []
             errors = []
-            next_pid = [2000]
 
             class Communicate:
-                def __init__(self, prose, _voice, rate=None):
-                    communicated.append((prose, rate))
+                def __init__(self, *_args, **_kwargs):
+                    pass
 
                 async def stream(self):
-                    yield {"type": "audio", "data": b"audio"}
+                    yield {"type": "audio", "data": sentence}
 
-            class LiveProcess(FakeProcess):
-                pass
-
-            def factory(command, *_args, **_kwargs):
-                commands.append(list(command))
-                next_pid[0] += 1
-                pid = next_pid[0]
-                events.append(("start", pid))
-                if len(commands) == 1:
-                    first_started.set()
-                return LiveProcess(pid, events, finish_event=finish_allowed)
+            def render(_ffmpeg, pcm, _rate, tempo, volume):
+                renders.append((pcm, tempo, volume))
+                if len(renders) == 1:
+                    store.update_state({"rate": "+50%"})  # changed while the first block plays
+                return pcm
 
             path = root / "live.txt"
             path.write_text("Live speed change reply", encoding="utf-8")
@@ -753,29 +935,103 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(store, "STOP_GENERATION", root / ".voice-stop-generation"), \
                     mock.patch.object(store, "PIDFILE", root / ".voice-play.pid"), \
                     mock.patch.object(player, "find_ffplay", return_value="fake-ffplay"), \
-                    mock.patch.object(player.subprocess, "Popen", side_effect=factory), \
-                    mock.patch.dict(sys.modules, {"edge_tts": edge_module(Communicate)}):
+                    mock.patch.object(player, "_render", side_effect=render), \
+                    mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events)), \
+                    mock.patch.object(player.engines, "start", fake_engine(Communicate)):
                 store.save_state(dict(store.DEFAULT_STATE, rate="-25%"))
                 thread = threading.Thread(target=run, daemon=True)
                 thread.start()
-                self.assertTrue(first_started.wait(timeout=2))
-                store.update_state({"rate": "+50%"})
-                deadline = time.time() + 2
-                while len(commands) < 2 and time.time() < deadline:
-                    time.sleep(0.02)
-                finish_allowed.set()
-                thread.join(timeout=5)
+                thread.join(timeout=10)
 
             self.assertEqual(errors, [])
             self.assertFalse(thread.is_alive())
-            self.assertEqual(len(communicated), 1)
-            self.assertEqual(len(commands), 2)
-            self.assertNotIn("atempo", " ".join(commands[0]))
-            second_filter = commands[1][commands[1].index("-af") + 1]
-            self.assertIn("atempo=2.00000", second_filter)
-            self.assertIn("-ss", commands[1])
-            self.assertEqual(commands[0][-1], commands[1][-1])
-            self.assertTrue(any(event[0] == "kill" for event in events))
+            self.assertEqual(len(renders), 2)
+            self.assertEqual(renders[0][1], 1.0)
+            self.assertEqual(renders[1][1], 2.0)
+            # The rest starts exactly where the written audio ended: nothing skipped or repeated.
+            written = b"".join(e[2] for e in events if e[0] == "write" and any(e[2]))
+            used = len(sentence) - len(renders[1][0])
+            self.assertEqual(sentence[:used] + renders[1][0], sentence)
+            self.assertEqual(written, sentence[:used] + renders[1][0])
+            self.assertEqual(len([e for e in events if e[0] == "start"]), 1)  # one ffplay throughout
+            log = store._playback_log().read_text(encoding="utf-8")
+            self.assertIn("speed x1.00 -> x2.00", log)
+            self.assertIn("end opencode after", log)
+
+    def test_silence_keeps_ffplay_fed_while_the_next_sentence_is_not_ready(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            events = []
+            errors = []
+
+            class Communicate:
+                def __init__(self, *_args, **_kwargs):
+                    pass
+
+                async def stream(self):
+                    yield {"type": "audio", "data": b"\x01\x02" * 2400}  # 0.1 s
+                    await asyncio.sleep(1.0)  # Edge is slow: the next sentence comes late
+                    yield {"type": "audio", "data": b"\x03\x04" * 2400}
+
+            path = root / "slow.txt"
+            path.write_text("Slow reply", encoding="utf-8")
+
+            def run():
+                try:
+                    player.worker_mode(str(path), source="opencode")
+                except Exception as exc:
+                    errors.append(exc)
+
+            with mock.patch.object(store, "HERE", root), \
+                    mock.patch.object(store, "STATE", root / ".voice-state"), \
+                    mock.patch.object(store, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(store, "PLAY_LOCK", root / ".voice-play.lock"), \
+                    mock.patch.object(store, "STOP_GENERATION", root / ".voice-stop-generation"), \
+                    mock.patch.object(store, "PIDFILE", root / ".voice-play.pid"), \
+                    mock.patch.object(player, "find_ffplay", return_value="fake-ffplay"), \
+                    mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events)), \
+                    mock.patch.object(player.engines, "start", fake_engine(Communicate)):
+                store.save_state(dict(store.DEFAULT_STATE))
+                thread = threading.Thread(target=run, daemon=True)
+                thread.start()
+                thread.join(timeout=10)
+
+            self.assertEqual(errors, [])
+            writes = [e[2] for e in events if e[0] == "write"]
+            first = writes.index(b"\x01\x02" * 2400)
+            second = writes.index(b"\x03\x04" * 2400)
+            gap = writes[first + 1:second]
+            self.assertTrue(gap and all(not any(w) for w in gap))  # only silence in between
+            self.assertGreaterEqual(sum(len(w) for w in gap) / 2 / 24_000, 0.5)
+
+    def test_edge_sentences_always_add_up_to_the_whole_audio(self):
+        pcm = bytes(range(256)) * 400
+        pieces = engines._split(pcm, [0.0, 0.5, 1.0, 99.0])
+        self.assertEqual(b"".join(pieces), pcm)
+        self.assertEqual(len(pieces[0]), engines._offset_bytes(0.5))
+
+    def test_edge_failure_falls_back_to_a_local_voice_for_the_language(self):
+        self.assertEqual(engines.fallback_voice("fr-FR-DeniseNeural"), "piper:fr_FR-siwis-medium")
+        self.assertEqual(engines.fallback_voice("en-US-AndrewMultilingualNeural"), "piper:en_US-hfc_male-medium")
+        self.assertEqual(engines.fallback_voice("xx-XX-Unknown"), "piper:en_US-hfc_male-medium")
+        self.assertEqual(store.DEFAULT_VOICE, "piper:en_US-hfc_male-medium")
+
+    def test_render_without_ffmpeg_plays_the_audio_unchanged(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(store, "_error_log", lambda: pathlib.Path(dir) / "err.log"):
+            self.assertEqual(player._render("", b"\x01\x02", 24_000, 1.5, 100), b"\x01\x02")
+            self.assertEqual(player._render("", b"\x01\x02", 24_000, 1.0, 100), b"\x01\x02")
+    def test_logs_keep_failures_and_record_stop_reasons(self):
+        with tempfile.TemporaryDirectory() as dir:
+            root = pathlib.Path(dir)
+            with mock.patch.object(store, "STATE_LOCK", root / ".voice-state.lock"), \
+                    mock.patch.object(store, "STOP_GENERATION", root / ".voice-stop-generation"), \
+                    mock.patch.object(store, "PIDFILE", root / ".voice-play.pid"):
+                store.log_error("Speech synthesis failed", TimeoutError())
+                player.stop_previous("panel Stop button")
+            self.assertIn("Speech synthesis failed: TimeoutError", store._error_log().read_text(encoding="utf-8"))
+            log = store._playback_log().read_text(encoding="utf-8")
+            self.assertIn("stop (panel Stop button): nothing was playing", log)
 
     def test_rate_multiplier_and_atempo_chain(self):
         self.assertAlmostEqual(player.rate_multiplier("-5%"), 0.95)
@@ -785,14 +1041,28 @@ class SpeakResponseTests(unittest.TestCase):
         self.assertEqual(player.atempo_filters(1.5), ["atempo=1.50000"])
         chain = player.atempo_filters(0.294)
         self.assertEqual(chain, ["atempo=0.5", "atempo=0.58800"])
-        self.assertIn("atempo=1.50000", player.audio_filter(80, 1.5))
-        self.assertTrue(player.audio_filter(100, 1.0).endswith("apad=pad_dur=0.8"))
 
     def test_markdown_is_reduced_to_speakable_prose(self):
         prose = transcripts.to_prose("# Result\n\nRead [the docs](https://example.com).\n```py\nhidden()\n```")
         self.assertEqual(prose, "Result\nRead the docs.")
         kept = transcripts.to_prose("```py\nprint('hi')\n```", keep_code=True)
         self.assertIn("print('hi')", kept)
+
+    def test_history_skips_harness_notices_and_keeps_the_folder(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(store, "HERE", pathlib.Path(dir)), \
+                mock.patch.object(store, "HISTORY", pathlib.Path(dir) / ".voice-history.json"), \
+                mock.patch.object(store, "STATE", pathlib.Path(dir) / ".voice-state"), \
+                mock.patch.object(store, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"):
+            notice = '<background-result kind="shell" id="sh_1" state="completed">done</background-result>'
+            store.record_history(notice, "Posted 98 pages.", source="opencode", session_id="s1", cwd="/w")
+            entries = store.load_history()
+            self.assertEqual([entry["role"] for entry in entries], ["assistant"])
+            self.assertEqual(entries[0]["cwd"], "/w")
+            self.assertTrue(store.is_machine_text("<task-notification>x</task-notification>"))
+            self.assertFalse(store.is_machine_text("<3 thanks, a < b is fine"))
+            self.assertTrue(store.is_machine_text("Base directory for this skill: /x/brainstorming\n# Brainstorming"))
+            self.assertFalse(store.is_machine_text("Use <b> tags? no"))  # starts with text
 
     def test_history_records_deduplicates_and_replays_entries(self):
         with tempfile.TemporaryDirectory() as dir, \
@@ -808,8 +1078,10 @@ class SpeakResponseTests(unittest.TestCase):
             self.assertEqual(entries[0]["text"], "First prompt")
             self.assertEqual(entries[-1]["text"], "Second reply")
 
-            with mock.patch.object(player, "spawn_worker") as spawn:
+            with mock.patch.object(player, "spawn_worker") as spawn, \
+                    mock.patch.object(player, "stop_previous") as stop:
                 ok, message = sr.speak_history_entry(entries[0]["id"])
+                stop.assert_called_once()
                 self.assertTrue(ok)
                 self.assertIn("selected message", message)
                 spawn.assert_called_once()
@@ -817,7 +1089,8 @@ class SpeakResponseTests(unittest.TestCase):
                 self.assertEqual(args[0], "First prompt")
                 self.assertEqual(kwargs["source"], "manual")
 
-            with mock.patch.object(player, "spawn_worker") as spawn:
+            with mock.patch.object(player, "spawn_worker") as spawn, \
+                    mock.patch.object(player, "stop_previous"):
                 ok, _ = sr.speak_last_history("user")
                 self.assertTrue(ok)
                 self.assertEqual(spawn.call_args.args[0], "Second prompt")
@@ -825,6 +1098,16 @@ class SpeakResponseTests(unittest.TestCase):
             ok, message = sr.speak_history_entry("missing")
             self.assertFalse(ok)
             self.assertIn("not found", message)
+
+    def test_manual_read_replaces_current_playback_instead_of_queueing(self):
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(store, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"), \
+                mock.patch.object(store, "STOP_GENERATION", pathlib.Path(dir) / ".voice-stop-generation"), \
+                mock.patch.object(store, "PIDFILE", pathlib.Path(dir) / ".voice-play.pid"), \
+                mock.patch.object(player, "spawn_worker") as spawn:
+            before = store.read_stop_generation()
+            self.assertTrue(sr.speak_manual("Read this again."))
+            self.assertEqual(spawn.call_args.kwargs["generation"], before + 1)
 
     def test_selection_reads_platform_clipboard_and_manual_bypasses_muting(self):
         with tempfile.TemporaryDirectory() as dir, \
@@ -843,6 +1126,7 @@ class SpeakResponseTests(unittest.TestCase):
                 self.assertEqual(capture.call_args_list[0].args[0], ["wl-paste", "--primary", "--no-newline"])
                 self.assertEqual(capture.call_args_list[1].args[0], ["xclip", "-selection", "primary", "-o"])
             with mock.patch.object(sr, "read_clipboard_text", return_value="Selected words"), \
+                    mock.patch.object(player, "stop_previous"), \
                     mock.patch.object(player, "spawn_worker") as spawn:
                 ok, message = sr.speak_selection()
                 self.assertTrue(ok)
