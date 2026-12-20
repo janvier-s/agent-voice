@@ -126,6 +126,27 @@ export type Activity = VoiceStatus & {
   extraVoices?: { id: string; label: string; lang: string; engine: 'kokoro' | 'system' }[]
 }
 
+export type ElevenLabsVoice = {
+  id: string
+  label: string
+  language?: string
+  verifiedLanguages?: { language: string; model: string }[]
+  unreadyModels?: string[]
+}
+export type ElevenLabsLanguage = { id: string; label: string }
+export type ElevenLabsModel = {
+  id: string
+  label: string
+  languages?: ElevenLabsLanguage[]
+}
+export type ElevenLabsCatalog = {
+  phase: 'ready' | 'empty' | 'stale' | 'error'
+  credential: 'present' | 'missing' | 'rejected' | 'unknown'
+  voices: ElevenLabsVoice[]
+  message: string
+  manual?: boolean
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'voice.seek': { input: { pid: number; sentence: number }; output: SpeakResult }
@@ -153,6 +174,8 @@ declare module 'orca' {
     'voice.clearHistory': { output: SpeakResult }
     /** Plays the short sample line using the current voice, speed and volume. */
     'voice.test': { output: SpeakResult }
+    'voice.elevenLabsVoices': { output: ElevenLabsCatalog }
+    'voice.elevenLabsModels': { output: SpeakResult }
     /** Stops any readback that is playing right now. */
     'voice.stop': { output: { stopped: boolean; message: string } }
     /** Recent prompts and replies captured from automatic readback. */

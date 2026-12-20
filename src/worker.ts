@@ -2,9 +2,10 @@ import { spawn } from 'node:child_process'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type QuietMode, type SpeakResult, type VoiceStatus } from './protocol'
+import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type ElevenLabsCatalog, type ElevenLabsVoice, type HistoryEntry, type QuietMode, type SpeakResult, type VoiceStatus } from './protocol'
 import { isQuiet, quietLabel } from './panel-model'
-import { PIPER_PREFIX, RATES, VOICES, isLocal } from './voices'
+import { ELEVENLABS_MODELS_KEY, parseElevenLabsModels } from './elevenlabs-models'
+import { PIPER_PREFIX, RATES, VOICES, isElevenLabs, isLocal } from './voices'
 import { autoPool } from './workspace-voices'
 import {
   AgentCapture,
@@ -49,6 +50,7 @@ const TOGGLE_HOTKEY = process.platform === 'darwin' ? 'Cmd+Alt+V' : 'Ctrl+Alt+V'
 
 /** The name the panel shows: "HFC", "Andrew". Unknown ids fall back to the speaker part. */
 export function voiceDisplayName(voice: string): string {
+  if (isElevenLabs(voice)) return 'ElevenLabs'
   if (voice.startsWith('system:')) return voice.slice(7)
   if (voice.startsWith('kokoro:')) return voice.slice(10).replace(/^./, c => c.toUpperCase())
   const known = VOICES.find((v) => v.id === voice)
@@ -905,13 +907,60 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         role === 'user' ? 'No recent prompt to read.' : 'No recent reply to read.'
       )
     )
-  const testVoice = () =>
-    tracked(null, async () => startTestVoice(sync.dir))
+  const testVoice = () => tracked(null, async () => {
+    await sync.schedule()
+    return sync.run(async (dir) => startTestVoice(dir))
+  })
 
   orca.panels.handle('voice.prepareUninstall', async (input) => {
     if (input?.confirm !== true) return { ok: false, message: 'Confirm cleanup before uninstalling.' }
     stopCapture?.()
     return sync.prepareUninstall()
+  })
+  let catalogRequest: Promise<ElevenLabsCatalog> | null = null
+  const catalogKey = 'elevenLabsCatalog'
+  async function fetchCatalog(): Promise<ElevenLabsCatalog> {
+    let reply: { phase?: string; credential?: ElevenLabsCatalog['credential']; voices?: ElevenLabsVoice[]; code?: string; message?: string }
+    try {
+      const result = await runSpeakScript(sync.dir, ['--elevenlabs-voices'], { timeoutMs: 27_000 })
+      if (result.code !== 0) throw new Error('ElevenLabs catalog process failed')
+      reply = JSON.parse(result.stdout)
+    } catch {
+      reply = { code: 'service', message: 'Could not load ElevenLabs voices. Check Python and your connection, then refresh.' }
+    }
+    const credential = reply.credential ?? 'unknown'
+    if (reply.phase === 'ready' && Array.isArray(reply.voices)) {
+      const voices = reply.voices
+      await orca.storage.set(catalogKey, voices).catch(() => undefined)
+      return voices.length ? { phase: 'ready', credential, voices, message: '' }
+        : { phase: 'empty', credential, voices, message: 'No voices are available in this ElevenLabs account.' }
+    }
+    const message = reply.message || 'Could not load ElevenLabs voices. Refresh to retry.'
+    if (['service', 'network', 'timeout', 'rate_limit', 'incomplete', 'catalog'].includes(reply.code ?? '')) {
+      const saved = await orca.storage.get(catalogKey).catch(() => null)
+      if (Array.isArray(saved)) {
+        return { phase: 'stale', credential, voices: saved as ElevenLabsVoice[], message: `${message} Showing saved voices.` }
+      }
+    }
+    return { phase: 'error', credential, voices: [], message, manual: reply.code === 'permission' }
+  }
+  orca.panels.handle('voice.elevenLabsVoices', () => {
+    catalogRequest ??= fetchCatalog().finally(() => { catalogRequest = null })
+    return catalogRequest
+  })
+  orca.panels.handle('voice.elevenLabsModels', async () => {
+    try {
+      const result = await runSpeakScript(sync.dir, ['--elevenlabs-models'], { timeoutMs: 20_000 })
+      if (result.code !== 0) throw new Error('ElevenLabs model catalog process failed')
+      const reply = JSON.parse(result.stdout) as { models?: unknown; message?: string }
+      if (reply.message) return { ok: false, message: reply.message }
+      const models = parseElevenLabsModels(reply.models)
+      if (!models.length) return { ok: false, message: 'ElevenLabs returned no TTS models.' }
+      await orca.storage.set(ELEVENLABS_MODELS_KEY, models)
+      return { ok: true, message: 'TTS models updated.' }
+    } catch {
+      return { ok: false, message: 'Could not refresh ElevenLabs models. Check Python and your connection.' }
+    }
   })
   orca.panels.handle('voice.test', testVoice)
   orca.panels.handle('voice.stop', () => stop('panel Stop button'))

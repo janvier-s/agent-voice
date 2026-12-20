@@ -12,6 +12,12 @@ export type VoiceInfo = {
 export const PIPER_PREFIX = 'piper:'
 export const DEFAULT_VOICE = 'piper:en_US-hfc_male-medium'
 
+export const ELEVENLABS_PREFIX = 'elevenlabs:'
+
+export function isElevenLabs(voice: string): boolean {
+  return voice.startsWith(ELEVENLABS_PREFIX)
+}
+
 export function isLocal(voiceId: string): boolean {
   return voiceId.startsWith(PIPER_PREFIX)
 }

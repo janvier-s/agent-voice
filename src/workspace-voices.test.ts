@@ -59,3 +59,16 @@ test('each row offers automatic, the main voice, favourites and the voices of th
   for (const row of rows) assert.ok(row.groups.flatMap((g) => g.options).some((o) => o.value === row.value))
   assert.equal(rows[0].groups[0].options[0].label, 'Main voice (auto)')
 })
+
+test('ElevenLabs voices can be assigned explicitly even with Piper as the main voice', () => {
+  const voice = 'elevenlabs:voceA'
+  const catalog = [{ id: voice, label: 'Voce', engine: 'elevenlabs' as const }]
+  const rows = workspaceRows([{ path: '/w/a', name: 'A', voice, auto: false }], DEFAULT_VOICE, 'en-US', [], catalog)
+  assert.equal(rows[0].value, voice)
+  assert.deepEqual(rows[0].groups.at(-1), { label: 'ElevenLabs (online)', options: [{ value: voice, label: 'Voce' }] })
+  const [filtered] = workspaceRows([{ path: '/w/a', name: 'A', voice, auto: false }], DEFAULT_VOICE, 'en-US', [], catalog, new Map())
+  assert.equal(filtered.value, voice)
+  assert.ok(filtered.groups[0].options.some((option) => option.value === voice && option.label === 'Voce'))
+  assert.ok(!filtered.groups.some((group) => group.label === 'ElevenLabs (online)'))
+  assert.deepEqual(autoPool(voice, catalog, () => true), [])
+})

@@ -427,6 +427,8 @@ def _parser():
     mode.add_argument("--prepare", action="store_true")
     mode.add_argument("--capture", action="store_true")
     mode.add_argument("--voices", action="store_true")
+    mode.add_argument("--elevenlabs-voices", action="store_true")
+    mode.add_argument("--elevenlabs-models", action="store_true")
     mode.add_argument("--jump", type=int, nargs=2)
     mode.add_argument("--seek", type=int, choices=(-1, 1))
     mode.add_argument("--clear-history", action="store_true")
@@ -496,12 +498,29 @@ def main():
                 state["history_epoch"] = state.get("history_epoch", 0) + 1
                 store.save_state(state)
                 store._playback_log().unlink(missing_ok=True)
-                for pattern in ("*.mp3", "*.json"):
+                for pattern in ("*.mp3", "*.json", "*.pcm"):
                     for path in (store.HERE / ".voice-cache").glob(pattern):
                         path.unlink(missing_ok=True)
                 store.HISTORY.unlink(missing_ok=True)
                 store.HISTORY.with_suffix(".tmp").unlink(missing_ok=True)
             _report((True, "History cleared."))
+        elif args.elevenlabs_voices:
+            client = engines.elevenlabs
+            try:
+                result = {"phase": "ready", "credential": "present", "voices": client.voices()}
+            except client.Error as error:
+                result = {
+                    "phase": "error",
+                    "credential": {"missing_key": "missing", "invalid_key": "rejected"}.get(error.code, "present"),
+                    "code": error.code, "message": str(error),
+                }
+            print(json.dumps(result, ensure_ascii=True))
+        elif args.elevenlabs_models:
+            try:
+                result = {"models": engines.elevenlabs.models()}
+            except engines.elevenlabs.Error as error:
+                result = {"message": str(error)}
+            print(json.dumps(result, ensure_ascii=True))
         elif args.voices:
             print(json.dumps(engines.local_voices.catalogue()))
         elif args.jump:

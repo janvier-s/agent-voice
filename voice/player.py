@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 
+import elevenlabs
 import engines
 import playqueue
 import store
@@ -439,8 +440,8 @@ def intro_text(state, source, workspace, workspace_key, agent, focus, now=None):
 
 def _intro_audio(text, voice, rate, clip, ffmpeg):
     """PCM of the intro in the reading voice (with the chime before it), or None."""
+    speech = engines.start(text, voice, rate, clip, ffmpeg)
     try:
-        speech = engines.start(text, voice, rate, clip, ffmpeg)
         parts = []
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
@@ -457,6 +458,8 @@ def _intro_audio(text, voice, rate, clip, ffmpeg):
     except Exception as exc:
         store.log_error("Could not make the workspace intro", exc)
         return None
+    finally:
+        speech.cancelled = True
 
 
 def _end_reason(clip):
@@ -611,7 +614,7 @@ def _needs_buffer(speech, played, ahead):
     buffered gives one wait up front instead, then continuous speech. `played` is seconds of
     audio already handed to the player; `ahead` is what the player has queued.
     """
-    if speech.finished or not speech.count:
+    if speech.finished or not speech.count or speech.engine.startswith(elevenlabs.PREFIX):
         return False
     elapsed = speech.elapsed()
     if elapsed <= 0:
@@ -788,6 +791,9 @@ def _play(ffplay, ffmpeg, clip, speech, synth_rate, status=None, start=1, intro=
                 report(store.paused_pid() == os.getpid())
             sought = False
             reason = None
+            if speech.intro is not None:
+                intro = (rate, chime(rate) + speech.intro)
+                speech.intro = None
             if intro is not None:
                 # The intro plays before the first sentence; it is not a transcript line and
                 # shifts no sentence numbers or word timing (its audio is simply heard first).
@@ -853,9 +859,6 @@ def worker_mode(textfile, source="hook", background=False, generation=None, cwd=
     if not prose:
         return
     ffplay = find_ffplay()
-    if not ffplay:
-        store.log_error("ffplay was not found; install FFmpeg and put ffplay on PATH")
-        return
     ffmpeg = engines.find_ffmpeg(ffplay)
 
     if generation is None:
@@ -925,10 +928,21 @@ def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entr
                 store.save_state(state)
         fallback = {}
         if own and own != voice:
-            if engines.available(own):
+            if own.startswith(elevenlabs.PREFIX) or engines.available(own):
                 voice, fallback = own, {"fallback": voice}
+            elif voice.startswith(elevenlabs.PREFIX):
+                message = "This workspace voice is unavailable. Select another workspace voice."
+                store.write_status("setup", {"phase": "error", "voice": own, "message": message})
+                store.log_error(message)
+                return
             else:
                 store.log_event(f"workspace voice {own} is not ready: reading with the main voice")
+        if not ffplay:
+            message = "Install FFmpeg and put ffplay on PATH."
+            if voice.startswith(elevenlabs.PREFIX):
+                store.write_status("setup", {"phase": "error", "voice": voice, "message": message})
+            store.log_error(message)
+            return
         store.log_event(f"play {source}: {len(prose)} chars, {voice} @ {rate}" + (" with a workspace intro" if said else ""))
         status = {"source": source, "voice": voice, "preview": " ".join(prose.split())[:90] if state.get("record_history", True) else "", "entry": entry or None}
         if label:
@@ -938,12 +952,20 @@ def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entr
         _seek_path(os.getpid()).unlink(missing_ok=True)
         store.write_status("playback", dict(status, phase="loading"))
         started = time.monotonic()
+        speech = None
         try:
-            speech = engines.start(prose, voice, rate, clip, ffmpeg, **fallback)
-            synth_rate = "+0%" if voice.startswith("system:") else rate
-            intro = _intro_audio(said, voice, rate, clip, ffmpeg) if said and (start <= 1 or resumed) else None
+            remote = voice.startswith(elevenlabs.PREFIX)
+            said = said if start <= 1 or resumed else ""
+            if remote and said:
+                speech = engines.start(prose, voice, rate, clip, ffmpeg, intro=said, **fallback)
+            else:
+                speech = engines.start(prose, voice, rate, clip, ffmpeg, **fallback)
+            synth_rate = "+0%" if remote or voice.startswith("system:") else rate
+            intro = _intro_audio(said, voice, rate, clip, ffmpeg) if said and not remote else None
             reason = _play(ffplay, ffmpeg, clip, speech, synth_rate, status, start, intro)
         finally:
+            if speech is not None:
+                speech.cancelled = True
             if store.paused_pid() == os.getpid():
                 store.set_paused(None)
             store.clear_status("playback")

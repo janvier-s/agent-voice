@@ -88,6 +88,21 @@
           <div class="card">
             <h2 class="label">Voice</h2>
             <div id="settings-voice" class="voice-picker"></div>
+            <div id="elevenlabs-model-settings" class="voice-picker" hidden>
+              <div class="field">
+                <label for="elevenlabs-model">ElevenLabs TTS model</label>
+                <span class="select"><select id="elevenlabs-model" aria-describedby="elevenlabs-model-hint"></select><span data-icon="chevron-down"></span></span>
+                <p id="elevenlabs-model-hint" class="hint">Applies to all ElevenLabs voices on the next read.</p>
+              </div>
+              <div class="field">
+                <label for="elevenlabs-language">Language</label>
+                <span class="select"><select id="elevenlabs-language"></select><span data-icon="chevron-down"></span></span>
+              </div>
+              <label class="switch-row">
+                <span><strong>Only verified voices</strong><small>Verified for this model and language.</small></span>
+                <input id="elevenlabs-verified" class="switch" type="checkbox" role="switch" />
+              </label>
+            </div>
           </div>
 
           <div class="card">
@@ -99,6 +114,9 @@
               </label>
             </div>
             <div id="ws-voices-more" hidden>
+              <button id="ws-elevenlabs-refresh" class="chip" type="button" title="Reload ElevenLabs models, languages and voices" hidden>Refresh settings</button>
+              <p id="ws-elevenlabs-status" class="hint" role="status" hidden></p>
+              <p id="ws-elevenlabs-notice" class="hint" hidden>ElevenLabs voices send text from this workspace to ElevenLabs and may use credits.</p>
               <ul id="ws-voices" class="ws-voices" aria-label="Workspace voices"></ul>
               <p id="ws-voices-empty" class="hint">Workspaces appear here once they have a reply.</p>
               <div id="ws-voices-setup"></div>

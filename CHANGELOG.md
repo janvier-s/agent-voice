@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## Unreleased
+
+- Add optional ElevenLabs text-to-speech with model selection, language and verification filters, and a single settings refresh.
+
 ## 1.28.0
 
 - Open the Orca workspace for a displayed agent reply directly from the transcript, even when it is not being read.

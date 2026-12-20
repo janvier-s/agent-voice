@@ -3,13 +3,15 @@
  * (voice.* handlers) and follows what it publishes in plugin storage (activity and history).
  * The view logic lives in ../src/panel-model.ts, which has tests.
  */
-import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type QuietMode, type SpeakResult } from '../src/protocol.ts'
+import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type ElevenLabsCatalog, type ElevenLabsModel, type HistoryEntry, type QuietMode, type SpeakResult } from '../src/protocol.ts'
 import * as M from '../src/panel-model.ts'
 import * as P from '../src/panel-progress.ts'
 import * as K from '../src/panel-keys.ts'
 import * as W from '../src/workspace-voices.ts'
 import type { JsonValue } from 'orca/host'
 import { drawIcons, iconSvg, setIcon } from './icons.ts'
+import { ELEVENLABS_PREFIX, isElevenLabs } from '../src/voices.ts'
+import { BUILTIN_ELEVENLABS_MODELS, ELEVENLABS_MODELS_KEY, elevenLabsLanguageLabel, elevenLabsLanguages, elevenLabsVoiceMatches, parseElevenLabsModels } from '../src/elevenlabs-models.ts'
 import { createLanguageList, type LanguageList } from './language-list.ts'
 
 // ---------- state ----------
@@ -24,6 +26,12 @@ let languagePick: string | null = null
 /** A voice picked here whose setup has not reported yet (shown before the worker's update). */
 let localPreparing: string | null = null
 let testing = false
+let browsingElevenLabs = false
+let catalog: ElevenLabsCatalog | null = null
+let loadingCatalog = false
+let models: ElevenLabsModel[] = []
+let modelError = ''
+let modelsLoaded = false
 let cleanup: { phase: 'idle' | 'confirm' | 'running' | 'done' | 'error'; message?: string } = { phase: 'idle' }
 const POPS = ['speed', 'volume', 'voice', 'quiet'] as const
 type Pop = (typeof POPS)[number]
@@ -31,7 +39,72 @@ let popover: Pop | null = null
 let lastVerse: string | undefined
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
-const extras = () => activity.extraVoices ?? []
+const extras = (): M.Extra[] => [
+  ...(activity.extraVoices ?? []),
+  ...(catalog?.voices ?? []).map((voice) => ({ ...voice, engine: 'elevenlabs' as const }))
+]
+
+async function fetchElevenLabsModels() {
+  try {
+    const result = await orca.plugin.request('voice.elevenLabsModels', undefined, { timeoutMs: 23_000 })
+    if (!result.ok) return { models, error: result.message }
+    const updated = parseElevenLabsModels(await orca.storage.get(ELEVENLABS_MODELS_KEY))
+    if (updated.length) return { models: updated, error: '' }
+  } catch {
+    // Keep the last usable model list when the request or storage read fails.
+  }
+  return { models, error: 'Could not refresh ElevenLabs models. Try again.' }
+}
+
+async function refreshElevenLabs(mode: 'auto' | 'manual' = 'auto'): Promise<void> {
+  if (!modelsLoaded || loadingCatalog) return
+  loadingCatalog = true
+  render()
+  try {
+    const refreshModels = mode === 'manual' || !models.some((model) => model.languages?.length)
+    // Publish both results together so the current filters see a consistent pair of catalogs.
+    const [voices, updated] = await Promise.all([
+      load(() => orca.plugin.request('voice.elevenLabsVoices', undefined, { timeoutMs: 30_000 })),
+      refreshModels ? fetchElevenLabsModels() : null
+    ])
+    if (updated) {
+      models = updated.models
+      modelError = updated.error
+    }
+    if (voices) catalog = voices
+    else if (catalog?.voices.length) {
+      catalog = { ...catalog, phase: 'stale', message: 'Could not refresh ElevenLabs voices. Showing saved voices.' }
+    } else {
+      catalog = { phase: 'error', credential: 'unknown', voices: [], message: 'Could not refresh ElevenLabs voices. Try again.' }
+    }
+    if (mode === 'manual' && !modelError && catalog.phase === 'ready') toast('ElevenLabs settings updated.')
+  } finally {
+    loadingCatalog = false
+    render()
+  }
+}
+
+function renderElevenLabsRefresh(button: HTMLButtonElement, status: HTMLElement): void {
+  button.disabled = !modelsLoaded || loadingCatalog
+  button.textContent = loadingCatalog ? 'Refreshing…' : 'Refresh settings'
+  status.textContent = loadingCatalog ? '' : [modelError, catalog?.message].filter(Boolean).join(' ')
+  status.hidden = !status.textContent
+}
+
+function selectedElevenLabsModel(): ElevenLabsModel {
+  return models.find((model) => model.id === config.elevenLabsModel)
+    ?? BUILTIN_ELEVENLABS_MODELS.find((model) => model.id === config.elevenLabsModel)
+    ?? { id: config.elevenLabsModel, label: config.elevenLabsModel }
+}
+
+function remoteVoiceMatches(): Map<string, boolean> {
+  return elevenLabsVoiceMatches(selectedElevenLabsModel(), view.elevenLabsLanguage, view.elevenLabsVerifiedOnly, catalog?.voices ?? [])
+}
+
+function missingElevenLabsVoice(id: string): boolean {
+  return isElevenLabs(id) && (catalog?.phase === 'ready' || catalog?.phase === 'empty')
+    && !catalog.voices.some((voice) => voice.id === id)
+}
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 
 function errorText(error: unknown): string {
@@ -208,6 +281,7 @@ async function reloadSettings(): Promise<void> {
     showError(`Could not load settings: ${errorText(error)}`)
   }
   render()
+  if (isElevenLabs(config.voice) && !catalog) void refreshElevenLabs()
 }
 
 async function save(patch: Partial<M.Config>): Promise<void> {
@@ -228,6 +302,8 @@ function updateView(patch: Partial<M.ViewPrefs>): void {
 }
 
 function pickVoice(voice: string): void {
+  if (!voice) return
+  browsingElevenLabs = false
   if (M.needsPreparing(voice)) {
     localPreparing = voice
     // Installed voices report nothing; never leave "Preparing" behind.
@@ -313,6 +389,12 @@ type Picker = {
   favourites: HTMLElement
   setup: HTMLElement
   notice: HTMLElement | null
+  cloud: HTMLElement
+  credential: HTMLElement
+  catalogStatus: HTMLElement
+  filterStatus: HTMLElement
+  refresh: HTMLButtonElement
+  manual: HTMLFormElement
 }
 
 function selectField(id: string, label: string): { field: HTMLElement; select: HTMLSelectElement; wrap: HTMLElement } {
@@ -322,7 +404,7 @@ function selectField(id: string, label: string): { field: HTMLElement; select: H
   return { field, select, wrap }
 }
 
-function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Picker {
+function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean, modelSettings?: HTMLElement): Picker {
   const engine = selectField(`${prefix}-engine`, 'Engine')
   const language = createLanguageList(`${prefix}-language`, 'Language', (code) => {
     languagePick = code
@@ -330,14 +412,34 @@ function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Pi
     if (next) pickVoice(next)
     else render()
   })
-  const voice = selectField(`${prefix}-voice`, 'Voice')
+  const voice = selectField(`${prefix}-voice-select`, 'Voice')
+  const filterStatus = el('p', { class: 'hint', role: 'status', id: `${prefix}-voice-filter-status` })
+  voice.select.setAttribute('aria-describedby', filterStatus.id)
   const test = el('button', { class: 'round-btn icon-fill', type: 'button', 'aria-label': 'Try this voice', title: 'Try this voice' }, iconSpan('play'))
   const star = el('button', { class: 'icon-btn star', type: 'button' }, iconSpan('star'))
-  voice.field.replaceChildren(voice.field.firstChild!, el('div', { class: 'voice-row' }, voice.wrap, test, star))
+  voice.field.replaceChildren(voice.field.firstChild!, el('div', { class: 'voice-row' }, voice.wrap, test, star), filterStatus)
   const favourites = el('div', { class: 'favourites', role: 'group', 'aria-label': 'Favourite voices' })
   const setup = el('div')
   let notice: HTMLElement | null = null
-  root.replaceChildren(engine.field, language.field, voice.field, favourites, setup)
+  const credential = el('span', { text: 'API key detected.' })
+  const catalogStatus = el('p', { class: 'hint', role: 'status' })
+  const refresh = el('button', { type: 'button', class: 'chip', title: 'Reload ElevenLabs models, languages and voices' })
+  refresh.addEventListener('click', () => void refreshElevenLabs('manual'))
+  const id = el('input', { id: `${prefix}-elevenlabs-id`, autocomplete: 'off', pattern: '[A-Za-z0-9_\\-]{1,128}', required: '' })
+  const manual = el('form', { class: 'field' }, el('label', { for: id.id, text: 'ElevenLabs voice ID' }), id,
+    el('button', { type: 'submit', class: 'chip', text: 'Use voice ID' }))
+  manual.addEventListener('submit', (event) => {
+    event.preventDefault()
+    const value = id.value.trim()
+    if (/^[A-Za-z0-9_-]{1,128}$/.test(value)) {
+      pickVoice(ELEVENLABS_PREFIX + value)
+      id.value = ''
+    }
+  })
+  const cloud = el('div', {}, el('div', { class: 'notice', role: 'note' },
+    el('p', { text: 'Selecting an ElevenLabs voice sends the text you play or auto-read to ElevenLabs and may use credits.' })),
+    el('div', { class: 'elevenlabs-refresh' }, credential, refresh), catalogStatus, manual)
+  root.replaceChildren(engine.field, cloud, ...(modelSettings ? [modelSettings] : []), language.field, voice.field, favourites, setup)
   if (withNotice) {
     const close = el('button', { class: 'icon-btn small', type: 'button', 'aria-label': 'Hide this notice', title: 'Hide this notice' }, iconSpan('x'))
     close.addEventListener('click', () => updateView({ edgeNoticeClosedFor: config.voice }))
@@ -347,8 +449,20 @@ function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Pi
   }
 
   engine.select.addEventListener('change', () => {
+    const selected = engine.select.value as M.Engine
+    if (selected === 'elevenlabs') {
+      browsingElevenLabs = !isElevenLabs(config.voice)
+      void refreshElevenLabs()
+      render()
+      return
+    }
+    if (browsingElevenLabs && selected === M.engineOf(config.voice, extras())) {
+      browsingElevenLabs = false
+      render()
+      return
+    }
     const picker = M.voicePicker(config, view, extras(), languagePick)
-    const next = M.engineSwitch(engine.select.value as M.Engine, picker.language, extras())
+    const next = M.engineSwitch(selected, picker.language, extras())
     if (!next) return
     languagePick = next.language
     pickVoice(next.voice)
@@ -359,24 +473,69 @@ function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Pi
     const saved = view.favourites.includes(config.voice)
     updateView({ favourites: saved ? view.favourites.filter((v) => v !== config.voice) : [...view.favourites, config.voice] })
   })
-  return { root, engine: engine.select, language, voice: voice.select, test, star, favourites, setup, notice }
+  return { root, engine: engine.select, language, voice: voice.select, test, star, favourites, setup, notice, cloud, credential, catalogStatus, filterStatus, refresh, manual }
 }
 
 function renderPicker(p: Picker, slot: string): void {
-  const picker = M.voicePicker(config, view, extras(), languagePick)
+  const picker = M.voicePicker(config, view, extras(), languagePick, browsingElevenLabs)
   fillSelect(p.engine, [{ label: null, options: picker.engines }], picker.engine)
+  const remote = picker.engine === 'elevenlabs'
+  p.language.field.hidden = remote
   p.language.update(picker.languages, picker.language)
-  fillSelect(p.voice, picker.voices, config.voice)
-  p.test.disabled = testing
+  p.cloud.hidden = !remote
+  p.credential.hidden = catalog?.credential !== 'present'
+  renderElevenLabsRefresh(p.refresh, p.catalogStatus)
+  const filtersActive = !!view.elevenLabsLanguage || view.elevenLabsVerifiedOnly
+  p.manual.hidden = !catalog?.manual || filtersActive
+  let excluded = false
+  let quick = picker.quick
+  let filterMessage = ''
+  if (remote) {
+    const matches = remoteVoiceMatches()
+    const options = picker.voices.flatMap((group) => group.options).filter((option) => matches.has(option.value))
+      .map((option) => matches.get(option.value) ? { ...option, label: `${option.label} · Verified` } : option)
+    const hasMatches = options.length > 0
+    const activeListed = catalog?.voices.some((voice) => voice.id === config.voice)
+    const unavailable = missingElevenLabsVoice(config.voice)
+    excluded = !browsingElevenLabs && !matches.has(config.voice)
+      && (filtersActive || !!activeListed)
+    const selectCurrent = !browsingElevenLabs && !excluded && !unavailable
+    if (selectCurrent && !matches.has(config.voice)) {
+      options.unshift({ value: config.voice, label: M.displayName(config.voice, extras()) })
+    } else if (!selectCurrent) {
+      options.unshift({ value: '', label: hasMatches ? 'Choose a voice' : 'No matching voices' })
+    }
+    fillSelect(p.voice, [{ label: null, options }], selectCurrent ? config.voice : '')
+    p.voice.disabled = loadingCatalog || !hasMatches
+    quick = quick.filter((option) => matches.has(option.value))
+    if (!loadingCatalog && catalog?.voices.length && !hasMatches) {
+      filterMessage = view.elevenLabsVerifiedOnly ? 'No voices verified for this model and language.'
+        : 'No voices match this model and language.'
+    }
+    if (!loadingCatalog && !browsingElevenLabs && (unavailable || excluded)) {
+      const current = M.displayName(config.voice, extras())
+      filterMessage = [filterMessage, unavailable ? `Current voice ${current} is unavailable.`
+        : `Current voice ${current} is outside these filters.`].filter(Boolean).join(' ')
+    }
+    if (catalog?.manual && filtersActive) filterMessage = 'Clear the language and verification filters to enter a voice ID.'
+  } else {
+    fillSelect(p.voice, picker.voices, config.voice)
+    p.voice.disabled = false
+  }
+  p.filterStatus.textContent = filterMessage
+  p.filterStatus.hidden = !filterMessage
+  p.test.disabled = testing || browsingElevenLabs || excluded || missingElevenLabsVoice(config.voice)
+  p.star.disabled = browsingElevenLabs
   p.star.setAttribute('aria-pressed', String(picker.favourite))
   const starLabel = picker.favourite ? 'Remove favourite' : 'Add favourite'
   p.star.setAttribute('aria-label', starLabel)
   p.star.title = starLabel
-  once(`${slot}:favourites`, [picker.quick, config.voice], () => {
-    p.favourites.hidden = picker.quick.length === 0
+  once(`${slot}:favourites`, [quick, config.voice, catalog?.phase], () => {
+    p.favourites.hidden = quick.length === 0
     p.favourites.replaceChildren(
-      ...picker.quick.map((q) => {
+      ...quick.map((q) => {
         const chip = el('button', { class: 'chip', type: 'button', 'aria-pressed': String(q.value === config.voice), title: q.label }, iconSpan('star'), el('span', { text: q.label }))
+        chip.disabled = missingElevenLabsVoice(q.value) && q.value !== config.voice
         chip.addEventListener('click', () => pickVoice(q.value))
         return chip
       })
@@ -792,7 +951,9 @@ function renderPlayerPage(): void {
   $('selection-hint').textContent = activity.platform === 'linux'
     ? 'Copy any text, then press Read selection. The current selection works without copying.'
     : 'Copy any text, then press Read selection.'
-  const setup = currentSetup()
+  const setup = currentSetup() ?? (activity.setup.phase === 'error'
+    && activity.workspaceVoices?.some((row) => row.voice === activity.setup.voice)
+    ? M.setupView(activity.setup, activity.setup.voice ?? '', null, extras()) : null)
   once('player-setup', setup, () => {
     const box = $('player-setup')
     const node = setupNode(setup)
@@ -1019,6 +1180,27 @@ function onPanelKey(e: KeyboardEvent): void {
 
 function renderSettings(): void {
   renderPicker(settingsPicker, 'settings')
+  const remote = browsingElevenLabs || isElevenLabs(config.voice)
+    || (config.workspaceVoices && activity.workspaceVoices?.some((row) => isElevenLabs(row.voice)))
+  $('elevenlabs-model-settings').hidden = !remote
+  if (remote) {
+    const options = (models.length ? models : BUILTIN_ELEVENLABS_MODELS)
+      .map(({ id, label }) => ({ value: id, label }))
+    if (!options.some(({ value }) => value === config.elevenLabsModel)) {
+      options.unshift({ value: config.elevenLabsModel, label: `${config.elevenLabsModel} (saved)` })
+    }
+    fillSelect($<HTMLSelectElement>('elevenlabs-model'), [{ label: null, options }], config.elevenLabsModel)
+    const languages = elevenLabsLanguages(selectedElevenLabsModel(), catalog?.voices ?? [])
+      .map(({ id, label }) => ({ value: id, label }))
+    const language = view.elevenLabsLanguage
+    if (language && !languages.some(({ value }) => value === language)) {
+      const label = elevenLabsLanguageLabel(language)
+      languages.unshift({ value: language, label: `${label} (not listed for this model)` })
+    }
+    languages.unshift({ value: '', label: 'All languages' })
+    fillSelect($<HTMLSelectElement>('elevenlabs-language'), [{ label: null, options: languages }], language)
+    $<HTMLInputElement>('elevenlabs-verified').checked = view.elevenLabsVerifiedOnly
+  }
   for (const input of document.querySelectorAll<HTMLInputElement>('[data-setting]')) {
     input.checked = config[input.dataset.setting as keyof M.Config] === true
   }
@@ -1037,7 +1219,21 @@ function renderWorkspaceVoices(): void {
   if (!config.workspaceVoices) return
   const picker = M.voicePicker(config, view, extras(), languagePick)
   const known = activity.workspaceVoices ?? []
-  const rows = W.workspaceRows(known, config.voice, picker.language, picker.quick, extras())
+  const matches = remoteVoiceMatches()
+  const rows = W.workspaceRows(known, config.voice, picker.language, picker.quick, extras(), matches)
+  for (const row of rows) {
+    const selected = row.groups[0].options.find((option) => option.value === row.value)
+    if (selected && missingElevenLabsVoice(row.value)) selected.label += ' (unavailable)'
+    else if (selected && isElevenLabs(row.value) && !matches.has(row.value) && catalog?.voices.some((voice) => voice.id === row.value)) {
+      selected.label += ' (outside filters)'
+    }
+  }
+  $('ws-elevenlabs-notice').hidden = !catalog?.voices.length && !known.some((row) => isElevenLabs(row.voice))
+  const refresh = $<HTMLButtonElement>('ws-elevenlabs-refresh')
+  refresh.hidden = picker.engine === 'elevenlabs' || browsingElevenLabs || !known.length
+  const status = $('ws-elevenlabs-status')
+  renderElevenLabsRefresh(refresh, status)
+  if (refresh.hidden) status.hidden = true
   $('ws-voices-empty').hidden = rows.length > 0
   const list = $('ws-voices')
   // The rows stay while a list is open or focused; only their options and choice are refreshed.
@@ -1106,7 +1302,14 @@ let popPicker: Picker
 
 function bind(): void {
   drawIcons(document)
-  settingsPicker = buildPicker($('settings-voice'), 'settings', true)
+  $('ws-elevenlabs-refresh').addEventListener('click', () => void refreshElevenLabs('manual'))
+  const model = $<HTMLSelectElement>('elevenlabs-model')
+  model.addEventListener('change', () => void save({ elevenLabsModel: model.value }))
+  const language = $<HTMLSelectElement>('elevenlabs-language')
+  language.addEventListener('change', () => updateView({ elevenLabsLanguage: language.value }))
+  const verified = $<HTMLInputElement>('elevenlabs-verified')
+  verified.addEventListener('change', () => updateView({ elevenLabsVerifiedOnly: verified.checked }))
+  settingsPicker = buildPicker($('settings-voice'), 'settings', true, $('elevenlabs-model-settings'))
   popPicker = buildPicker($('pop-voice'), 'pop', false)
 
   $<HTMLInputElement>('auto-read').addEventListener('change', (e) => void save({ enabled: (e.target as HTMLInputElement).checked }))
@@ -1246,14 +1449,18 @@ async function start(): Promise<void> {
     if (key === ACTIVITY_KEY) void load(() => orca.storage.get(ACTIVITY_KEY)).then(onActivity)
     else if (key === HISTORY_KEY) void load(() => orca.storage.get(HISTORY_KEY)).then((v) => { history = M.parseHistory(v); render() })
   })
-  const [, storedActivity, storedHistory, storedView] = await Promise.all([
+  const [, storedActivity, storedHistory, storedView, storedModels] = await Promise.all([
     reloadSettings(),
     load(() => orca.storage.get(ACTIVITY_KEY)),
     load(() => orca.storage.get(HISTORY_KEY)),
-    load(() => orca.storage.get(M.VIEW_KEY))
+    load(() => orca.storage.get(M.VIEW_KEY)),
+    load(() => orca.storage.get(ELEVENLABS_MODELS_KEY))
   ])
   view = M.parseView(storedView)
   history = M.parseHistory(storedHistory)
+  models = parseElevenLabsModels(storedModels)
+  modelsLoaded = true
+  if (isElevenLabs(config.voice) || browsingElevenLabs) void refreshElevenLabs()
   onActivity(storedActivity)
   if (!storedHistory) {
     const answer = await load(() => orca.plugin.request('voice.history'))
