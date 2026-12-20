@@ -9,11 +9,13 @@ import { fileURLToPath } from 'node:url'
 import type { HistoryEntry, PlaybackStatus, QueuedReply, SetupStatus, VoiceStatus, WorkspaceVoice } from './protocol'
 import { DEFAULT_VOICE, PIPER_PREFIX, isLocal } from './voices'
 import { parseWorkspaceVoices } from './workspace-voices'
+import { DEFAULT_ELEVENLABS_MODEL, isElevenLabsModelId } from './elevenlabs-models'
 
 export type VoiceState = {
   record_history: boolean
   enabled: boolean
   voice: string
+  elevenlabs_model: string
   rate: string
   volume: number
   mute_background: boolean
@@ -50,6 +52,7 @@ export const SETTING_KEYS: { [K in keyof SyncedState]: string } = {
   record_history: 'recordHistory',
   enabled: 'enabled',
   voice: 'voice',
+  elevenlabs_model: 'elevenLabsModel',
   rate: 'rate',
   volume: 'volume',
   mute_background: 'muteBackground',
@@ -68,7 +71,7 @@ export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const BUNDLED_VOICE_DIR = join(PLUGIN_ROOT, 'voice')
 const BUNDLED_OPENCODE_PLUGIN = join(PLUGIN_ROOT, 'opencode', 'agent-voice.js')
-const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'technical.py', 'player.py', 'engines.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py', 'timing.py', 'playqueue.py', 'workspace_voices.py']
+const VOICE_SCRIPTS = ['speak_response.py', 'store.py', 'transcripts.py', 'technical.py', 'player.py', 'engines.py', 'elevenlabs.py', 'piper_synth.py', 'local_voices.py', 'kokoro_synth.py', 'samples.py', 'voice.py', 'timing.py', 'playqueue.py', 'workspace_voices.py']
 
 export const ALLOWED_RATES = new Set([
   '-25%', '-15%', '-5%', '+0%', '+5%', '+15%', '+25%', '+32%', '+50%', '+64%', '+75%', '+100%', '+153%'
@@ -77,6 +80,7 @@ export const DEFAULT_STATE: VoiceState = {
   record_history: true,
   enabled: true,
   voice: DEFAULT_VOICE,
+  elevenlabs_model: DEFAULT_ELEVENLABS_MODEL,
   rate: '-5%',
   volume: 100,
   mute_background: true,
@@ -182,6 +186,8 @@ export function validValue<K extends keyof SyncedState>(key: K, value: unknown):
   switch (key) {
     case 'voice':
       return (typeof value === 'string' && value.trim() ? value.trim() : undefined) as SyncedState[K] | undefined
+    case 'elevenlabs_model':
+      return (isElevenLabsModelId(value) ? value : undefined) as SyncedState[K] | undefined
     case 'rate':
       return (typeof value === 'string' && ALLOWED_RATES.has(value) ? value : undefined) as SyncedState[K] | undefined
     case 'volume': {

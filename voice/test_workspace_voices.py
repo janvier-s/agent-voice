@@ -78,7 +78,7 @@ class WorkspaceVoiceTests(unittest.TestCase):
         with mock.patch.object(engines, "start") as start, mock.patch.object(player, "_play", return_value="finished"), \
                 mock.patch.object(player, "_intro_audio"), mock.patch.object(engines, "available", return_value=available), \
                 mock.patch.object(store, "PLAY_LOCK", store.HERE / ".voice-play.lock"):
-            player._read_when_ready("Hello there.", "", "", clip, source, cwd, "", "", "", 1, "", "")
+            player._read_when_ready("Hello there.", "ffplay", "ffmpeg", clip, source, cwd, "", "", "", 1, "", "")
         return start.call_args.args[1], start.call_args.kwargs.get("fallback")
 
     def test_the_player_uses_it_for_replies_and_history_but_not_for_other_reads(self):

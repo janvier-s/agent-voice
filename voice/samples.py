@@ -110,4 +110,6 @@ def language(voice_id):
 
 
 def test_line(voice_id):
+    if str(voice_id or "").startswith("elevenlabs:"):
+        return "Ciao, questa è una prova della voce. Ora ascolti la seconda frase."
     return TEST_LINES.get(language(voice_id), TEST_LINES["en"])

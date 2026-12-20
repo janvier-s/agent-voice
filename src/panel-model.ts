@@ -10,6 +10,7 @@ import {
   RATE_VALUES,
   VOICES,
   isLocal,
+  isElevenLabs,
   languageForVoice,
   languageFlag,
   languageLabel,
@@ -18,12 +19,14 @@ import {
   voicesForLanguage
 } from './voices.ts'
 import { pickVerse, verseSpeech } from './verses.ts'
-import type { Activity, HistoryEntry, PlaybackStatus, QueuedReply, QuietMode, SetupStatus } from './protocol.ts'
+import { DEFAULT_ELEVENLABS_MODEL, elevenLabsLanguageCode, isElevenLabsModelId } from './elevenlabs-models.ts'
+import type { Activity, ElevenLabsVoice, HistoryEntry, PlaybackStatus, QueuedReply, QuietMode, SetupStatus } from './protocol.ts'
 
 export type Config = {
   enabled: boolean
   recordHistory: boolean
   voice: string
+  elevenLabsModel: string
   rate: string
   volume: number
   muteBackground: boolean
@@ -41,6 +44,7 @@ export const DEFAULTS: Config = {
   enabled: true,
   recordHistory: true,
   voice: DEFAULT_VOICE,
+  elevenLabsModel: DEFAULT_ELEVENLABS_MODEL,
   rate: '-5%',
   volume: 100,
   muteBackground: true,
@@ -62,6 +66,7 @@ export function parseSettings(values: Record<string, unknown>, current: Config =
     enabled: bool(values.enabled, current.enabled),
     recordHistory: bool(values.recordHistory, current.recordHistory),
     voice: typeof values.voice === 'string' && values.voice.trim() ? values.voice : current.voice,
+    elevenLabsModel: isElevenLabsModelId(values.elevenLabsModel) ? values.elevenLabsModel : current.elevenLabsModel,
     rate: typeof values.rate === 'string' && RATE_VALUES.includes(values.rate) ? values.rate : DEFAULTS.rate,
     volume: Math.max(0, Math.min(100, Math.round(volume))),
     muteBackground: bool(values.muteBackground, current.muteBackground),
@@ -98,6 +103,8 @@ export type ViewPrefs = {
   who: Who
   workspace: string
   favourites: string[]
+  elevenLabsLanguage: string
+  elevenLabsVerifiedOnly: boolean
   /** Edge voice whose notice was closed; picking another Edge voice shows it again. */
   edgeNoticeClosedFor: string | null
   /** Volume to restore when unmuting. */
@@ -110,6 +117,8 @@ export const VIEW_DEFAULTS: ViewPrefs = {
   who: 'all',
   workspace: 'all',
   favourites: [],
+  elevenLabsLanguage: '',
+  elevenLabsVerifiedOnly: false,
   edgeNoticeClosedFor: null,
   lastVolume: 100
 }
@@ -123,6 +132,8 @@ export function parseView(value: unknown): ViewPrefs {
     who: whos.includes(v.who as Who) ? (v.who as Who) : VIEW_DEFAULTS.who,
     workspace: typeof v.workspace === 'string' ? v.workspace : 'all',
     favourites: Array.isArray(v.favourites) ? v.favourites.filter((f): f is string => typeof f === 'string') : [],
+    elevenLabsLanguage: elevenLabsLanguageCode(v.elevenLabsLanguage),
+    elevenLabsVerifiedOnly: v.elevenLabsVerifiedOnly === true,
     edgeNoticeClosedFor: typeof v.edgeNoticeClosedFor === 'string' ? v.edgeNoticeClosedFor : null,
     lastVolume: typeof v.lastVolume === 'number' && v.lastVolume > 0 ? Math.min(100, v.lastVolume) : 100
   }
@@ -154,8 +165,8 @@ export function parseHistory(value: unknown): HistoryEntry[] {
 
 // ---------- voices ----------
 
-export type Extra = NonNullable<Activity['extraVoices']>[number]
-export type Engine = 'piper' | 'kokoro' | 'system' | 'edge'
+export type Extra = NonNullable<Activity['extraVoices']>[number] | (ElevenLabsVoice & { engine: 'elevenlabs'; lang?: never })
+export type Engine = 'piper' | 'kokoro' | 'system' | 'edge' | 'elevenlabs'
 export type Option = { value: string; label: string }
 /** A select's contents: plain options, or labelled groups of them. */
 export type OptionGroup = { label: string | null; options: Option[] }
@@ -165,6 +176,7 @@ export function engineOf(id: string, extras: readonly Extra[] = []): Engine {
   if (extra) return extra.engine
   if (id.startsWith('kokoro:')) return 'kokoro'
   if (id.startsWith('system:')) return 'system'
+  if (isElevenLabs(id)) return 'elevenlabs'
   return isLocal(id) ? 'piper' : 'edge'
 }
 
@@ -178,6 +190,7 @@ export function voiceName(id: string | undefined, extras: readonly Extra[] = [])
 export function displayName(id: string, extras: readonly Extra[] = []): string {
   const extra = extras.find((v) => v.id === id)
   if (extra) return extra.label
+  if (isElevenLabs(id)) return `ElevenLabs • ${id.slice('elevenlabs:'.length)}`
   return engineOf(id, extras) === 'edge' ? `${voiceName(id)} • Edge` : voiceName(id)
 }
 
@@ -185,7 +198,8 @@ const ENGINE_LABELS: Record<Engine, string> = {
   piper: 'Piper',
   kokoro: 'Kokoro',
   system: 'System voices',
-  edge: 'Microsoft Edge (online)'
+  edge: 'Microsoft Edge (online)',
+  elevenlabs: 'ElevenLabs (online)'
 }
 
 /** A language and its flag: a country code, or 'globe'. */
@@ -216,22 +230,23 @@ export function groupOptions(options: readonly { value: string; label: string }[
   return groups.filter((g) => g.options.length)
 }
 
-export function voicePicker(config: Config, view: ViewPrefs, extras: readonly Extra[], languagePick: string | null): VoicePicker {
-  const engine = engineOf(config.voice, extras)
+export function voicePicker(config: Config, view: ViewPrefs, extras: readonly Extra[], languagePick: string | null, browseElevenLabs = false): VoicePicker {
+  const engine = browseElevenLabs ? 'elevenlabs' : engineOf(config.voice, extras)
+  const remote = engine === 'elevenlabs'
   const edge = engine === 'edge'
   const extra = engine === 'kokoro' || engine === 'system'
   const engines = (Object.keys(ENGINE_LABELS) as Engine[])
-    .filter((e) => e === engine || e === 'edge' || e === 'piper' || extras.some((v) => v.engine === e))
+    .filter((e) => e === engine || e === 'edge' || e === 'piper' || e === 'elevenlabs' || extras.some((v) => v.engine === e))
     .map((e) => ({ value: e, label: ENGINE_LABELS[e] }))
   const available = extras.filter((v) => v.engine === engine)
-  const language = available.find((v) => v.id === config.voice)?.lang ?? languageForVoice(config.voice, languagePick)
-  const codes = extra
-    ? [...new Set(available.map((v) => v.lang))]
+  const language = remote ? '' : available.find((v) => v.id === config.voice)?.lang ?? languageForVoice(config.voice, languagePick)
+  const codes = remote ? [] : extra
+    ? [...new Set(available.flatMap((v) => v.lang ? [v.lang] : []))]
     : languagesWithVoices(edge).map((l) => l.code).filter((code) => !edge || voicesForLanguage(code).some((v) => !isLocal(v.id)))
   const listed = voiceChoices(engine, language, extras)
   const voices = listed.length ? listed : [{ label: null, options: [{ value: config.voice, label: displayName(config.voice, extras) }] }]
   const quick = view.favourites
-    .filter((v) => edge || engineOf(v, extras) !== 'edge')
+    .filter((v) => remote ? isElevenLabs(v) : !isElevenLabs(v) && (edge || engineOf(v, extras) !== 'edge'))
     .map((v) => ({ value: v, label: displayName(v, extras) }))
   return {
     engine,
@@ -246,6 +261,16 @@ export function voicePicker(config: Config, view: ViewPrefs, extras: readonly Ex
 }
 
 export function voiceChoices(engine: Engine, language: string, extras: readonly Extra[]): OptionGroup[] {
+  if (engine === 'elevenlabs') {
+    const voices = extras.filter((v) => v.engine === engine)
+    const counts = new Map<string, number>()
+    for (const voice of voices) counts.set(voice.label, (counts.get(voice.label) ?? 0) + 1)
+    const options = voices.map((v) => ({
+      value: v.id,
+      label: counts.get(v.label) === 1 ? v.label : `${v.label} (${v.id.slice('elevenlabs:'.length)})`
+    }))
+    return options.length ? [{ label: null, options }] : []
+  }
   if (engine === 'kokoro' || engine === 'system') {
     const options = extras.filter((v) => v.engine === engine && v.lang === language).map((v) => ({ value: v.id, label: v.label }))
     return options.length ? [{ label: null, options }] : []

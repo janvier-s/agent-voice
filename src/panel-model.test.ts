@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import * as M from './panel-model.ts'
 import { VERSES } from './verses.ts'
+import { DEFAULT_ELEVENLABS_MODEL, elevenLabsLanguages, elevenLabsVoiceMatches, parseElevenLabsModels } from './elevenlabs-models.ts'
 import type { Activity, HistoryEntry, PlaybackStatus } from './protocol.ts'
 
 const root = new URL('../', import.meta.url)
@@ -37,6 +38,11 @@ test('view preferences survive junk and keep favourites', () => {
   assert.equal(v.who, 'user')
   assert.deepEqual(v.favourites, ['x'])
   assert.equal(v.lastVolume, 100)
+  assert.equal(v.elevenLabsLanguage, '')
+  assert.equal(v.elevenLabsVerifiedOnly, false)
+  const filters = M.parseView({ elevenLabsLanguage: 'it-IT', elevenLabsVerifiedOnly: true })
+  assert.equal(filters.elevenLabsLanguage, 'it')
+  assert.equal(filters.elevenLabsVerifiedOnly, true)
   assert.equal(M.parseView({ page: 'nope' }).page, 'player')
 })
 
@@ -215,7 +221,7 @@ test('voice picker marks Edge voices and keeps Edge favourites to the Edge engin
   const view = { ...M.VIEW_DEFAULTS, favourites: ['en-US-AndrewMultilingualNeural', 'piper:en_US-ryan-high'] }
   const piper = M.voicePicker(config(), view, [], null)
   assert.equal(piper.engine, 'piper')
-  assert.deepEqual(piper.engines.map((e) => e.value), ['piper', 'edge'])
+  assert.deepEqual(piper.engines.map((e) => e.value), ['piper', 'edge', 'elevenlabs'])
   assert.deepEqual(piper.quick.map((q) => q.value), ['piper:en_US-ryan-high'])
   assert.equal(piper.edgeNotice, false)
   assert.equal(JSON.stringify(piper.voices).includes('• Edge'), false)
@@ -242,7 +248,7 @@ test('switching engine keeps the language when it can, else the default Piper vo
   const kokoro = [{ id: 'kokoro:af_heart', label: 'Heart', lang: 'en-US', engine: 'kokoro' as const }]
   assert.deepEqual(M.engineSwitch('kokoro', 'en-US', kokoro), { voice: 'kokoro:af_heart', language: 'en-US' })
   const picker = M.voicePicker(config({ voice: 'kokoro:af_heart' }), M.VIEW_DEFAULTS, kokoro, null)
-  assert.deepEqual(picker.engines.map((e) => e.value), ['piper', 'kokoro', 'edge'])
+  assert.deepEqual(picker.engines.map((e) => e.value), ['piper', 'kokoro', 'edge', 'elevenlabs'])
   assert.deepEqual(picker.voices, [{ label: null, options: [{ value: 'kokoro:af_heart', label: 'Heart' }] }])
 })
 
@@ -487,4 +493,58 @@ test('quiet mode: label, end and menu', () => {
   assert.equal(M.quietLabel(undefined, now), null)
   assert.deepEqual(M.quietOptions(false).map((o) => o.mode), ['30', '60', 'on'])
   assert.equal(M.quietOptions(true)[0].mode, 'off')
+})
+
+test('ElevenLabs keeps stable IDs, omits language guesses and distinguishes namesakes', () => {
+  const voice = 'elevenlabs:voice-a'
+  const other = 'elevenlabs:voice-b'
+  const catalog: M.Extra[] = [
+    { id: voice, label: 'Voce', engine: 'elevenlabs' },
+    { id: other, label: 'Voce', engine: 'elevenlabs' }
+  ]
+  const prefs = { ...M.VIEW_DEFAULTS, favourites: [voice, 'en-US-AvaNeural'] }
+  const settings = M.parseSettings({ voice })
+  const picker = M.voicePicker(settings, prefs, catalog, 'it-IT')
+  assert.equal(picker.engine, 'elevenlabs')
+  assert.deepEqual(picker.languages, [])
+  assert.deepEqual(picker.voices[0].options, [{ value: voice, label: 'Voce (voice-a)' }, { value: other, label: 'Voce (voice-b)' }])
+  assert.deepEqual(picker.quick, [{ value: voice, label: 'Voce' }])
+  const restored = M.voicePicker(settings, prefs, [], null)
+  assert.equal(restored.voices[0].options[0].value, voice)
+  assert.equal(M.voicePicker(M.DEFAULTS, prefs, [], null).engine, 'piper')
+  assert.equal(M.engineOf('en-US-AvaNeural'), 'edge')
+})
+
+test('ElevenLabs filters by language, model and exact verification', () => {
+  const flash = { id: 'eleven_flash_v2_5', label: 'Flash' }
+  const multilingual = { id: DEFAULT_ELEVENLABS_MODEL, label: 'Multilingual' }
+  const voices = [
+    { id: 'it-tag', label: 'Tagged', language: 'it-IT' },
+    { id: 'it-flash', label: 'Flash voice', language: 'en', verifiedLanguages: [{ language: 'it', model: flash.id }] },
+    { id: 'it-v2', label: 'V2 voice', verifiedLanguages: [{ language: 'it', model: multilingual.id }] },
+    { id: 'en-flash', label: 'English', verifiedLanguages: [{ language: 'en', model: flash.id }] },
+    { id: 'no-metadata', label: 'Legacy voice' },
+    { id: 'queued', label: 'Training', language: 'it', unreadyModels: [flash.id] }
+  ]
+  assert.deepEqual([...elevenLabsVoiceMatches(flash, 'it', false, voices)], [
+    ['it-tag', false], ['it-flash', true], ['it-v2', false]
+  ])
+  assert.deepEqual([...elevenLabsVoiceMatches(flash, 'it', true, voices).keys()], ['it-flash'])
+  assert.deepEqual([...elevenLabsVoiceMatches(multilingual, 'it', true, voices).keys()], ['it-v2'])
+  assert.deepEqual([...elevenLabsVoiceMatches(flash, '', true, voices).keys()], ['it-flash', 'en-flash'])
+  assert.equal(elevenLabsVoiceMatches({ id: 'eleven_flash_v2', label: 'English only' }, 'it', false, voices).size, 0)
+  assert.ok(elevenLabsVoiceMatches(flash, '', false, voices).has('no-metadata'))
+  assert.ok(elevenLabsLanguages(flash, voices).some(({ id }) => id === 'it'))
+})
+
+test('ElevenLabs model catalog preserves languages without treating a model-level flag as a voice restriction', () => {
+  const [model] = parseElevenLabsModels([{ id: DEFAULT_ELEVENLABS_MODEL, label: 'Multilingual',
+    languages: [{ id: 'pt-BR', label: 'Portuguese' }, { id: 'pt', label: 'Portuguese' }, null],
+    servesProVoices: false
+  }])
+  assert.deepEqual(elevenLabsLanguages(model, []), [{ id: 'pt', label: 'Portuguese' }])
+  const voice = { id: 'professional', label: 'Professional', verifiedLanguages: [{ language: 'pt', model: model.id }] }
+  assert.equal(elevenLabsVoiceMatches(model, 'pt', true, [voice]).get(voice.id), true)
+  const [saved] = parseElevenLabsModels([{ id: 'eleven_v3', label: 'Eleven v3' }])
+  assert.ok(elevenLabsLanguages(saved, []).some(({ id }) => id === 'it'))
 })

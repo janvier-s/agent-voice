@@ -21,6 +21,8 @@ import store
 def voice_name(voice):
     """Speaker name, as the panel shows it: piper:en_US-hfc_male-medium -> HFC, en-US-AndrewMultilingualNeural -> Andrew."""
     voice = str(voice or "")
+    if voice.startswith("elevenlabs:"):
+        return "ElevenLabs"
     if voice.startswith("piper:"):
         parts = voice[len("piper:"):].split("-")
         name = parts[1] if len(parts) > 1 else voice
@@ -83,7 +85,7 @@ def main():
         print(f"Mute background workers/automations: {'ON' if val else 'OFF'}")
     elif cmd == "test":
         ffp = player.find_ffplay()
-        if not ffp:
+        if not ffp and not state["voice"].startswith("elevenlabs:"):
             print("ERROR: ffplay not found on PATH.")
             sys.exit(1)
         player.stop_previous("voice test")

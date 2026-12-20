@@ -5,7 +5,7 @@
  */
 import { displayName, engineOf, voiceChoices, type Extra, type Option, type OptionGroup } from './panel-model.ts'
 import type { WorkspaceVoice } from './protocol.ts'
-import { VOICES, voiceLang, voicesForLanguage } from './voices.ts'
+import { VOICES, isElevenLabs, voiceLang, voicesForLanguage } from './voices.ts'
 
 /** Voices besides the main one that may be picked automatically, even if some must download first. */
 export const MIN_POOL = 2
@@ -45,8 +45,9 @@ const sameSpeaker = (a: string, b: string) => a.replace('Multilingual', '') === 
  */
 export function autoPool(main: string, extras: readonly Extra[], ready: (voice: string) => boolean): string[] | null {
   const engine = engineOf(main, extras)
+  if (engine === 'elevenlabs') return [] // Cloud voices are assigned explicitly.
   const listed = engine === 'kokoro' || engine === 'system'
-  const own = extras.filter((v) => v.engine === engine)
+  const own = extras.filter((v) => v.engine !== 'elevenlabs').filter((v) => v.engine === engine)
   if (listed && !own.length) return null
   const lang = own.find((v) => v.id === main)?.lang ?? (engine === 'kokoro' ? (main[7] === 'b' ? 'en-GB' : 'en-US') : voiceLang(main))
   const all = listed
@@ -81,11 +82,17 @@ export type WorkspaceRow = { path: string; name: string; value: string; groups: 
 
 /** What each workspace's list offers: automatic, the main voice, favourites, then the engine's voices. */
 export function workspaceRows(
-  rows: readonly WorkspaceVoice[], main: string, language: string, quick: readonly Option[], extras: readonly Extra[]
+  rows: readonly WorkspaceVoice[], main: string, language: string, quick: readonly Option[], extras: readonly Extra[],
+  matches?: ReadonlyMap<string, boolean>
 ): WorkspaceRow[] {
-  const voices = voiceChoices(engineOf(main, extras), language, extras)
-  const favourites = quick.filter((q) => !voices.some((g) => g.options.some((o) => o.value === q.value)))
-  const shared = [...(favourites.length ? [{ label: 'Favourites', options: [...favourites] }] : []), ...voices]
+  const engine = engineOf(main, extras)
+  const eligible = matches ? extras.filter((voice) => voice.engine !== 'elevenlabs' || matches.has(voice.id)) : extras
+  const voices = voiceChoices(engine, language, eligible)
+  const favourites = quick.filter((q) => (!matches || !isElevenLabs(q.value) || matches.has(q.value))
+    && !voices.some((g) => g.options.some((o) => o.value === q.value)))
+  const cloud = engine === 'elevenlabs' ? [] : voiceChoices('elevenlabs', '', eligible)
+  const shared = [...(favourites.length ? [{ label: 'Favourites', options: [...favourites] }] : []),
+    ...voices, ...cloud.map((group) => ({ ...group, label: 'ElevenLabs (online)' }))]
   return rows.map((row) => {
     const value = row.auto ? 'auto' : row.voice || 'main'
     const name = row.auto ? (row.voice ? displayName(row.voice, extras) : 'Main voice') : ''

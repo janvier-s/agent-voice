@@ -214,6 +214,13 @@
         "default": "piper:en_US-hfc_male-medium"
       },
       {
+        "key": "elevenLabsModel",
+        "title": "ElevenLabs TTS model",
+        "description": "Choose a text-to-speech model in the AgentVoice panel. Applies to every ElevenLabs voice.",
+        "type": "string",
+        "default": "eleven_multilingual_v2"
+      },
+      {
         "key": "rate",
         "title": "Speed",
         "description": "How fast voices speak.",

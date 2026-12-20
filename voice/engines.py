@@ -19,11 +19,13 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
 import urllib.request
 
+import elevenlabs
 import store
 import local_voices
 import timing
@@ -112,6 +114,8 @@ class Speech:
         self.seconds = 0.0
         self.first_after = None
         self.finished = False
+        self.cancelled = False
+        self.intro = None
         self.expected = 1  # estimated sentence count until `finished`
         self._started = time.monotonic()
 
@@ -167,6 +171,10 @@ def sentences(text):
 def available(voice):
     """True when `voice` can read now, without installing or downloading anything."""
     voice = str(voice or "")
+    if voice.startswith(elevenlabs.PREFIX):
+        return elevenlabs.valid_id(voice[len(elevenlabs.PREFIX):]) and bool(
+            elevenlabs.key() and find_ffmpeg(shutil.which("ffplay") or "")
+        )
     if voice.startswith("kokoro:"):
         return voice[7:] in local_voices.VOICES and local_voices.kokoro_installed()
     if voice.startswith("system:"):
@@ -187,20 +195,22 @@ def prepare(voice):
         ensure_piper(voice[len(PIPER_PREFIX):])
 
 
-def start(text, voice, rate, clip, ffmpeg, fallback=""):
+def start(text, voice, rate, clip, ffmpeg, fallback="", intro=""):
     """Begin producing `text` as sentences in the background. When `voice` (a workspace's own)
     fails before any audio, `fallback` (the main voice) reads it instead."""
     speech = Speech()
     speech.expected = estimate_sentences(text)
-    threading.Thread(target=_produce, args=(speech, text, voice, rate, clip, ffmpeg, fallback), daemon=True).start()
+    threading.Thread(target=_produce, args=(speech, text, voice, rate, clip, ffmpeg, fallback, intro), daemon=True).start()
     return speech
 
 
-def _produce(speech, text, voice, rate, clip, ffmpeg, fallback=""):
+def _produce(speech, text, voice, rate, clip, ffmpeg, fallback="", intro=""):
     started = time.monotonic()
     outcome = "done"
     try:
-        if voice.startswith("kokoro:"):
+        if voice.startswith(elevenlabs.PREFIX):
+            done = _elevenlabs(speech, text, voice, rate, clip, ffmpeg, intro)
+        elif voice.startswith("kokoro:"):
             speech.engine = voice
             cmd = local_voices.ensure_kokoro(voice)
             done = _framed(speech, text, cmd + [str(rate_multiplier(rate))], clip)
@@ -238,20 +248,26 @@ def _produce(speech, text, voice, rate, clip, ffmpeg, fallback=""):
             outcome = "cancelled"
     except Exception as exc:
         outcome = f"failed ({type(exc).__name__})"
-        if fallback and not speech.count and clip.live():
+        if (fallback and not speech.count and clip.live()
+                and not (voice.startswith(elevenlabs.PREFIX) or fallback.startswith(elevenlabs.PREFIX))):
             store.log_error(f"{voice} failed; reading with the main voice {fallback} instead", exc)
             speech.lines = []
             # The player changes the speed of a system voice itself, so do not apply it twice.
             _produce(speech, text, fallback, "+0%" if voice.startswith("system:") else rate, clip, ffmpeg)
             return
         if clip.current():
-            if voice.startswith(("kokoro:", "system:")):
+            if voice.startswith(elevenlabs.PREFIX) and not speech.cancelled:
+                message = str(exc) if isinstance(exc, elevenlabs.Error) else "ElevenLabs playback failed. Check FFmpeg and retry."
+                store.write_status("setup", {"phase": "error", "voice": voice, "message": message})
+                store.log_error(message)
+            elif voice.startswith(("kokoro:", "system:")):
                 prior = store.read_status("setup")
                 if prior.get("phase") != "error" or prior.get("voice") != voice:
                     store.write_status("setup", {"phase": "error", "voice": voice,
                         "message": "Check the selected local voice, runtime and ffmpeg, then retry."})
-            store.log_error(f"Speech synthesis failed ({speech.engine or voice})",
-                            exc if store.load_state().get("record_history", True) else None)
+            if not voice.startswith(elevenlabs.PREFIX):
+                store.log_error(f"Speech synthesis failed ({speech.engine or voice})",
+                                exc if store.load_state().get("record_history", True) else None)
     finally:
         if not speech.finished:
             speech.finish()
@@ -590,6 +606,115 @@ def _decode_args(ffmpeg):
         "-f", "mp3", "-i", "pipe:0", "-f", "s16le", "-ar", str(EDGE_SAMPLE_RATE), "-ac", "1",
         "-flush_packets", "1", "pipe:1",
     ]
+
+
+def _decode_elevenlabs(audio, ffmpeg):
+    try:
+        args = _decode_args(ffmpeg)
+        result = subprocess.run(
+            [args[0], "-xerror", "-err_detect", "explode", *args[1:]], input=audio,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, **_quiet()
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise elevenlabs.Error("audio", "Could not decode ElevenLabs audio. Check FFmpeg and retry.") from None
+    if result.returncode or not result.stdout or len(result.stdout) % 2:
+        raise elevenlabs.Error("audio", "ElevenLabs returned invalid audio. Try again.")
+    return result.stdout
+
+
+def _save_elevenlabs_clip(path, pcm):
+    # A single atomic file keeps partially written or cancelled clips out of the cache.
+    temp = None
+    try:
+        path.parent.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
+            temp = pathlib.Path(file.name)
+            file.write(pcm)
+        temp.replace(path)
+        entries = sorted(path.parent.glob("*.pcm"), key=lambda entry: entry.stat().st_mtime, reverse=True)
+        for old in entries[CACHE_ENTRIES:]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _elevenlabs_sentence(line, voice, model, rate, ffmpeg, live):
+    cache = store.load_state().get("record_history", True)
+    key = json.dumps([voice, model, elevenlabs.FORMAT, "s16le/24000/mono", rate, line])
+    path = _cache_dir() / (hashlib.sha256(key.encode("utf-8")).hexdigest() + ".pcm")
+    if cache:
+        try:
+            pcm = path.read_bytes()
+            if pcm and len(pcm) % 2 == 0:
+                return pcm
+        except OSError:
+            pass
+    parts = []
+    voice_id = voice[len(elevenlabs.PREFIX):]
+    for part in elevenlabs.chunks(line, model):
+        if not live():
+            return None
+        audio = elevenlabs.synthesize(voice_id, part, model)
+        if not live():
+            return None
+        parts.append(_decode_elevenlabs(audio, ffmpeg))
+    pcm = b"".join(parts)
+    if not live():
+        return None
+    if cache:
+        # Serialize cache publication with Stop and Clear history.
+        try:
+            with store.state_lock():
+                if live() and store.load_state().get("record_history", True):
+                    _save_elevenlabs_clip(path, pcm)
+        except OSError:
+            pass
+    return pcm
+
+
+def _elevenlabs(speech, text, voice, rate, clip, ffmpeg, intro):
+    speech.engine = voice
+    if not elevenlabs.valid_id(voice[len(elevenlabs.PREFIX):]):
+        raise elevenlabs.Error("voice", "Select a valid ElevenLabs voice.")
+    elevenlabs.require_key()
+    if not ffmpeg:
+        raise elevenlabs.Error("decoder", "Install FFmpeg and put ffmpeg and ffplay on PATH.")
+    speech.sample_rate = EDGE_SAMPLE_RATE
+    speech.lines = sentences(text)
+    speech.expected = len(speech.lines)
+    model = store.load_state().get("elevenlabs_model")
+    if not elevenlabs.valid_id(model):
+        model = elevenlabs.MODEL
+
+    def live():
+        return not speech.cancelled and clip.live()
+
+    for line in speech.lines:
+        if not live():
+            return False
+        pcm = _elevenlabs_sentence(line, voice, model, rate, ffmpeg, live)
+        if not live() or pcm is None:
+            return False
+        if intro:
+            # Synthesize the reply first, so a failed read incurs no separate intro request.
+            # If the intro fails after the reply succeeds, keep the first playable sentence.
+            try:
+                speech.intro = _elevenlabs_sentence(intro, voice, model, rate, ffmpeg, live)
+            except elevenlabs.Error:
+                if live():
+                    speech.put(pcm)
+                raise
+            intro = ""
+        if not live():
+            return False
+        speech.put(pcm)
+    if live():
+        store.write_status("setup", {"phase": "ready", "voice": voice})
+    return True
 
 
 class _Decoder:

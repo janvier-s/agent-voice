@@ -66,8 +66,35 @@ The voice folder is `<Orca data>/plugins-data/janvier-s.agent-voice/voice`, unle
 | **Kokoro** | Yes, after download | 7 English | By sentence |
 | **System** | Yes | Your computer's own: macOS, Windows or eSpeak on Linux (tested on macOS only) | By sentence |
 | **Microsoft Edge** | No | 63 in 16 languages, 12 of them multilingual | Word by word |
+| **ElevenLabs** | No | Voices available to your API key | By sentence |
 
 Edge is a free online service that can slow down or refuse requests after heavy use. When it cannot start a reply, a local Piper voice reads it instead: one for that language where there is one, otherwise English.
+
+### ElevenLabs
+
+1. Create a restricted ElevenLabs key with **Voices read** and **Text to Speech** permissions. Give the Python process that performs readback access to `ELEVENLABS_API_KEY` in its environment. Start Orca from that environment if your Orca build forwards it to trusted workers. Start external agents and Stop hooks from an environment with the variable as well.
+2. In AgentVoice, choose **ElevenLabs (online)** in the engine selector and then choose a voice. If your key only has **Text to Speech** permission, enter the voice ID copied from ElevenLabs in the field shown after the catalog reports the missing permission.
+3. In **Settings**, choose an **ElevenLabs TTS model**. Multilingual v2 is the default. The choice applies to every ElevenLabs voice, including workspace voices, starting with the next read. **Refresh settings** reloads models, languages and voices from your account and reapplies your current filters.
+   - Use **Language** to browse voices tagged or verified in that language. **Only verified voices** narrows the list to entries verified for both the selected model and language. With **All languages**, a verified entry in any language supported by that model counts.
+   - The list updates as you change filters. Choose a voice to change the saved selection.
+4. Press **Try this voice** to hear two short Italian sentences. Each uncached sentence is sent separately and can consume credits, including during automatic readback. Highlighting advances by sentence. An overlong sentence may require several requests before its audio can play.
+
+Orca 1.4.316 on Linux passes a filtered environment to plugin workers. The terminal you used to start Orca and the terminals running external hooks can therefore have the key while the worker still reports it missing. On affected builds, use a Python launcher in the **AgentVoice voice folder**. The worker already looks for `.venv/bin/python` there. If that path is in use, create a separate voice folder or move the real Python environment elsewhere and have the launcher call its interpreter.
+
+For example, on a Linux desktop with Secret Service and `secret-tool`, store the key with `secret-tool store --label="AgentVoice ElevenLabs" service elevenlabs account agentvoice` and supply the key at its input prompt. Save this executable script as `<AgentVoice voice folder>/.venv/bin/python` and set its executable bit with `chmod 700`:
+
+```sh
+#!/bin/sh
+if [ -z "${ELEVENLABS_API_KEY:-}" ] && command -v secret-tool >/dev/null 2>&1; then
+  ELEVENLABS_API_KEY="$(secret-tool lookup service elevenlabs account agentvoice 2>/dev/null)"
+  export ELEVENLABS_API_KEY
+fi
+exec /usr/bin/python3 "$@"
+```
+
+Set the OpenCode add-on's `AGENT_VOICE_PYTHON` to this executable, or invoke the Stop hook through it, if the external process also starts without the variable. Run the same launcher with `<AgentVoice voice folder>/speak_response.py --elevenlabs-voices` to check the hook environment. It reports credential status and voice metadata without reading any text aloud. Use the launcher with a Python environment that contains `edge-tts` if you also use Edge.
+
+[Voice catalog](https://elevenlabs.io/docs/api-reference/voices/search) · [Text to Speech API](https://elevenlabs.io/docs/api-reference/text-to-speech/convert) · [Multilingual v2](https://elevenlabs.io/docs/overview/models#multilingual-v2)
 
 ## Keyboard shortcuts
 
@@ -126,10 +153,11 @@ Quiet mode does not change **Auto-read**, and it ends on time even with the pane
 
 Turn on **A different voice for each workspace** in Settings to know by ear which agent is talking. The first workspace keeps your main voice. Each other workspace gets its own when it first has a reply, and keeps it.
 
-- Voices are picked from your current engine and language, male and female in turn, those already downloaded first. If you have fewer than two besides the main one, the missing ones are downloaded (about 60 to 120 MB each) and the progress shows in the panel and the status bar.
+- Automatic picks use your current engine and language. For local voices, downloaded voices come first. Missing local models are downloaded (about 60 to 120 MB each). For ElevenLabs, picks come from the account catalog.
 - Pick another voice for any workspace in the list below the switch. Your choice is kept.
+- Changing a voice during playback applies to the next read. Speed and volume still apply during the current read.
 - Reading an entry from History uses its workspace's voice. Selected text uses the main voice.
-- When a voice is not available, the main voice reads instead.
+- When a voice is unavailable, AgentVoice can use the main voice. If either voice is ElevenLabs, fallback is limited to a main voice that runs offline.
 
 ### Workspace intro
 
@@ -184,10 +212,10 @@ The OpenCode add-on (`agent-voice.js` and `agent-voice.config.json`) speaks only
 
 ## Privacy
 
-- **Only Edge voices send your text anywhere.** They send the text being read to Microsoft's online speech service, and the panel says so when you pick one.
+- **Edge and ElevenLabs send the text being read** to their respective speech services. This includes automatic reads when enabled. ElevenLabs requires an API key and can consume credits.
 - **Piper, Kokoro and system voices speak on your computer.** The internet is used only to download them.
 - **History stays on your computer**: the last 60 prompts and replies, in the voice folder. Turn off **Save history** or press **Clear** at any time.
-- No tracking, no analytics, no account.
+- AgentVoice adds no tracking or analytics. The ElevenLabs integration uses your ElevenLabs account.
 
 ## Troubleshooting
 

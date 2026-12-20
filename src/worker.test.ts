@@ -73,10 +73,11 @@ test('worker state patches share the Python lock and preserve the latest reply h
   try {
     main.syncVoiceScripts(dir)
     writeFileSync(main.statePath(dir), JSON.stringify({ ...main.DEFAULT_STATE, last_hash: 'keep-me' }), 'utf8')
-    await main.writeVoiceState(dir, { enabled: false, opencode_integration: false, last_hash: 'stale-hash' } as never)
+    await main.writeVoiceState(dir, { enabled: false, opencode_integration: false, elevenlabs_model: 'eleven_v3', last_hash: 'stale-hash' } as never)
     const saved = main.readVoiceState(dir)
     assert.equal(saved.enabled, false)
     assert.equal(saved.opencode_integration, false)
+    assert.equal(saved.elevenlabs_model, 'eleven_v3')
     assert.equal(saved.last_hash, 'keep-me')
     assert.equal((await main.toggleVoiceState(dir, 'enabled')).enabled, true)
     const toggledBack = await main.toggleVoiceState(dir, 'enabled')
