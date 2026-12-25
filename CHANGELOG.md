@@ -2,6 +2,11 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.31.0
+
+- Added 11 curated US and UK English voices to **NeuTTS** (Sylvia, Celine, Maria, John, Phil, Mike for English US; Cori, Helen, Oliver, George, Arthur for English UK — 33 NeuTTS voices total), downloaded on demand from `janvier-s/agent-voice-models@neutts-en-voices-v1` with SHA-256 verification.
+- Removed the NeuTTS license notice banner from the voice picker.
+
 ## 1.30.0
 
 - Added **NeuTTS** (NeuTTS Mini 1) as a third offline local TTS engine with 22 built-in voices across 9 languages, word-by-word highlighting, Apple Neural Engine acceleration on Apple Silicon M2+, and zero-account first-use setup from `janvier-s/agent-voice-models`.
