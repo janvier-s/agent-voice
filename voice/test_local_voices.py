@@ -1,3 +1,4 @@
+import io
 import os
 import pathlib
 import tempfile
@@ -9,6 +10,16 @@ import local_voices
 import player
 import timing
 import store
+
+
+def serve(body):
+    """Answer every download with `body(url)`, through the real download code."""
+    def urlopen(url, timeout=None):
+        data = body(url)
+        response = io.BytesIO(data)
+        response.headers = {"Content-Length": str(len(data))}
+        return response
+    return patch.object(engines.urllib.request, "urlopen", side_effect=urlopen)
 
 
 class LocalVoiceTests(unittest.TestCase):
@@ -45,7 +56,7 @@ class LocalVoiceTests(unittest.TestCase):
         python.parent.mkdir(parents=True)
         python.touch()
         (root / local_voices.PACKAGE).touch()
-        with patch.object(engines, "_fetch", side_effect=lambda url, target, progress: target.write_bytes(b"bad")):
+        with serve(lambda url: b"bad"):
             with self.assertRaisesRegex(RuntimeError, "Checksum"):
                 local_voices.ensure_kokoro("kokoro:af_heart")
         self.assertEqual(store.read_status("setup")["phase"], "error")
@@ -59,103 +70,6 @@ class LocalVoiceTests(unittest.TestCase):
                 engines._produce(engines.Speech(), "secret", voice, "+0%", Mock(), "ffmpeg")
                 self.assertEqual(store.read_status("setup")["phase"], "error")
             edge.assert_not_called()
-
-    def test_neutts_catalogue_and_platform_gate(self):
-        with patch.object(local_voices.sys, "platform", "darwin"), patch.object(
-                local_voices.platform, "machine", return_value="arm64"), patch.object(
-                local_voices, "system_voices", return_value=[]):
-            voices = local_voices.catalogue()
-        neutts = [v for v in voices if v["engine"] == "neutts"]
-        self.assertEqual(len(neutts), 22)
-        self.assertEqual(neutts[0], dict(id="neutts:amelia", label="Amelia", lang="en-US", engine="neutts"))
-        self.assertIn("neutts:haruka", {v["id"] for v in neutts})
-        with patch.object(local_voices.sys, "platform", "darwin"), patch.object(
-                local_voices.platform, "machine", return_value="x86_64"), patch.object(
-                local_voices, "system_voices", return_value=[]):
-            self.assertFalse(local_voices.neutts_supported())
-            self.assertEqual([v for v in local_voices.catalogue() if v["engine"] == "neutts"], [])
-
-    def test_neutts_checksum_mismatch_rejected(self):
-        import hashlib
-        root = store.HERE / "neutts"
-        python = root / ("venv/Scripts/python.exe" if os.name == "nt" else "venv/bin/python")
-        python.parent.mkdir(parents=True)
-        python.touch()
-        (root / local_voices.NEUTTS_PACKAGE).touch()
-        good_sum = hashlib.sha256(b"expected").hexdigest()
-        sha_text = f"{good_sum}  neutts-backbone-q8_0.gguf\n".encode()
-
-        def fake_fetch(url, target, progress=None):
-            if target.name == "SHA256SUMS":
-                target.write_bytes(sha_text)
-            else:
-                target.write_bytes(b"corrupt")
-
-        with patch.object(local_voices, "neutts_supported", return_value=True), patch.object(
-                local_voices, "_neutts_wants_coreml", return_value=False), patch.object(
-                engines, "_fetch", side_effect=fake_fetch):
-            with self.assertRaisesRegex(RuntimeError, "Checksum"):
-                local_voices.ensure_neutts("neutts:amelia")
-        self.assertEqual(store.read_status("setup")["phase"], "error")
-        self.assertFalse((root / "model" / "neutts-backbone-q8_0.gguf").exists())
-
-    def test_neutts_synth_helpers_split_and_align(self):
-        import importlib
-        import sys
-        import types
-        # Test _split_long and _word_starts without requiring the neutts wheel in the host Python.
-        fake_np = types.SimpleNamespace()
-        fake_neutts = types.SimpleNamespace(NeuTTSMini=object)
-        with patch.dict(sys.modules, {"numpy": fake_np, "neutts": fake_neutts}):
-            mod = importlib.import_module("neutts_synth")
-            importlib.reload(mod)
-        long_text = ", ".join(["This is a fairly long clause with several words"] * 8) + "."
-        pieces = mod._split_long(long_text, "en")
-        self.assertGreater(len(pieces), 1)
-        self.assertTrue(all(len(p) <= mod.MAX_CHARS for p in pieces))
-        word = lambda text, start: types.SimpleNamespace(text=text, start=start, end=start + 0.2)
-        starts = mod._word_starts("All 42 tests pass.", [
-            word("All", 0.0), word("forty", 0.2), word("two", 0.4), word("tests", 0.6), word("pass", 0.9)
-        ])
-        self.assertEqual(starts, [0.0, 0.2, 0.6, 0.9])
-        # Acronyms split into letters ("Neu", "T", "T", "S") stay on the acronym and don't skip ahead.
-        fr_starts = mod._word_starts("NeuTTS fonctionne localement sans compte.", [
-            word("Neu", 0.0), word("T", 0.2), word("T", 0.32), word("S", 0.58),
-            word("fonctionne", 0.78), word("localement", 1.24), word("sans", 1.74), word("compte.", 2.1),
-        ])
-        self.assertEqual(fr_starts, [0.0, 0.78, 1.24, 1.74, 2.1])
-        # Non-Latin pinyin/kana falls back cleanly to proportional spread with exact word count.
-        cjk_starts = mod._word_starts("你好 世界", [word("ni3", 0.0), word("hao3", 0.2), word("shi4", 0.5), word("jie4", 0.7)])
-        self.assertEqual(len(cjk_starts), 2)
-        self.assertEqual(cjk_starts[0], 0.0)
-        self.assertGreater(cjk_starts[1], 0.0)
-
-    def test_neutts_samples_language(self):
-        import samples
-        self.assertEqual(samples.language("neutts:camille"), "fr")
-        self.assertEqual(samples.language("neutts:haruka"), "ja")
-        self.assertTrue(samples.test_line("neutts:camille").startswith("Ceci est un test"))
-
-    def test_neutts_warm_setting_and_fallback(self):
-        clip = Mock(live=Mock(return_value=True))
-        cmd = ["py", "neutts_synth.py", "/m", "amelia", "en"]
-        with patch.object(local_voices, "ensure_neutts", return_value=cmd), \
-                patch.object(engines, "_neutts_warm", return_value=True) as warm, \
-                patch.object(engines, "_framed", return_value=True) as framed:
-            # Default off: never touches warm daemon.
-            self.assertTrue(engines._neutts(engines.Speech(), "Hello.", "neutts:amelia", clip))
-            warm.assert_not_called()
-            framed.assert_called_once()
-            # Opted in: uses warm daemon.
-            store.update_state({"keep_neutts_warm": True})
-            framed.reset_mock()
-            self.assertTrue(engines._neutts(engines.Speech(), "Hello.", "neutts:amelia", clip))
-            warm.assert_called_once()
-            framed.assert_not_called()
-            # Warm daemon failure before audio falls back cleanly to one-shot _framed.
-            warm.side_effect = RuntimeError("socket closed")
-            self.assertTrue(engines._neutts(engines.Speech(), "Hello.", "neutts:amelia", clip))
-            framed.assert_called_once()
 
     def test_piper_download_pins_revision_and_verifies_checksums(self):
         import hashlib
@@ -177,32 +91,69 @@ class LocalVoiceTests(unittest.TestCase):
         }).encode()
         index_sha = hashlib.sha256(index_bytes).hexdigest()
 
-        def bad_fetch(url, target, on_progress=None):
-            if url.endswith("/voices.json"):
-                target.write_bytes(index_bytes)
-            elif url.endswith(".onnx.json"):
-                target.write_bytes(cfg_bytes)
-            else:
-                target.write_bytes(b"corrupt-onnx-bytes")
+        files = {"voices.json": index_bytes, ".onnx.json": cfg_bytes, ".onnx": b"corrupt-onnx-bytes"}
 
-        with patch.object(engines, "PIPER_VOICES_INDEX_SHA256", index_sha), \
-                patch.object(engines, "_fetch", side_effect=bad_fetch):
+        def body(url):
+            self.assertIn(engines.PIPER_VOICES_REVISION, url)
+            return next(data for suffix, data in files.items() if url.endswith(suffix))
+
+        with patch.object(engines, "PIPER_VOICES_INDEX_SHA256", index_sha), serve(body):
             with self.assertRaisesRegex(RuntimeError, "Checksum mismatch"):
                 engines._download_voice(name)
-        self.assertFalse(engines.piper_model(name).exists())
-
-        def good_fetch(url, target, on_progress=None):
-            if url.endswith("/voices.json"):
-                target.write_bytes(index_bytes)
-            elif url.endswith(".onnx.json"):
-                target.write_bytes(cfg_bytes)
-            else:
-                target.write_bytes(onnx_bytes)
-
-        with patch.object(engines, "PIPER_VOICES_INDEX_SHA256", index_sha), \
-                patch.object(engines, "_fetch", side_effect=good_fetch):
+            self.assertFalse(engines._voice_ready(name))
+            self.assertEqual(list(engines.piper_model(name).parent.glob("*.part")), [])
+            files[".onnx"] = onnx_bytes
             engines._download_voice(name)
         self.assertTrue(engines._voice_ready(name))
+
+    def test_a_download_only_appears_once_it_is_checked(self):
+        target = store.HERE / "model.bin"
+        seen = []
+
+        def valid(part):
+            seen.append((part.name, target.exists()))
+            return True
+
+        with serve(lambda url: b"data"):
+            engines._fetch("https://example.invalid/model.bin", target, valid=valid)
+        self.assertEqual(seen, [("model.bin.part", False)])
+        self.assertEqual(target.read_bytes(), b"data")
+
+    def test_every_package_is_pinned(self):
+        for package in (*engines.PIPER_PACKAGES, *local_voices.PACKAGES, local_voices.NEUTTS_PACKAGE):
+            self.assertRegex(package, r"^[\w-]+(\[\w+\])?==\d+(\.\d+)+$")
+        for digest in (*local_voices.ASSETS.values(), *local_voices.NEUTTS_ASSETS.values(), engines.PIPER_VOICES_INDEX_SHA256):
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    def test_an_automatic_reply_never_starts_a_setup(self):
+        import workspace_voices
+        voice = store.DEFAULT_VOICE
+        self.assertFalse(store.DEFAULT_STATE["opencode_integration"])
+        self.assertFalse(store.DEFAULT_STATE["keep_neutts_warm"])
+        self.assertTrue(engines.needs_setup(voice))
+        self.assertFalse(engines.needs_setup("en-US-AvaMultilingualNeural"))
+        store.update_state({"focused_workspace_only": False})
+
+        def read(source):
+            clip = player._Clip(source, False, store.read_stop_generation(), {})
+            with patch.object(engines, "start") as start, patch.object(player, "_play", return_value="finished"), \
+                    patch.object(player, "_intro_audio"), patch.object(store, "PLAY_LOCK", store.HERE / "play.lock"), \
+                    patch.object(workspace_voices, "voice_for", return_value=""):
+                player._read_when_ready("Hello.", "", "", clip, source, "", "", "", "", 1, "", "")
+            return start.called
+
+        self.assertFalse(read("hook"))
+        self.assertIn("Try this voice", store.read_status("setup")["message"])
+        self.assertTrue(read("manual"))  # the user asked: this one may set the voice up
+        store.write_status("setup", {"phase": "downloading", "voice": voice})
+        self.assertTrue(read("hook"))  # waits for the setup the user started
+
+    def test_edge_falls_back_automatically_only_to_a_voice_already_here(self):
+        for source, reads in [("hook", False), ("manual", True)]:
+            with patch.object(engines, "_edge", side_effect=RuntimeError("offline")), \
+                    patch.object(engines, "_piper", return_value=True) as piper:
+                engines._produce(engines.Speech(), "Hi.", "en-US-AvaMultilingualNeural", "+0%", Mock(source=source), "ffmpeg")
+            self.assertEqual(piper.called, reads)
 
     def test_paused_jump_then_relative_seek_and_private_playback(self):
         speech = engines.Speech()

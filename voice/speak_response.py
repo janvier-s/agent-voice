@@ -31,6 +31,8 @@ Modes:
   --prepare-voice ID     Install and download one local voice, like --prepare.
   --prepare              Install Piper and the selected local voice now, so the first read
                          does not wait for the download. Does nothing for online voices.
+  --warm-neutts          Load the "Keep NeuTTS warm" helper now, when the voice is a NeuTTS one.
+  --stop-neutts-daemon   Stop that helper (the setting was turned off, or before uninstalling).
 """
 import argparse
 import hashlib
@@ -207,8 +209,6 @@ def write_state_mode():
         raise ValueError("State payload must be a JSON object")
     data.pop("last_hash", None)
     store.update_state(data)
-    if data.get("keep_neutts_warm") is False:
-        engines.local_voices.stop_neutts_daemon()
 
 
 def _missing_voices():
@@ -504,9 +504,7 @@ def main():
         elif args.warm_neutts:
             voice = str(store.load_state().get("voice") or "")
             if voice.startswith("neutts:"):
-                cmd = engines.local_voices.ensure_neutts(voice)
-                sock, _ = engines.local_voices.connect_neutts_daemon(cmd[0], cmd[1], cmd[2])
-                sock.close()
+                engines.local_voices.warm_neutts(voice)
         elif args.transcript:
             print(json.dumps(entry_transcript(args.transcript), ensure_ascii=False))
         elif args.speak_history:

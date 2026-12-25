@@ -26,9 +26,9 @@
 
 - Orca 1.4.300 or later
 - Python 3, plus `ffplay` and `ffmpeg` (FFmpeg) on your `PATH`
-- For Piper: [uv](https://docs.astral.sh/uv/) or Python 3.10 to 3.14
+- For Piper: [uv](https://docs.astral.sh/uv/) or Python 3.11 to 3.14
 - For Kokoro: uv or Python 3.12
-- For NeuTTS: uv or Python 3.10+ (Apple Silicon on macOS, or 64-bit Linux/Windows)
+- For NeuTTS: uv or Python 3.11 to 3.14 (Apple Silicon with macOS 13 or newer, or 64-bit Linux/Windows)
 - For Edge voices: the `edge-tts` Python package
 - For OpenCode readback: OpenCode 1.18.29 or later, or OpenCode 2
 
@@ -38,7 +38,7 @@ Piper, Kokoro and NeuTTS install themselves the first time you pick one of their
 
 1. Run `orca plugin install janvier-s/agent-voice` and approve it when Orca asks. It runs a local worker, so it needs your approval. A path to a local checkout works too.
 2. [Connect your agents](#connect-your-agents). OpenCode can be enabled in **Settings → General**.
-3. Open **AgentVoice** in the right sidebar and press **Last reply here** to hear the latest reply from the current workspace. The default Piper voice downloads once (about 60 to 120 MB).
+3. Open **AgentVoice** in the right sidebar and press **Last reply here** to hear the latest reply from the current workspace. The default Piper voice downloads once (about 60 to 120 MB). Automatic replies are read once it is there.
 4. Leave **Auto-read** on, at the top right of the panel, to hear new replies as they arrive.
 
 ## Connect your agents
@@ -189,7 +189,7 @@ The OpenCode add-on (`agent-voice.js` and `agent-voice.config.json`) speaks only
 ## Privacy
 
 - **Only Edge voices send your text anywhere.** They send the text being read to Microsoft's online speech service, and the panel says so when you pick one.
-- **Piper, Kokoro and system voices speak on your computer.** The internet is used to fetch Piper catalog metadata and download voice models.
+- **Piper, Kokoro, NeuTTS and system voices speak on your computer.** NeuTTS's own usage reports are turned off. The internet is used to fetch Piper catalog metadata and download voice models.
 - **History stays on your computer**: the last 60 prompts and replies, in the voice folder. Turn off **Save history** or press **Clear** at any time.
 - No tracking, no analytics, no account.
 
@@ -227,7 +227,7 @@ See [CHANGELOG.md](CHANGELOG.md) for what changed and [docs/marketing](docs/mark
 - Panel icons from [Lucide](https://lucide.dev) (ISC License, Copyright (c) Lucide Contributors), inlined in `panel/icons.ts`.
 - Language flags from [circle-flags](https://github.com/HatScripts/circle-flags) (MIT License, Copyright (c) HatScripts), inlined in `panel/flags.ts`.
 - The AgentVoice logo is derived from the Lucide [bot](https://lucide.dev/icons/bot) and [speech](https://lucide.dev/icons/speech) icons (ISC License, Copyright (c) 2026 Lucide Icons and Contributors). See [LICENSE-lucide.txt](docs/marketing/logo/LICENSE-lucide.txt).
-- Voices by [Piper](https://github.com/OHF-Voice/piper1-gpl) and [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), and online through [edge-tts](https://github.com/rany2/edge-tts).
+- Voices by [Piper](https://github.com/OHF-Voice/piper1-gpl), [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) and [NeuTTS](https://huggingface.co/neuphonic/neutts-mini-1) (NeuTTS Open License 1.1, downloaded with the model), and online through [edge-tts](https://github.com/rany2/edge-tts).
 
 ## License
 

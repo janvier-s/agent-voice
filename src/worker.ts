@@ -4,7 +4,7 @@ import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type QuietMode, type SpeakResult, type VoiceStatus } from './protocol'
-import { engineOf, isQuiet, quietLabel } from './panel-model'
+import { engineOf, isQuiet, needsPreparing, quietLabel } from './panel-model'
 import { PIPER_PREFIX, RATES, VOICES, DEFAULT_VOICE, isLocal, voiceLang } from './voices'
 import { autoPool } from './workspace-voices'
 import {
@@ -311,6 +311,11 @@ async function speak(voiceDir: string, args: string[], fallback: string): Promis
   }
 }
 
+/** Ends the "Keep NeuTTS warm" helper. Longer than usual: it may be waiting for one that is starting. */
+async function stopNeuttsHelper(voiceDir: string): Promise<void> {
+  await runSpeakScript(voiceDir, ['--stop-neutts-daemon'], { timeoutMs: 15_000 }).catch(() => undefined)
+}
+
 /**
  * Keeps Orca settings and `.voice-state` in step. The file is the source of truth for the
  * Python hooks and the voice.py CLI; settings drive the panel. Each run compares both sides
@@ -356,15 +361,15 @@ class StateSync {
         return { ok: false, message: 'The voice folder changed. Retry cleanup after settings sync.' }
       }
       const failures: string[] = []
-      const disabled = { enabled: false, opencode_integration: false }
+      const disabled = { enabled: false, opencode_integration: false, keep_neutts_warm: false }
       try {
         await writeVoiceState(dir, disabled)
         const state = readVoiceState(dir)
-        if (state.enabled || state.opencode_integration) throw new Error('Settings did not persist')
+        if (state.enabled || state.opencode_integration || state.keep_neutts_warm) throw new Error('Settings did not persist')
       } catch {
         failures.push('Could not disable readback and OpenCode in the voice folder.')
       }
-      for (const key of ['enabled', 'opencodeIntegration']) {
+      for (const key of ['enabled', 'opencodeIntegration', 'keepNeuttsWarm']) {
         try {
           await this.orca.settings.set(key, false)
           if (await this.orca.settings.get(key) !== false) throw new Error('Setting did not persist')
@@ -377,7 +382,7 @@ class StateSync {
       } catch {
         failures.push('Could not confirm playback stopped.')
       }
-      await runSpeakScript(dir, ['--stop-neutts-daemon']).catch(() => {})
+      await stopNeuttsHelper(dir)
       if (failures.length) {
         return { ok: false, message: `Partial cleanup. ${failures.join(' ')} OpenCode files retained. Retry cleanup. ${restart}` }
       }
@@ -458,7 +463,7 @@ class StateSync {
     if (previous && sameSynced(previous, next)) return
     this.applied = next
     if (!next.enabled && (previous?.enabled ?? true)) await stopPlayback(this.voiceDir, 'readback turned off').catch(() => false)
-    if (previous !== null && (isLocal(next.voice) || next.voice.startsWith('kokoro:') || next.voice.startsWith('neutts:')) && next.voice !== previous.voice) {
+    if (previous !== null && needsPreparing(next.voice) && next.voice !== previous.voice) {
       // Install the runtime and download the voice when the user picks it, never on activation.
       feed?.pickVoice(next.voice)
       void runSpeakScript(this.voiceDir, ['--prepare'], { timeoutMs: 15 * 60_000 }).catch((err) =>
@@ -466,24 +471,25 @@ class StateSync {
       )
     }
     if (previous?.keep_neutts_warm && !next.keep_neutts_warm) {
-      void runSpeakScript(this.voiceDir, ['--stop-neutts-daemon']).catch(() => {})
-    } else if (previous !== null && !previous.keep_neutts_warm && next.keep_neutts_warm && next.voice.startsWith('neutts:')) {
+      void stopNeuttsHelper(this.voiceDir)
+    } else if (previous && !previous.keep_neutts_warm && next.keep_neutts_warm && next.voice.startsWith('neutts:')) {
       void runSpeakScript(this.voiceDir, ['--warm-neutts'], { timeoutMs: 15 * 60_000 }).catch((err) =>
         this.orca.log(`NeuTTS warm-up error: ${String(err)}`)
       )
     }
     await refreshStatusBar(this.orca, next)
     feed?.nudge()
-    voicesByWorkspace?.nudge()
+    voicesByWorkspace?.nudge(previous !== null)
     if (next.opencode_integration) {
       try {
         syncOpenCodeIntegration(this.voiceDir, true)
       } catch (err) {
         this.orca.log(`OpenCode integration sync error: ${String(err)}`)
       }
-    } else if (previous?.opencode_integration) {
+    } else if (previous === null || previous.opencode_integration) {
+      // Also on startup: the setting may have been turned off while the plugin was not running.
       const removed = removeOpenCodeIntegration(this.voiceDir)
-      if (!removed.ok) this.orca.log(`OpenCode integration removal error: ${removed.message}`)
+      if (!removed.ok && previous) this.orca.log(`OpenCode integration removal error: ${removed.message}`)
     }
     // The focused workspace mutes other workspaces, and spares it the spoken workspace intro.
     const focusNeeded = (state: SyncedState | null | undefined) => !!state && (state.focused_workspace_only || state.announce_workspace)
@@ -705,6 +711,8 @@ class ActivityFeed {
 /**
  * Tells the Python side which workspaces Orca has and which voices it may give them, and downloads
  * voices a workspace was given. Until one is there, its workspace is read with the main voice.
+ * Starting the plugin downloads nothing: that waits for a settings change, a voice picked for a
+ * workspace, or a workspace that was not there at the start.
  */
 class WorkspaceVoices {
   private sent = ''
@@ -712,6 +720,9 @@ class WorkspaceVoices {
   private waiting = false
   private stopped = false
   private readonly tried = new Set<string>()
+  private mayDownload = false
+  private missing: unknown = null
+  private atStart: Set<string> | null = null // workspace paths of the first list
 
   constructor(
     private readonly orca: OrcaWorkerApi,
@@ -721,8 +732,10 @@ class WorkspaceVoices {
     private readonly disabled: () => readonly string[]
   ) {}
 
-  /** Something it depends on may have changed. Calls that come together run once. */
-  nudge(): void {
+  /** Something it depends on may have changed. Calls that come together run once. `byUser`: the
+   * user changed a setting, so the voices workspaces now need may be downloaded. */
+  nudge(byUser = false): void {
+    if (byUser) this.mayDownload = true
     if (this.waiting || this.stopped || !this.state()?.workspace_voices) return
     this.waiting = true
     void this.serial(async () => {
@@ -761,6 +774,10 @@ class WorkspaceVoices {
     const dir = this.dir()
     const list = await this.orca.host.call('workspace.list', { includeStatus: false }).catch(() => null)
     const roots = list?.workspaces.filter((w) => w.path && (!w.hostId || w.hostId === 'local')).map((w) => ({ id: w.id, path: w.path, name: w.name }))
+    if (roots) {
+      this.atStart ??= new Set(roots.map((w) => w.path))
+      if (roots.some((w) => !this.atStart?.has(w.path))) this.mayDownload = true
+    }
     // The first workspace keeps the main voice, so the one in focus comes first in a new list.
     const context = readWorkspaceVoices(dir)?.length ? null : await this.orca.host.call('workspace.readContext', {}).catch(() => null)
     const focused = roots?.find((w) => w.id === context?.workspaceId)?.path
@@ -771,11 +788,14 @@ class WorkspaceVoices {
       pool: autoPool(state.voice, this.extras(), (voice) => voiceDownloaded(dir, voice), this.disabled()),
       seen: [...new Set([focused ?? '', ...recent])].filter(Boolean)
     })
-    if (this.stopped || dir !== this.dir() || this.sent === dir + input) return
-    const result = await runSpeakScript(dir, ['--sync-workspaces'], { input })
-    if (result.code !== 0) throw new Error('The voice list was not saved')
-    this.sent = dir + input
-    this.download((JSON.parse(result.stdout) as { missing?: unknown }).missing)
+    if (this.stopped || dir !== this.dir()) return
+    if (this.sent !== dir + input) {
+      const result = await runSpeakScript(dir, ['--sync-workspaces'], { input })
+      if (result.code !== 0) throw new Error('The voice list was not saved')
+      this.sent = dir + input
+      this.missing = (JSON.parse(result.stdout) as { missing?: unknown }).missing
+    }
+    if (this.mayDownload) this.download(this.missing)
   }
 
   /** One at a time (Python holds a lock), with progress in the panel and the status bar. */
@@ -1270,6 +1290,7 @@ export function deactivate(): void {
   // Nothing reports visibility once the worker is gone: never leave automatic reading paused.
   const dir = active?.dir
   if (panel && !panel.visible && dir) void releaseHidden(dir)
+  if (active?.current?.keep_neutts_warm && dir) void stopNeuttsHelper(dir)
   stopCapture?.()
   stopCapture = null
   active?.dispose()

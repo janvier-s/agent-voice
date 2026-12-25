@@ -314,7 +314,7 @@
       {
         "key": "keepNeuttsWarm",
         "title": "Keep NeuTTS warm",
-        "description": "Keep NeuTTS loaded in memory between replies for faster startup (~220 MB RAM while active; sleeps after 10 minutes idle).",
+        "description": "Keep NeuTTS loaded in memory between replies for faster startup (about 300 MB of memory; stops after 10 minutes without a read).",
         "type": "boolean",
         "default": false
       },

@@ -37,7 +37,7 @@ PIPER_ID = re.compile(r"[a-z]{2,3}_[A-Z]{2}-[A-Za-z0-9_]+-(?:x_low|low|medium|hi
 IDLE_TIMEOUT = 20  # seconds without anything from Edge before giving up
 EDGE_SAMPLE_RATE = 24_000
 CACHE_ENTRIES = 40
-PIPER_PYTHON_VERSIONS = ("3.13", "3.12", "3.11", "3.14", "3.10")
+PYTHON_VERSIONS = ("3.13", "3.12", "3.11", "3.14")  # onnx 1.24 needs 3.11 or newer
 
 # Local voice used when Edge fails before sending audio, by language.
 PIPER_FALLBACK = {
@@ -189,11 +189,9 @@ def sentences(text):
     return result
 
 
-def available(voice):
-    """True when `voice` can read now, without installing or downloading anything."""
+def installed(voice):
+    """True when the runtime and files of `voice` are on this computer (Edge needs only its package)."""
     voice = str(voice or "")
-    if is_disabled(voice):
-        return False
     if voice.startswith("kokoro:"):
         return voice[7:] in local_voices.VOICES and local_voices.kokoro_installed()
     if voice.startswith("neutts:"):
@@ -206,6 +204,24 @@ def available(voice):
     if is_piper(voice):
         return piper_python().is_file() and _voice_ready(voice[len(PIPER_PREFIX):])
     return bool(voice) and importlib.util.find_spec("edge_tts") is not None
+
+
+def available(voice):
+    """True when `voice` can read now, without installing or downloading anything."""
+    return not is_disabled(voice) and installed(voice)
+
+
+def needs_setup(voice):
+    """True when reading with `voice` would start an install or download the user has not asked for.
+    Only picking a voice, a test or a read the user starts may do that, never an automatic reply.
+    While a setup is already running, a reply waits for it instead."""
+    if not str(voice).startswith((PIPER_PREFIX, "kokoro:", "neutts:")) or installed(voice):
+        return False
+    return store.read_status("setup").get("phase") not in ("installing", "downloading")
+
+
+def _must_ask(voice, clip):
+    return getattr(clip, "source", "") in store.AUTOMATIC and needs_setup(voice)
 
 
 def prepare(voice):
@@ -271,13 +287,16 @@ def _produce(speech, text, voice, rate, clip, ffmpeg, fallback=""):
                 if is_disabled(local):
                     raise RuntimeError(f"Edge TTS is unreachable and the offline voice {local} is turned off "
                                        "in Settings > Voice library. Turn it back on to read offline.") from exc
+                if _must_ask(local, clip):
+                    raise RuntimeError(f"Edge TTS is unreachable and the offline voice {local} is not downloaded. "
+                                       "Pick it once in the voice menu to read offline.") from exc
                 store.log_error(f"Edge TTS failed for {voice}; reading with {local} instead", exc)
                 done = _piper(speech, text, local, rate, clip)
         if not done:
             outcome = "cancelled"
     except Exception as exc:
         outcome = f"failed ({type(exc).__name__})"
-        if fallback and not speech.count and clip.live() and not is_disabled(fallback):
+        if fallback and not speech.count and clip.live() and not is_disabled(fallback) and not _must_ask(fallback, clip):
             store.log_error(f"{voice} failed; reading with the main voice {fallback} instead", exc)
             speech.lines = []
             # The player changes the speed of system and NeuTTS voices itself, so do not apply it twice.
@@ -376,8 +395,8 @@ def _find_uv():
 
 
 def _find_python():
-    """A Python that onnxruntime supports, as a command list; [] if none."""
-    for version in PIPER_PYTHON_VERSIONS:
+    """A Python that the local engines support, as a command list; [] if none."""
+    for version in PYTHON_VERSIONS:
         if os.name == "nt":
             if shutil.which("py") and subprocess.run(
                 ["py", f"-{version}", "-c", ""], capture_output=True, **_quiet()
@@ -389,6 +408,26 @@ def _find_python():
             if path and pathlib.Path(path).is_file():
                 return [path]
     return []
+
+
+def pip_install(python):
+    """The command that installs packages into the environment of `python`."""
+    uv = _find_uv()
+    return [uv, "pip", "install", "--python", str(python)] if uv else [str(python), "-m", "pip", "install", "-q"]
+
+
+def create_runtime(env, python, packages, label, version="3.12"):
+    """Create the isolated environment `env` and install the pinned `packages` of an engine in it."""
+    uv = _find_uv()
+    if uv:
+        venv = [uv, "venv", "--allow-existing", "--python", version]
+    else:
+        base = _find_python()
+        if not base:
+            raise RuntimeError(f"{label} needs uv or Python 3.11 to 3.14 to install, and neither was found")
+        venv = [*base, "-m", "venv"]
+    _run([*venv, str(env)], f"Creating the {label} environment")
+    _run([*pip_install(python), *packages], f"Installing {label}")
 
 
 # Pinned versions: alignment extra adds `onnx`, which lets Piper report phoneme timings.
@@ -413,11 +452,7 @@ def add_alignments_later():
 
     def install():
         try:
-            uv = _find_uv()
-            if uv:
-                _run([uv, "pip", "install", "--python", str(piper_python()), *PIPER_PACKAGES], "Adding Piper alignments")
-            else:
-                _run([str(piper_python()), "-m", "pip", "install", "-q", *PIPER_PACKAGES], "Adding Piper alignments")
+            _run([*pip_install(piper_python()), *PIPER_PACKAGES], "Adding Piper alignments")
             store.log_event("Piper word timing installed (onnx)")
         except Exception as exc:
             store.log_error("Could not add Piper word timing; reading continues without it", exc)
@@ -431,16 +466,7 @@ def _install_runtime():
     started = time.monotonic()
     shutil.rmtree(venv, ignore_errors=True)
     try:
-        uv = _find_uv()
-        if uv:
-            _run([uv, "venv", "--python", PIPER_PYTHON_VERSIONS[0], str(venv)], "Creating the Piper environment")
-            _run([uv, "pip", "install", "--python", str(piper_python()), *PIPER_PACKAGES], "Installing piper-tts")
-        else:
-            python = _find_python()
-            if not python:
-                raise RuntimeError("Piper needs uv or Python 3.10-3.14 to install, and neither was found")
-            _run([*python, "-m", "venv", str(venv)], "Creating the Piper environment")
-            _run([str(piper_python()), "-m", "pip", "install", "-q", *PIPER_PACKAGES], "Installing piper-tts")
+        create_runtime(venv, piper_python(), PIPER_PACKAGES, "Piper", PYTHON_VERSIONS[0])
     except Exception:
         shutil.rmtree(venv, ignore_errors=True)  # retry from scratch next time
         raise
@@ -472,52 +498,52 @@ def _piper_voices_index():
     """Cached rhasspy/piper-voices voices.json at PIPER_VOICES_REVISION, verified by SHA-256."""
     index = piper_dir() / f"voices-{PIPER_VOICES_REVISION[:12]}.json"
     if not local_voices.verified(index, PIPER_VOICES_INDEX_SHA256):
-        index.parent.mkdir(parents=True, exist_ok=True)
-        _fetch(f"{PIPER_VOICES_URL}/voices.json", index)
-        if not local_voices.verified(index, PIPER_VOICES_INDEX_SHA256):
-            index.unlink(missing_ok=True)
-            raise RuntimeError("Checksum mismatch for Piper voices.json. Check your network and retry")
+        _fetch(f"{PIPER_VOICES_URL}/voices.json", index,
+               valid=lambda path: local_voices.verified(path, PIPER_VOICES_INDEX_SHA256))
     return json.loads(index.read_text(encoding="utf-8"))
 
 
-def _verify_piper_file(path, relpath, entry):
-    files = entry.get("files") if isinstance(entry, dict) else None
-    meta = files.get(relpath) if isinstance(files, dict) else None
-    expected_md5 = meta.get("md5_digest") if isinstance(meta, dict) else None
-    expected_size = meta.get("size_bytes") if isinstance(meta, dict) else None
-    if not expected_md5 or not isinstance(expected_md5, str):
+def _fetch_voice_file(name, suffix, entry, target, on_progress=None):
+    """Download one file of a Piper voice, checked against its size and digest in the pinned index."""
+    relpath = _voice_relpath(name, suffix)
+    meta = entry["files"].get(relpath)
+    if not meta:
         raise RuntimeError(f"Piper voice file {relpath} is not listed in the pinned catalog")
-    if (expected_size is not None and path.stat().st_size != expected_size) or _file_md5(path) != expected_md5:
-        path.unlink(missing_ok=True)
-        raise RuntimeError(f"Checksum mismatch for {path.name}. Check your network and retry")
+    _fetch(_voice_url(name, suffix), target, on_progress,
+           lambda path: path.stat().st_size == meta["size_bytes"] and _file_md5(path) == meta["md5_digest"])
 
 
-def _fetch(url, target, on_progress=None):
-    """Download to `target` through a .part file, reporting progress from 0 to 1."""
+def _fetch(url, target, on_progress=None, valid=None):
+    """Download to `target` through a .part file, reporting progress from 0 to 1. `target` only
+    appears once `valid(part)` accepts the content, so a file in place is always a checked one."""
+    target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(target.name + ".part")
-    with urllib.request.urlopen(url, timeout=30) as response, open(part, "wb") as out:
-        total = int(response.headers.get("Content-Length") or 0)
-        done = 0
-        last = 0.0
-        while True:
-            chunk = response.read(256 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
-            done += len(chunk)
-            if on_progress and total and time.monotonic() - last > 0.25:
-                last = time.monotonic()
-                on_progress(done / total)
-    os.replace(part, target)
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response, open(part, "wb") as out:
+            total = int(response.headers.get("Content-Length") or 0)
+            done = 0
+            last = 0.0
+            while True:
+                chunk = response.read(256 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                done += len(chunk)
+                if on_progress and total and time.monotonic() - last > 0.25:
+                    last = time.monotonic()
+                    on_progress(done / total)
+        if valid and not valid(part):
+            raise RuntimeError(f"Checksum mismatch for {target.name}. Check your network and retry")
+        os.replace(part, target)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def _download_voice(name):
     store.log_event(f"downloading Piper voice {name} (first use only)")
     started = time.monotonic()
     model = piper_model(name)
-    model.parent.mkdir(parents=True, exist_ok=True)
-    index = _piper_voices_index()
-    entry = index.get(name)
+    entry = _piper_voices_index().get(name)
     if not isinstance(entry, dict):
         raise ValueError(f"{name!r} is not in the pinned Piper voice catalog")
 
@@ -525,13 +551,8 @@ def _download_voice(name):
         store.write_status("setup", {"phase": "downloading", "voice": PIPER_PREFIX + name, "progress": round(fraction, 3)})
 
     progress(0.0)
-    config_path = model.with_suffix(".onnx.json")
-    _fetch(_voice_url(name, ".onnx.json"), config_path)
-    _verify_piper_file(config_path, _voice_relpath(name, ".onnx.json"), entry)
-    _fetch(_voice_url(name, ".onnx"), model, progress)
-    _verify_piper_file(model, _voice_relpath(name, ".onnx"), entry)
-    if not _voice_ready(name):
-        raise RuntimeError(f"Piper voice {name} did not download; check the name")
+    _fetch_voice_file(name, ".onnx.json", entry, model.with_suffix(".onnx.json"))
+    _fetch_voice_file(name, ".onnx", entry, model, progress)
     store.log_event(f"Piper voice {name} downloaded in {time.monotonic() - started:.0f}s")
 
 
@@ -576,19 +597,25 @@ def _piper(speech, text, voice, rate, clip):
     except OSError:
         pass
     prune_voices(keep=name)
-    add_alignments_later()
+    if getattr(clip, "source", "") not in store.AUTOMATIC:  # an automatic reply installs nothing
+        add_alignments_later()
     script = pathlib.Path(__file__).resolve().with_name("piper_synth.py")
     length_scale = 1.0 / rate_multiplier(rate)
     return _framed(speech, text, [str(piper_python()), str(script), str(model), f"{length_scale:.4f}"], clip)
 
 
-def _read_framed_stream(speech, stream, clip):
-    """Read framed JSON header + (PCM, word timings) pairs from a binary stream."""
+def _read_header(speech, stream):
+    """Read the JSON header line of a framed stream."""
     header = stream.readline()
     if not header:
         raise RuntimeError(f"{speech.engine} did not start")
     info = json.loads(header)
     speech.sample_rate = int(info["sample_rate"])
+    return info
+
+
+def _read_sentences(speech, stream, info, clip):
+    """Read the (PCM, word timings) frames after the header. False when the clip was cancelled."""
     while True:
         head = _read_exact(stream, 4)
         if not head:
@@ -601,40 +628,24 @@ def _read_framed_stream(speech, stream, clip):
         if not clip.live():
             return False
         speech.put(pcm, words)
+    if speech.count != len(speech.lines):
+        raise RuntimeError(f"{speech.engine} returned incomplete speech")
     return True
 
 
 def _neutts_warm(speech, text, command, clip):
-    """Synthesize via the persistent warm NeuTTS helper socket."""
+    """Read through the warm NeuTTS helper instead of a new process."""
     python, script, model_dir, speaker, lang = command
     speech.lines = sentences(text)
     speech.expected = len(speech.lines)
     sock, token = local_voices.connect_neutts_daemon(python, script, model_dir)
-    try:
-        sock.settimeout(None)
-        payload = json.dumps({
-            "token": token,
-            "cmd": "synth",
-            "speaker": speaker,
-            "lang": lang,
-            "lines": speech.lines,
-        }).encode("utf-8") + b"\n"
-        sock.sendall(payload)
-        reader = sock.makefile("rb")
-        try:
-            ok = _read_framed_stream(speech, reader, clip)
-        finally:
-            reader.close()
-        if not ok:
-            return False
-        if speech.count != len(speech.lines):
-            raise RuntimeError(f"{speech.engine} returned incomplete speech")
-        return True
-    finally:
-        try:
-            sock.close()
-        except OSError:
-            pass
+    with sock, sock.makefile("rb") as reader:
+        sock.settimeout(5)  # the header comes at once: a helper that hangs is given up on quickly
+        request = {"token": token, "cmd": "synth", "speaker": speaker, "lang": lang, "lines": speech.lines}
+        sock.sendall(json.dumps(request).encode("ascii") + b"\n")
+        info = _read_header(speech, reader)
+        sock.settimeout(60)
+        return _read_sentences(speech, reader, info, clip)
 
 
 def _neutts(speech, text, voice, clip):
@@ -664,17 +675,13 @@ def _framed(speech, text, command, clip):
     try:
         proc.stdin.write(json.dumps(speech.lines).encode("ascii"))
         proc.stdin.close()
-        try:
-            ok = _read_framed_stream(speech, proc.stdout, clip)
-        except RuntimeError:
-            proc.wait()
-            raise
-        if not ok:
+        if not _read_sentences(speech, proc.stdout, _read_header(speech, proc.stdout), clip):
             return False
-        if proc.wait() != 0 or speech.count != len(speech.lines):
+        if proc.wait() != 0:
             raise RuntimeError(f"{speech.engine} returned incomplete speech")
         return True
     finally:
+        proc.stdout.close()
         if proc.poll() is None:
             proc.kill()
             proc.wait()

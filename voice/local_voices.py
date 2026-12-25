@@ -6,7 +6,6 @@ import pathlib
 import platform
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -80,27 +79,19 @@ NEUTTS_MAP = {speaker: (label, locale, lang, gender) for speaker, label, locale,
 NEUTTS_LANGUAGES = {speaker: locale for speaker, _, locale, _, _ in NEUTTS_VOICES}
 NEUTTS_PACKAGE = "neutts==2.0.1"
 NEUTTS_BASE = "https://github.com/janvier-s/agent-voice-models/releases/download/neutts-mini-1-0d00c58/"
-NEUTTS_CORE_FILES = (
-    "neutts-backbone-q8_0.gguf",
-    "neutts-decoder-q8_0.gguf",
-    "config.json",
-    "LICENSE",
-    "THIRD_PARTY_NOTICES.md",
-    "SHA256SUMS",
-)
-# Pinned SHA-256 digests for mirrored release assets (neutts-mini-1-0d00c58).
+NEUTTS_COREML_ARCHIVE = "neutts-coreml.zip"
+NEUTTS_JAPANESE_ARCHIVE = "neutts-japanese.zip"
+# SHA-256 of every release asset the plugin downloads. The archives are optional parts.
 NEUTTS_ASSETS = {
     "neutts-backbone-q8_0.gguf": "03385d49ed39ff33cb560cb996b4d687c2bd504d9f9cc4bc1e829ee6deb7c119",
     "neutts-decoder-q8_0.gguf": "3d08dd4dc9ba827b15aa14dc6e3f84bf5fee78d72f4e70ceb204090025bdc72d",
     "config.json": "ec547e9ac8d964987062919bbc89c9d5145ca7190f8dd7f517041ec6805ee574",
     "LICENSE": "bd94b97b12bd2f5f70a2d54b51e74a4a9cc057f18684f51492b51f2a8fef2fe9",
     "THIRD_PARTY_NOTICES.md": "2de9fcd01bab616fcd49dd545659d0e69a95f0823d5e7b6d6376a074983fc32c",
-    "SHA256SUMS": "bb220e2abbee5c3aa02614b174b9989284e29f0146ffc053047a12144507b3c5",
-    "neutts-coreml.zip": "a987ca8972aa0d39ec27d2ab50a57fe226adfe8877dd0ca32825b4e73066869f",
-    "neutts-japanese.zip": "d71c36405edd5aac6370725ed2155e915961da2a4f508d7b4f96b61bc2c80507",
+    NEUTTS_COREML_ARCHIVE: "a987ca8972aa0d39ec27d2ab50a57fe226adfe8877dd0ca32825b4e73066869f",
+    NEUTTS_JAPANESE_ARCHIVE: "d71c36405edd5aac6370725ed2155e915961da2a4f508d7b4f96b61bc2c80507",
 }
-NEUTTS_COREML_ARCHIVE = "neutts-coreml.zip"
-NEUTTS_JAPANESE_ARCHIVE = "neutts-japanese.zip"
+NEUTTS_CORE_FILES = tuple(name for name in NEUTTS_ASSETS if not name.endswith(".zip"))
 
 
 def verified(path, digest):
@@ -152,17 +143,7 @@ def ensure_kokoro(voice):
             if not python.exists() or not marker.exists():
                 progress("installing")
                 marker.unlink(missing_ok=True)
-                uv = engines._find_uv()
-                if uv:
-                    engines._run([uv, "venv", "--allow-existing", "--python", "3.12", str(env)], "Creating Kokoro runtime")
-                    cmd = [uv, "pip", "install", "--python", str(python)]
-                else:
-                    base = engines._find_python()
-                    if not base:
-                        raise RuntimeError("Install uv or Python 3.12 and retry")
-                    engines._run([*base, "-m", "venv", str(env)], "Creating Kokoro runtime")
-                    cmd = [str(python), "-m", "pip", "install"]
-                engines._run(cmd + list(PACKAGES), "Installing Kokoro")
+                engines.create_runtime(env, python, PACKAGES, "Kokoro")
                 engines._run([str(python), "-c", "from kokoro_onnx import Kokoro"], "Checking Kokoro")
                 marker.touch()
             for index, (name, digest) in enumerate(ASSETS.items()):
@@ -172,10 +153,7 @@ def ensure_kokoro(voice):
                 def update(fraction):
                     progress("downloading", progress=(index + fraction) / len(ASSETS))
                 update(0)
-                engines._fetch(BASE + name, path, update)
-                if not verified(path, digest):
-                    path.unlink(missing_ok=True)
-                    raise RuntimeError(f"Checksum mismatch for {name}. Check your network and retry")
+                engines._fetch(BASE + name, path, update, lambda part: verified(part, digest))
             _add_timing(python, root)
             progress("ready")
             return [str(python), str(pathlib.Path(__file__).with_name("kokoro_synth.py")), str(root), voice[7:],
@@ -186,11 +164,18 @@ def ensure_kokoro(voice):
             raise
 
 
+def _macos_major():
+    try:
+        return int((platform.mac_ver()[0] or "0").split(".", 1)[0])
+    except ValueError:
+        return 0
+
+
 def neutts_supported():
-    """True on platforms with a prebuilt neutts wheel (Apple Silicon macOS, Linux x64/arm64, Win64)."""
+    """True where neutts has a prebuilt engine: Apple Silicon with macOS 13+, Linux x64/arm64, Win64."""
     arch = platform.machine().lower()
     if sys.platform == "darwin":
-        return arch in ("arm64", "aarch64")
+        return arch in ("arm64", "aarch64") and _macos_major() >= 13
     if sys.platform.startswith("linux"):
         return arch in ("x86_64", "amd64", "aarch64", "arm64")
     if sys.platform == "win32":
@@ -198,64 +183,31 @@ def neutts_supported():
     return False
 
 
-def _neutts_wants_coreml():
+def neutts_wants_coreml():
     """Apple Neural Engine acceleration requires Apple Silicon M2+ (FEAT_I8MM) on macOS 14+."""
-    if sys.platform != "darwin" or platform.machine().lower() not in ("arm64", "aarch64"):
+    if sys.platform != "darwin" or not neutts_supported() or _macos_major() < 14:
         return False
     try:
-        major = int((platform.mac_ver()[0] or "0").split(".", 1)[0])
-        if major < 14:
-            return False
         proc = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.optional.arm.FEAT_I8MM"],
                               capture_output=True, text=True, timeout=5)
         return proc.stdout.strip() == "1"
-    except (ValueError, OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
-def _neutts_model_dir(root):
-    override = os.environ.get("AGENTVOICE_NEUTTS_MODEL_DIR", "").strip()
-    if override and pathlib.Path(override).is_dir():
-        return pathlib.Path(override)
-    return root / "model"
+def _neutts_python():
+    env = store.HERE / "neutts" / "venv"
+    return env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
-def _neutts_base_url():
-    base = os.environ.get("AGENTVOICE_NEUTTS_BASE", "").strip() or NEUTTS_BASE
-    return base if base.endswith("/") else base + "/"
-
-
-def neutts_installed(voice=None):
-    """True when the NeuTTS runtime and required model files for `voice` are ready on disk."""
-    if not neutts_supported():
-        return False
+def neutts_installed(voice):
+    """The runtime and the model files `voice` needs are there (checked when they were downloaded)."""
     root = store.HERE / "neutts"
-    model = _neutts_model_dir(root)
-    ready = (
-        (root / NEUTTS_PACKAGE).is_file()
-        and (model / "neutts-backbone-q8_0.gguf").is_file()
-        and (model / "neutts-decoder-q8_0.gguf").is_file()
-        and (model / "config.json").is_file()
-    )
-    if not ready:
-        return False
-    if voice and voice.startswith("neutts:"):
-        info = NEUTTS_MAP.get(voice[7:])
-        if info and info[2] == "ja" and not (model / "japanese").is_dir():
-            return False
-    return True
-
-
-def _parse_sha256sums(path):
-    """Parse Neuphonic's SHA256SUMS lines (`<hex>  <relative path>`)."""
-    sums = {}
-    if not path.is_file():
-        return sums
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        parts = line.strip().split(maxsplit=1)
-        if len(parts) == 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
-            sums[parts[1].lstrip("*").replace("\\", "/")] = parts[0].lower()
-    return sums
+    model = root / "model"
+    _, _, lang, _ = NEUTTS_MAP[voice[7:]]
+    return (neutts_supported() and _neutts_python().is_file() and (root / NEUTTS_PACKAGE).is_file()
+            and all((model / name).is_file() for name in NEUTTS_CORE_FILES)
+            and (lang != "ja" or (model / "japanese").is_dir()))
 
 
 def _safe_extract_zip(archive, target_dir):
@@ -269,39 +221,39 @@ def _safe_extract_zip(archive, target_dir):
         zf.extractall(dest)
 
 
-def _fetch_verified(url, path, expected_sha, on_progress=None):
+def _install_archive(name, model, on_progress):
+    """Download and unpack one archive next to the model, then move its folders into place: an
+    interrupted setup never leaves a folder that looks complete."""
     import engines
-    if expected_sha and verified(path, expected_sha):
-        return
-    if not expected_sha and path.is_file() and path.stat().st_size > 0:
-        return
-    engines._fetch(url, path, on_progress)
-    if expected_sha and not verified(path, expected_sha):
-        path.unlink(missing_ok=True)
-        raise RuntimeError(f"Checksum mismatch for {path.name}. Check your network and retry")
+    with tempfile.TemporaryDirectory(prefix=".unpack-", dir=model.parent) as folder:
+        archive = pathlib.Path(folder) / name
+        engines._fetch(NEUTTS_BASE + name, archive, on_progress, lambda part: verified(part, NEUTTS_ASSETS[name]))
+        unpacked = pathlib.Path(folder) / "files"
+        unpacked.mkdir()
+        _safe_extract_zip(archive, unpacked)
+        for item in unpacked.iterdir():
+            shutil.rmtree(model / item.name, ignore_errors=True)
+            os.replace(item, model / item.name)
 
 
 def ensure_neutts(voice):
     """Install the isolated NeuTTS runtime and download weights on first use (no HF account needed)."""
     import engines
     if not neutts_supported():
-        raise RuntimeError("NeuTTS requires Apple Silicon on macOS, or 64-bit Linux/Windows")
-    speaker = voice[7:] if str(voice).startswith("neutts:") else ""
+        raise RuntimeError("NeuTTS requires Apple Silicon with macOS 13 or newer, or 64-bit Linux/Windows")
+    speaker = voice[7:]
     if speaker not in NEUTTS_MAP:
         raise ValueError("Choose a NeuTTS voice from the voice menu")
     _, _, lang, _ = NEUTTS_MAP[speaker]
-
     root = store.HERE / "neutts"
-    model = _neutts_model_dir(root)
-    env = root / "venv"
-    python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    model = root / "model"
+    python = _neutts_python()
     marker = root / NEUTTS_PACKAGE
+    command = [str(python), str(pathlib.Path(__file__).with_name("neutts_synth.py")), str(model), speaker, lang]
     # Fast path once installed: skip re-hashing ~80 MB of weights on every reply.
-    if python.exists() and neutts_installed(voice):
-        return [str(python), str(pathlib.Path(__file__).with_name("neutts_synth.py")), str(model), speaker, lang]
-    root.mkdir(exist_ok=True)
+    if neutts_installed(voice):
+        return command
     model.mkdir(parents=True, exist_ok=True)
-    base = _neutts_base_url()
 
     def progress(phase, **data):
         store.write_status("setup", dict(phase=phase, voice=voice, **data))
@@ -311,222 +263,160 @@ def ensure_neutts(voice):
             if not python.exists() or not marker.exists():
                 progress("installing")
                 marker.unlink(missing_ok=True)
-                uv = engines._find_uv()
-                if uv:
-                    engines._run([uv, "venv", "--allow-existing", "--python", "3.12", str(env)], "Creating NeuTTS runtime")
-                    cmd = [uv, "pip", "install", "--python", str(python)]
-                else:
-                    base_py = engines._find_python()
-                    if not base_py:
-                        raise RuntimeError("Install uv or Python 3.10+ and retry")
-                    engines._run([*base_py, "-m", "venv", str(env)], "Creating NeuTTS runtime")
-                    cmd = [str(python), "-m", "pip", "install"]
-                engines._run(cmd + [NEUTTS_PACKAGE], "Installing NeuTTS")
-                check_env = dict(os.environ, NEUTTS_TELEMETRY="0", HF_HUB_DISABLE_TELEMETRY="1")
-                proc = subprocess.run(
-                    [str(python), "-c", "from neutts import NeuTTSMini"],
-                    capture_output=True, text=True, timeout=120, env=check_env, **engines._quiet(),
-                )
-                if proc.returncode != 0:
-                    detail = (proc.stderr or proc.stdout or "").strip()[-400:]
-                    raise RuntimeError(f"Checking NeuTTS failed: {detail}")
+                engines.create_runtime(root / "venv", python, [NEUTTS_PACKAGE], "NeuTTS")
+                engines._run([str(python), "-c", "from neutts import NeuTTSMini"], "Checking NeuTTS")
                 marker.touch()
 
-            # Download core model files + license notices from the zero-account mirror.
-            want_coreml = _neutts_wants_coreml() and not any(model.glob("*.mlmodelc"))
-            want_ja = lang == "ja" and not (model / "japanese").is_dir()
-            steps = [name for name in NEUTTS_CORE_FILES if not (model / name).is_file() or (NEUTTS_ASSETS.get(name) and not verified(model / name, NEUTTS_ASSETS[name]))]
-            if want_coreml:
-                steps.append(NEUTTS_COREML_ARCHIVE)
-            if want_ja:
+            for leftover in root.glob(".unpack-*"):  # from a setup that was killed
+                shutil.rmtree(leftover, ignore_errors=True)
+            steps = [name for name in NEUTTS_CORE_FILES if not verified(model / name, NEUTTS_ASSETS[name])]
+            if lang == "ja" and not (model / "japanese").is_dir():
                 steps.append(NEUTTS_JAPANESE_ARCHIVE)
-
-            # Fetch SHA256SUMS first so core model files are always verified against Neuphonic's checksums.
-            if "SHA256SUMS" in steps:
-                steps.remove("SHA256SUMS")
-                steps.insert(0, "SHA256SUMS")
-            sums = _parse_sha256sums(model / "SHA256SUMS")
-
-            total = max(1, len(steps))
+            if neutts_wants_coreml() and not any(model.glob("*.mlmodelc")):
+                steps.append(NEUTTS_COREML_ARCHIVE)
             for index, name in enumerate(steps):
-                def update(fraction, idx=index):
-                    progress("downloading", progress=round((idx + fraction) / total, 3))
-
-                if name == NEUTTS_COREML_ARCHIVE:
-                    archive = root / name
-                    try:
-                        update(0)
-                        _fetch_verified(base + name, archive, NEUTTS_ASSETS.get(name), update)
-                        _safe_extract_zip(archive, model)
-                    except Exception as exc:
-                        store.log_error("Core ML acceleration files unavailable; NeuTTS will run on CPU", exc)
-                    finally:
-                        archive.unlink(missing_ok=True)
-                    continue
-
-                if name == NEUTTS_JAPANESE_ARCHIVE:
-                    archive = root / name
-                    try:
-                        update(0)
-                        _fetch_verified(base + name, archive, NEUTTS_ASSETS.get(name), update)
-                        _safe_extract_zip(archive, model)
-                    finally:
-                        archive.unlink(missing_ok=True)
-                    continue
-
-                target = model / name
-                expected = NEUTTS_ASSETS.get(name) or sums.get(name)
+                def update(fraction):
+                    progress("downloading", progress=round((index + fraction) / len(steps), 3))
                 update(0)
-                _fetch_verified(base + name, target, expected, update)
-                if name == "SHA256SUMS":
-                    sums = _parse_sha256sums(target)
-
-            # Re-verify core GGUF weights against SHA256SUMS if present.
-            for core in ("neutts-backbone-q8_0.gguf", "neutts-decoder-q8_0.gguf"):
-                digest = NEUTTS_ASSETS.get(core) or sums.get(core)
-                if digest and not verified(model / core, digest):
-                    (model / core).unlink(missing_ok=True)
-                    raise RuntimeError(f"Checksum mismatch for {core}. Check your network and retry")
-
+                if name in NEUTTS_CORE_FILES:
+                    engines._fetch(NEUTTS_BASE + name, model / name, update,
+                                   lambda part: verified(part, NEUTTS_ASSETS[name]))
+                    continue
+                try:
+                    _install_archive(name, model, update)
+                except Exception as exc:
+                    if name != NEUTTS_COREML_ARCHIVE:
+                        raise
+                    store.log_error("Core ML acceleration files unavailable; NeuTTS will run on CPU", exc)
             progress("ready")
-            return [str(python), str(pathlib.Path(__file__).with_name("neutts_synth.py")), str(model), speaker, lang]
+            return command
         except Exception as exc:
-            progress("error", message=("NeuTTS could not be set up. Check that uv (or Python 3.10+) is installed "
+            progress("error", message=("NeuTTS could not be set up. Check that uv (or Python 3.11+) is installed "
                                        f"and that you are online, then pick the voice again to retry. Details: {exc}")[:300])
             raise
 
 
+# --- Keep NeuTTS warm: a local helper that keeps the model loaded (neutts_synth.py --serve) ---
+#
+# neutts/.daemon.json names the one helper in use, and a helper ends as soon as that file is gone or
+# names another. So nothing here ever signals a process id read from a file: after a crash or a
+# restart that id may belong to any other program.
+
 NEUTTS_DAEMON_IDLE = 600
+NEUTTS_DAEMON_START = 10  # seconds a helper may take to load; it needs well under one
 
 
 def _neutts_daemon_info_path():
     return store.HERE / "neutts" / ".daemon.json"
 
 
-def _pid_alive(pid):
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except PermissionError:
-        return True
-    except OSError:
-        return False
+def _neutts_daemon_lock():
+    return store.file_lock(store.HERE / "neutts" / ".daemon.lock", attempts=None)
 
 
 def _read_neutts_daemon_info():
-    path = _neutts_daemon_info_path()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
+        data = json.loads(_neutts_daemon_info_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
-        return None
+        return {}
 
 
 def _open_daemon_socket(info, timeout=1.0):
-    kind = info.get("kind")
-    addr = info.get("addr")
-    if kind == "unix" and hasattr(socket, "AF_UNIX") and isinstance(addr, str):
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    kind, addr = info.get("kind"), info.get("addr")
+    if kind == "unix" and isinstance(addr, str):
+        family = socket.AF_UNIX
+    elif kind == "tcp" and isinstance(addr, int):
+        family, addr = socket.AF_INET, ("127.0.0.1", addr)
+    else:
+        raise OSError("No NeuTTS helper")
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
         sock.settimeout(timeout)
         sock.connect(addr)
         return sock
-    if kind == "tcp" and isinstance(addr, int):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
-        sock.connect(("127.0.0.1", addr))
-        return sock
-    raise OSError("Invalid NeuTTS daemon endpoint")
+    except BaseException:
+        sock.close()
+        raise
 
 
-def stop_neutts_daemon():
-    """Stop any running warm NeuTTS helper and clean up its metadata file."""
-    path = _neutts_daemon_info_path()
+def _stop_neutts_daemon():
+    """Retire the current helper, if any. The caller holds the helper lock."""
     info = _read_neutts_daemon_info()
-    if not info:
-        path.unlink(missing_ok=True)
-        return False
     stopped = False
     try:
         with _open_daemon_socket(info, timeout=0.5) as sock:
-            sock.sendall((json.dumps({"token": info.get("token"), "cmd": "shutdown"}) + "\n").encode("utf-8"))
-            sock.recv(64)
-            stopped = True
+            sock.sendall(json.dumps({"token": info.get("token"), "cmd": "shutdown"}).encode("ascii") + b"\n")
+            stopped = bool(sock.recv(64))
     except OSError:
         pass
-    pid = info.get("pid")
-    if not stopped and _pid_alive(pid):
+    _neutts_daemon_info_path().unlink(missing_ok=True)  # ends a helper that did not answer
+    addr = str(info.get("addr"))
+    if re.fullmatch(r"av-neutts-[0-9a-f]+\.sock", os.path.basename(addr)):  # left behind by a crash
         try:
-            os.kill(pid, signal.SIGTERM)
-            stopped = True
+            os.unlink(addr)
         except OSError:
             pass
-    if info.get("kind") == "unix" and isinstance(info.get("addr"), str):
-        try:
-            pathlib.Path(info["addr"]).unlink(missing_ok=True)
-        except OSError:
-            pass
-    path.unlink(missing_ok=True)
     return stopped
 
 
+def stop_neutts_daemon():
+    """Stop the warm NeuTTS helper, waiting for one that is just starting. True if one was running."""
+    if not (store.HERE / "neutts").is_dir():
+        return False
+    with _neutts_daemon_lock():
+        return _stop_neutts_daemon()
+
+
 def connect_neutts_daemon(python, script, model_dir, idle=NEUTTS_DAEMON_IDLE):
-    """Return `(socket, token)` connected to a live warm NeuTTS daemon, starting it if needed."""
+    """Return `(socket, token)` connected to the warm NeuTTS helper, starting it if needed."""
     import engines
     model = str(pathlib.Path(model_dir).resolve())
-    try:
-        mtime = pathlib.Path(script).stat().st_mtime_ns
-    except OSError:
-        mtime = 0
+    script = pathlib.Path(script).resolve()
+    code = [os.stat(path).st_mtime_ns for path in (script, script.with_name("timing.py"))]
 
-    def try_existing():
+    def running():
         info = _read_neutts_daemon_info()
-        if not info or not _pid_alive(info.get("pid")):
-            return None
-        if info.get("model_dir") != model:
-            return None
-        if mtime and info.get("script_mtime") != mtime:
+        if info.get("model_dir") != model or info.get("code") != code:
             return None
         try:
-            sock = _open_daemon_socket(info, timeout=1.0)
-            return sock, str(info.get("token") or "")
+            return _open_daemon_socket(info), str(info.get("token"))
         except OSError:
             return None
 
-    existing = try_existing()
-    if existing:
-        return existing
-
-    root = store.HERE / "neutts"
-    root.mkdir(parents=True, exist_ok=True)
-    info_path = _neutts_daemon_info_path()
-    with store.file_lock(root / ".daemon.lock", attempts=None):
-        existing = try_existing()
-        if existing:
-            return existing
-        stop_neutts_daemon()
-        extra = dict(engines._quiet())
-        if os.name == "nt":
-            extra["creationflags"] = extra.get("creationflags", 0) | 0x00000008  # DETACHED_PROCESS
-        else:
-            extra["start_new_session"] = True
-        env = dict(os.environ, NEUTTS_TELEMETRY="0", HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_OFFLINE="1")
-        subprocess.Popen(
-            [str(python), str(script), "--serve", model, str(info_path), "--idle", str(idle)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=env,
-            **extra,
+    found = running()
+    if found:
+        return found
+    with _neutts_daemon_lock():
+        found = running()
+        if found:
+            return found
+        _stop_neutts_daemon()
+        if not store.load_state().get("keep_neutts_warm", False):
+            raise RuntimeError("Keep NeuTTS warm was turned off")
+        # DETACHED_PROCESS on Windows, a session of its own elsewhere: it outlives this reply.
+        detached = {"creationflags": 0x00000008} if os.name == "nt" else {"start_new_session": True}
+        proc = subprocess.Popen(
+            [str(python), "-B", str(script), "--serve", model, str(_neutts_daemon_info_path()), "--idle", str(idle)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=tempfile.gettempdir(), **detached,  # not the agent's folder, which must stay free to move or delete
         )
-        deadline = time.monotonic() + 10.0
-        while time.monotonic() < deadline:
-            found = try_existing()
+        deadline = time.monotonic() + NEUTTS_DAEMON_START
+        while time.monotonic() < deadline and proc.poll() is None:
+            found = running()
             if found:
                 return found
-            time.sleep(0.05)
-    raise RuntimeError("Warm NeuTTS helper did not start in time")
+            time.sleep(0.02)
+        proc.kill()  # our own child: never left loading in the background
+        proc.wait()
+        _stop_neutts_daemon()
+    raise RuntimeError("The warm NeuTTS helper did not start")
+
+
+def warm_neutts(voice):
+    """Set `voice` up if needed and load its helper now, so the next reply starts at once."""
+    python, script, model, _, _ = ensure_neutts(voice)
+    connect_neutts_daemon(python, script, model)[0].close()
 
 
 PS = """$ErrorActionPreference='Stop'

@@ -275,7 +275,7 @@ def playback_allowed(source, background, state, data=None):
         return True
     if not state.get("enabled", True):
         return False
-    if source == "opencode" and not state.get("opencode_integration", True):
+    if source == "opencode" and not state.get("opencode_integration", False):
         return False
     if state.get("focused_workspace_only", True) and not store.is_focused_workspace(data or {}):
         return False
@@ -589,7 +589,7 @@ def _agent_name(agent):
 
 
 INTRO_AFTER = 120  # seconds since the last read from the same workspace before it is named again
-AUTOMATIC = ("hook", "orca", "opencode")
+AUTOMATIC = store.AUTOMATIC
 
 
 def intro_text(state, source, workspace, workspace_key, agent, focus, now=None):
@@ -1141,6 +1141,12 @@ def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entr
                 voice, fallback = own, {"fallback": voice}
             else:
                 store.log_event(f"workspace voice {own} is not ready: reading with the main voice")
+        if source in AUTOMATIC and engines.needs_setup(voice):
+            # Installing and downloading always starts from something the user did.
+            store.write_status("setup", {"phase": "error", "voice": voice, "message":
+                               "This voice is not downloaded yet. Press Try this voice to download it once, then replies are read aloud."})
+            store.log_event(f"skip {source}: {voice} is not set up yet")
+            return
         store.log_event(f"play {source}: {len(prose)} chars, {voice} @ {rate}" + (" with a workspace intro" if said else ""))
         status = {"source": source, "voice": voice, "preview": " ".join(prose.split())[:90] if state.get("record_history", True) else "", "entry": entry or None}
         if label:

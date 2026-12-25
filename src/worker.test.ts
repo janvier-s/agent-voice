@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, linkSync, mkdtempSync, realpathSync, renameSync, symlinkSync, unlinkSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, symlinkSync, unlinkSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { assert, mockHost, mountWorker as orcaMount, test as orcaTest } from 'orca/testing'
+import { voiceGender, voiceLang } from './voices'
 import * as main from './worker'
 
 // A failed assertion skips a test's own deactivate(), and a live worker keeps its timers and
@@ -285,6 +286,135 @@ function stateDir(prefix: string, state?: Record<string, unknown>): string {
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
+/** Records the mode of every Python call of the worker. Calls that install or load an engine only get recorded. */
+function recordPython(voiceDir: string): () => string[] {
+  const bin = join(voiceDir, '.venv', 'bin')
+  mkdirSync(bin, { recursive: true })
+  const calls = join(voiceDir, 'python.calls')
+  writeFileSync(join(bin, 'python'), [
+    '#!/bin/sh',
+    `echo "$3 $4" >> '${calls}'`,
+    'case "$3" in --prepare*|--warm-neutts|--stop-neutts-daemon) exit 0;; esac',
+    'exec python3 "$@"'
+  ].join('\n'), { mode: 0o755 })
+  return () => existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').map((line) => line.trim()).filter(Boolean) : []
+}
+
+test('starting the plugin installs, downloads and loads nothing until the user changes something', async () => {
+  const dir = stateDir('agent-voice-activation-', {
+    ...main.DEFAULT_STATE, focused_workspace_only: false, workspace_voices: true, keep_neutts_warm: true
+  })
+  try {
+    const space = (name: string) => ({ id: `id-${name}`, kind: 'worktree', name, project: null, projectId: null, path: `/w/${name}`, branch: 'main', hostId: 'local' })
+    writeFileSync(join(dir, '.voice-history.json'), JSON.stringify([
+      { id: '1', role: 'assistant', text: 'Done.', cwd: '/w/web' }, { id: '2', role: 'assistant', text: 'Done.', cwd: '/w/api' }
+    ]), 'utf8')
+    const calls = recordPython(dir)
+    const setups = () => calls().filter((call) => /^--(prepare|warm)/.test(call))
+    const until = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await sleep(50) }
+    const host = mockHost({
+      settings: { voiceDir: dir },
+      results: {
+        'workspace.readContext': { workspaceId: 'id-api', branch: 'main', displayName: 'api', terminals: [] },
+        'workspace.list': { workspaces: [space('web'), space('api')], truncated: false }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    await until(() => calls().some((call) => call.startsWith('--sync-workspaces')) && calls().includes('--voices'))
+    await sleep(500)
+    assert.ok(calls().some((call) => call.startsWith('--sync-workspaces')))
+    assert.equal(main.readVoiceState(dir).voice, 'piper:en_US-hfc_male-medium') // a local voice, not downloaded
+    assert.deepEqual(setups(), [])
+
+    const write = (patch: object) => spawnSync('python3', [join(dir, 'speak_response.py'), '--write-state'], { input: JSON.stringify(patch) })
+    write({ voice: 'neutts:amelia', workspace_voices: false })
+    await until(() => setups().length > 0)
+    assert.deepEqual(setups(), ['--prepare'])
+    write({ keep_neutts_warm: false })
+    await until(() => calls().includes('--stop-neutts-daemon'))
+    write({ keep_neutts_warm: true })
+    await until(() => setups().includes('--warm-neutts'))
+    assert.deepEqual(setups(), ['--prepare', '--warm-neutts'])
+    const stops = () => calls().filter((call) => call === '--stop-neutts-daemon').length
+    assert.equal(stops(), 1)
+    await worker.deactivate()
+    await until(() => stops() === 2) // the helper does not outlive the plugin
+    assert.equal(stops(), 2)
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('missing workspace voices download after a settings change, not at startup', async () => {
+  const dir = stateDir('agent-voice-missing-', { ...main.DEFAULT_STATE, focused_workspace_only: false, workspace_voices: true })
+  try {
+    const space = (name: string) => ({ id: `id-${name}`, kind: 'worktree', name, project: null, projectId: null, path: `/w/${name}`, branch: 'main', hostId: 'local' })
+    writeFileSync(join(dir, '.voice-history.json'), JSON.stringify([
+      { id: '1', role: 'assistant', text: 'Done.', cwd: '/w/web' }, { id: '2', role: 'assistant', text: 'Done.', cwd: '/w/api' }
+    ]), 'utf8')
+    const calls = recordPython(dir)
+    const downloads = () => calls().filter((call) => call.startsWith('--prepare-voice piper:'))
+    const until = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await sleep(50) }
+    const host = mockHost({
+      settings: { voiceDir: dir },
+      results: {
+        'workspace.readContext': { workspaceId: 'id-api', branch: 'main', displayName: 'api', terminals: [] },
+        'workspace.list': { workspaces: [space('web'), space('api')], truncated: false }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    await until(() => calls().some((call) => call.startsWith('--sync-workspaces')) && calls().includes('--voices'))
+    await sleep(500)
+    assert.deepEqual(downloads(), [])
+    spawnSync('python3', [join(dir, 'speak_response.py'), '--write-state'], { input: JSON.stringify({ volume: 80 }) })
+    await until(() => downloads().length > 0)
+    assert.equal(downloads().length, 1)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('OpenCode files left by a setting turned off while the plugin was not running are removed, others kept', async () => {
+  const root = mkdtempSync(join(realpathSync(tmpdir()), 'agent-voice-opencode-left-'))
+  const previousEnv = process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR
+  process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR = root
+  try {
+    const voiceDir = join(root, 'voice')
+    const script = join(root, 'plugins', 'agent-voice.js')
+    const start = async () => {
+      const host = mockHost({ settings: { voiceDir, voice: 'system:Fixture', focusedWorkspaceOnly: false } })
+      await (await mountWorker(main, { host })).deactivate()
+    }
+    main.syncVoiceScripts(voiceDir)
+    main.syncOpenCodeIntegration(voiceDir, true)
+    writeFileSync(join(root, 'plugins', 'other.js'), 'keep')
+    await start()
+    assert.equal(existsSync(script), false)
+    assert.equal(existsSync(join(root, 'plugins', 'agent-voice.config.json')), false)
+    assert.equal(readFileSync(join(root, 'plugins', 'other.js'), 'utf8'), 'keep')
+    writeFileSync(script, 'someone else wrote this')
+    await start()
+    assert.equal(readFileSync(script, 'utf8'), 'someone else wrote this')
+  } finally {
+    if (previousEnv === undefined) delete process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR
+    else process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR = previousEnv
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('the Python scripts and the worker share the defaults and the NeuTTS voices', () => {
+  const code = 'import json, store, local_voices as v; print(json.dumps([store.DEFAULT_STATE, [[s, x[1], x[3]] for s, x in v.NEUTTS_MAP.items()]]))'
+  const result = spawnSync('python3', ['-B', '-c', code], { cwd: main.BUNDLED_VOICE_DIR, encoding: 'utf8' })
+  const [defaults, voices] = JSON.parse(result.stdout) as [Record<string, unknown>, [string, string, string][]]
+  assert.deepEqual(defaults, { ...main.DEFAULT_STATE })
+  assert.equal(voices.length, 22)
+  for (const [speaker, lang, gender] of voices) {
+    assert.equal(voiceLang(`neutts:${speaker}`), lang)
+    assert.equal(voiceGender(`neutts:${speaker}`), gender)
+  }
+})
+
 test('on startup an existing .voice-state wins over stale Orca settings', async () => {
   const dir = stateDir('agent-voice-startup-', { ...main.DEFAULT_STATE, opencode_integration: false, voice: 'fr-FR-DeniseNeural', volume: 40 })
   try {
@@ -483,6 +613,7 @@ test('confirmed uninstall cleanup persists both switches, stops playback and pre
       await sleep(350)
       assert.equal(host.data().settings.enabled, false)
       assert.equal(host.data().settings.opencodeIntegration, false)
+      assert.equal(host.data().settings.keepNeuttsWarm, false)
       assert.equal(main.readVoiceState(voiceDir).enabled, false)
       assert.equal(main.readVoiceState(voiceDir).opencode_integration, false)
       assert.ok(existsSync(join(voiceDir, '.voice-stop-generation')))

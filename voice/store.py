@@ -26,6 +26,7 @@ MAX_PLAYBACK_LOG_BYTES = 40_000
 MAX_HISTORY_ENTRIES = 60
 DEFAULT_VOICE = "piper:en_US-hfc_male-medium"
 DEFAULT_RATE = "-5%"
+AUTOMATIC = ("hook", "orca", "opencode")  # sources of replies nobody asked to hear one by one
 
 
 # Microsoft stopped serving audio on legacy non-multilingual short names (close 1006);
@@ -62,7 +63,7 @@ DEFAULT_STATE = {
     "rate": DEFAULT_RATE,
     "volume": 100,
     "mute_background": True,
-    "opencode_integration": True,
+    "opencode_integration": False,
     "focused_workspace_only": True,
     "read_links_and_ids": False,
     "announce_workspace": True,
@@ -70,6 +71,7 @@ DEFAULT_STATE = {
     "read_tables": False,
     "read_technical_output": False,
     "workspace_voices": False,
+    "keep_neutts_warm": False,
     "disabled_voices": [],
     "piper_voices": [],
     "panel_hidden": False,
@@ -377,7 +379,7 @@ def record_history(user_text="", assistant_text="", source="", session_id="", cw
         return ""
     with state_lock():
         state = load_state()
-        if source == "opencode" and not state.get("opencode_integration", True):
+        if source == "opencode" and not state.get("opencode_integration", False):
             return ""
         if not state.get("record_history", True):
             return ""

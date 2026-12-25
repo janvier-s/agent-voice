@@ -9,7 +9,8 @@ import bisect
 import re
 
 
-def _norm(word):
+def normalized(word):
+    """Letters and digits only, lowercase: how engine and transcript words are compared."""
     return re.sub(r"[\W_]+", "", str(word).lower())
 
 
@@ -26,7 +27,7 @@ class Aligner:
         self._word_starts = set()
         for li, line in enumerate(self.lines):
             for wi, word in enumerate(line.split()):
-                norm = _norm(word)
+                norm = normalized(word)
                 if norm:
                     self._word_starts.add(len(chars))
                 for c in norm:
@@ -38,7 +39,7 @@ class Aligner:
 
     def feed(self, seconds, word):
         """Record that `word` starts at `seconds`. Returns (line, word index) or None."""
-        norm = _norm(word)
+        norm = normalized(word)
         if not norm:
             return None
         end = min(len(self._text), self._pos + self.WINDOW + len(norm))

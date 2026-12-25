@@ -133,9 +133,11 @@ def fake_engine(communicate, sample_rate=24_000):
 
 class SpeakResponseTests(unittest.TestCase):
     def setUp(self):
-        patcher = mock.patch.dict(store.DEFAULT_STATE, {"focused_workspace_only": False})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # OpenCode is opted in and the voice set up, so these tests can play its replies.
+        for patcher in (mock.patch.dict(store.DEFAULT_STATE, {"focused_workspace_only": False, "opencode_integration": True}),
+                        mock.patch.object(engines, "needs_setup", return_value=False)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         history_dir = tempfile.TemporaryDirectory()
         self.addCleanup(history_dir.cleanup)
         history_patcher = mock.patch.object(

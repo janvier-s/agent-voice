@@ -5,9 +5,11 @@ Notable changes to AgentVoice. Small fixes are grouped with the release they shi
 ## 1.30.0
 
 - Added **NeuTTS** (NeuTTS Mini 1) as a third offline local TTS engine with 22 built-in voices across 9 languages, word-by-word highlighting, Apple Neural Engine acceleration on Apple Silicon M2+, and zero-account first-use setup from `janvier-s/agent-voice-models`.
-- Added opt-in **Keep NeuTTS warm** setting (off by default) to keep NeuTTS loaded between replies for faster startup (~220 MB RAM while active; sleeps automatically after 10 minutes idle).
+- Added opt-in **Keep NeuTTS warm** setting (off by default) to keep NeuTTS loaded between replies for faster startup (about 300 MB of memory; stops by itself after 10 minutes without a read).
 - OpenCode integration (`Include OpenCode`) is now opt-in (default off), displays its target path (`~/.config/opencode/plugins/`), and cleanly removes AgentVoice's files when turned off.
-- Local Piper runtime/voice downloads now run only on explicit user voice selection or playback (never on plugin activation), with pinned `piper-tts[alignment]==1.9.2`, `onnx==1.24.0`, pinned `rhasspy/piper-voices` Hugging Face revision, and verified model checksums.
+- Installs and downloads now start only from something you do: picking or trying a voice, a read you start, or changing a setting. Starting the plugin or an automatic reply never does; if the voice is not there yet, the panel says how to download it.
+- Every package is pinned (`piper-tts[alignment]==1.9.2`, `onnx==1.24.0`, `kokoro-onnx==0.6.1`, `neutts==2.0.1`), Piper voices come from a fixed revision of `rhasspy/piper-voices`, and every downloaded model is checked before it is put in place.
+- Without uv, the local engines now need Python 3.11 or newer.
 
 ## 1.29.8
 
