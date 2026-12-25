@@ -368,6 +368,7 @@ class StateSync {
       } catch {
         failures.push('Could not confirm playback stopped.')
       }
+      await runSpeakScript(dir, ['--stop-neutts-daemon']).catch(() => {})
       if (failures.length) {
         return { ok: false, message: `Partial cleanup. ${failures.join(' ')} OpenCode files retained. Retry cleanup. ${restart}` }
       }
@@ -453,6 +454,13 @@ class StateSync {
       feed?.pickVoice(next.voice)
       void runSpeakScript(this.voiceDir, ['--prepare'], { timeoutMs: 15 * 60_000 }).catch((err) =>
         this.orca.log(`Voice setup error: ${String(err)}`)
+      )
+    }
+    if (previous?.keep_neutts_warm && !next.keep_neutts_warm) {
+      void runSpeakScript(this.voiceDir, ['--stop-neutts-daemon']).catch(() => {})
+    } else if (!previous?.keep_neutts_warm && next.keep_neutts_warm && next.voice.startsWith('neutts:')) {
+      void runSpeakScript(this.voiceDir, ['--warm-neutts'], { timeoutMs: 15 * 60_000 }).catch((err) =>
+        this.orca.log(`NeuTTS warm-up error: ${String(err)}`)
       )
     }
     await refreshStatusBar(this.orca, next)

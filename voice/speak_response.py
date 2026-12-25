@@ -207,6 +207,8 @@ def write_state_mode():
         raise ValueError("State payload must be a JSON object")
     data.pop("last_hash", None)
     store.update_state(data)
+    if data.get("keep_neutts_warm") is False:
+        engines.local_voices.stop_neutts_daemon()
 
 
 def _missing_voices():
@@ -433,6 +435,8 @@ def _parser():
     mode.add_argument("--sync-workspaces", action="store_true")
     mode.add_argument("--workspace-voice", action="store_true")
     mode.add_argument("--prepare-voice", metavar="ID")
+    mode.add_argument("--stop-neutts-daemon", action="store_true")
+    mode.add_argument("--warm-neutts", action="store_true")
     mode.add_argument("--speak-history", choices=("user", "assistant"))
     mode.add_argument("--speak-selection", action="store_true")
     parser.add_argument("--toggle", action="store_true", help="With --speak-selection: pause/resume the same text")
@@ -495,6 +499,14 @@ def main():
             workspace_voice_mode()
         elif args.prepare_voice:
             engines.prepare(args.prepare_voice)
+        elif args.stop_neutts_daemon:
+            engines.local_voices.stop_neutts_daemon()
+        elif args.warm_neutts:
+            voice = str(store.load_state().get("voice") or "")
+            if voice.startswith("neutts:"):
+                cmd = engines.local_voices.ensure_neutts(voice)
+                sock, _ = engines.local_voices.connect_neutts_daemon(cmd[0], cmd[1], cmd[2])
+                sock.close()
         elif args.transcript:
             print(json.dumps(entry_transcript(args.transcript), ensure_ascii=False))
         elif args.speak_history:

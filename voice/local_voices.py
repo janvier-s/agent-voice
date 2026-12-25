@@ -6,9 +6,12 @@ import pathlib
 import platform
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 import store
@@ -391,6 +394,139 @@ def ensure_neutts(voice):
             progress("error", message=("NeuTTS could not be set up. Check that uv (or Python 3.10+) is installed "
                                        f"and that you are online, then pick the voice again to retry. Details: {exc}")[:300])
             raise
+
+
+NEUTTS_DAEMON_IDLE = 600
+
+
+def _neutts_daemon_info_path():
+    return store.HERE / "neutts" / ".daemon.json"
+
+
+def _pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _read_neutts_daemon_info():
+    path = _neutts_daemon_info_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _open_daemon_socket(info, timeout=1.0):
+    kind = info.get("kind")
+    addr = info.get("addr")
+    if kind == "unix" and hasattr(socket, "AF_UNIX") and isinstance(addr, str):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect(addr)
+        return sock
+    if kind == "tcp" and isinstance(addr, int):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        sock.connect(("127.0.0.1", addr))
+        return sock
+    raise OSError("Invalid NeuTTS daemon endpoint")
+
+
+def stop_neutts_daemon():
+    """Stop any running warm NeuTTS helper and clean up its metadata file."""
+    path = _neutts_daemon_info_path()
+    info = _read_neutts_daemon_info()
+    if not info:
+        path.unlink(missing_ok=True)
+        return False
+    stopped = False
+    try:
+        with _open_daemon_socket(info, timeout=0.5) as sock:
+            sock.sendall((json.dumps({"token": info.get("token"), "cmd": "shutdown"}) + "\n").encode("utf-8"))
+            sock.recv(64)
+            stopped = True
+    except OSError:
+        pass
+    pid = info.get("pid")
+    if not stopped and _pid_alive(pid):
+        try:
+            os.kill(pid, signal.SIGTERM)
+            stopped = True
+        except OSError:
+            pass
+    if info.get("kind") == "unix" and isinstance(info.get("addr"), str):
+        try:
+            pathlib.Path(info["addr"]).unlink(missing_ok=True)
+        except OSError:
+            pass
+    path.unlink(missing_ok=True)
+    return stopped
+
+
+def connect_neutts_daemon(python, script, model_dir, idle=NEUTTS_DAEMON_IDLE):
+    """Return `(socket, token)` connected to a live warm NeuTTS daemon, starting it if needed."""
+    import engines
+    model = str(pathlib.Path(model_dir).resolve())
+    try:
+        mtime = pathlib.Path(script).stat().st_mtime_ns
+    except OSError:
+        mtime = 0
+
+    def try_existing():
+        info = _read_neutts_daemon_info()
+        if not info or not _pid_alive(info.get("pid")):
+            return None
+        if info.get("model_dir") != model:
+            return None
+        if mtime and info.get("script_mtime") != mtime:
+            return None
+        try:
+            sock = _open_daemon_socket(info, timeout=1.0)
+            return sock, str(info.get("token") or "")
+        except OSError:
+            return None
+
+    existing = try_existing()
+    if existing:
+        return existing
+
+    root = store.HERE / "neutts"
+    root.mkdir(parents=True, exist_ok=True)
+    info_path = _neutts_daemon_info_path()
+    with store.file_lock(root / ".daemon.lock", attempts=None):
+        existing = try_existing()
+        if existing:
+            return existing
+        stop_neutts_daemon()
+        extra = dict(engines._quiet())
+        if os.name == "nt":
+            extra["creationflags"] = extra.get("creationflags", 0) | 0x00000008  # DETACHED_PROCESS
+        else:
+            extra["start_new_session"] = True
+        env = dict(os.environ, NEUTTS_TELEMETRY="0", HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_OFFLINE="1")
+        subprocess.Popen(
+            [str(python), str(script), "--serve", model, str(info_path), "--idle", str(idle)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            **extra,
+        )
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            found = try_existing()
+            if found:
+                return found
+            time.sleep(0.05)
+    raise RuntimeError("Warm NeuTTS helper did not start in time")
 
 
 PS = """$ErrorActionPreference='Stop'

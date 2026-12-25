@@ -336,7 +336,7 @@ function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Pi
   const engine = selectField(`${prefix}-engine`, 'Engine')
   const language = createLanguageList(`${prefix}-language`, 'Language', (code) => {
     languagePick = code
-    const next = M.languageSwitch(code, config, extras(), disabledVoices())
+    const next = M.languageSwitch(code, config, extras(), disabledVoices(), view.voiceGender)
     if (next) pickVoice(next)
     else render()
   })
@@ -362,13 +362,19 @@ function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Pi
 
   engine.select.addEventListener('change', () => {
     const picker = M.voicePicker(config, view, extras(), languagePick, disabledVoices())
-    const next = M.engineSwitch(engine.select.value as M.Engine, picker.language, extras(), disabledVoices())
+    const next = M.engineSwitch(engine.select.value as M.Engine, picker.language, extras(), disabledVoices(), view.voiceGender)
     if (!next) return
     languagePick = next.language
     pickVoice(next.voice)
   })
   voice.select.addEventListener('change', () => pickVoice(voice.select.value))
-  gender.select.addEventListener('change', () => updateView({ voiceGender: gender.select.value as M.GenderFilter }))
+  gender.select.addEventListener('change', () => {
+    updateView({ voiceGender: gender.select.value as M.GenderFilter })
+    // Move to a voice of that gender; the current one stays when it matches or nothing does.
+    const picker = M.voicePicker(config, view, extras(), languagePick, disabledVoices())
+    const next = M.languageSwitch(picker.language, config, extras(), disabledVoices(), view.voiceGender)
+    if (next) pickVoice(next)
+  })
   test.addEventListener('click', () => void testVoice())
   star.addEventListener('click', () => {
     const saved = view.favourites.includes(config.voice)
@@ -1046,6 +1052,7 @@ function renderSettings(): void {
   announceInput.checked = announce.checked
   announceInput.disabled = announce.disabled
   if ($('announce-hint').textContent !== announce.hint) $('announce-hint').textContent = announce.hint
+  $('neutts-warm-option').hidden = !extras().some((v) => v.engine === 'neutts')
   renderWorkspaceVoices()
   once('cleanup', cleanup, renderCleanup)
   once('shortcuts', platform(), renderShortcuts)

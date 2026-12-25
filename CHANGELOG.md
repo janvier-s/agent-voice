@@ -4,7 +4,8 @@ Notable changes to AgentVoice. Small fixes are grouped with the release they shi
 
 ## 1.30.0
 
-- Added **NeuTTS** (NeuTTS Mini 1) as a third offline local TTS engine with 22 built-in voices across 9 languages, word-by-word highlighting, Apple Neural Engine acceleration on Apple Silicon, and zero-account first-use setup from `janvier-s/agent-voice-models`.
+- Added **NeuTTS** (NeuTTS Mini 1) as a third offline local TTS engine with 22 built-in voices across 9 languages, word-by-word highlighting, Apple Neural Engine acceleration on Apple Silicon M2+, and zero-account first-use setup from `janvier-s/agent-voice-models`.
+- Added opt-in **Keep NeuTTS warm** setting (off by default) to keep NeuTTS loaded between replies for faster startup (~220 MB RAM while active; sleeps automatically after 10 minutes idle).
 
 ## 1.29.8
 

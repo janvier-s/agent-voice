@@ -32,6 +32,8 @@ export type VoiceState = {
   read_technical_output: boolean
   /** Give each workspace its own voice (kept in `.voice-workspaces.json`). */
   workspace_voices: boolean
+  /** Keep NeuTTS Mini 1 loaded in a local helper between replies (auto-exits after 10 min idle). */
+  keep_neutts_warm: boolean
   /** Voice-library preferences; private to the plugin, not mirrored to Orca settings. */
   disabled_voices: string[]
   piper_voices: PiperCatalogVoice[]
@@ -64,7 +66,8 @@ export const SETTING_KEYS: { [K in keyof SyncedState]: string } = {
   read_when_hidden: 'readWhenSidebarHidden',
   read_tables: 'readTables',
   read_technical_output: 'readTechnicalOutput',
-  workspace_voices: 'workspaceVoices'
+  workspace_voices: 'workspaceVoices',
+  keep_neutts_warm: 'keepNeuttsWarm'
 }
 export const SYNCED_KEYS = Object.keys(SETTING_KEYS) as (keyof SyncedState)[]
 
@@ -92,6 +95,7 @@ export const DEFAULT_STATE: VoiceState = {
   read_tables: false,
   read_technical_output: false,
   workspace_voices: false,
+  keep_neutts_warm: false,
   disabled_voices: [],
   piper_voices: [],
   last_hash: '',

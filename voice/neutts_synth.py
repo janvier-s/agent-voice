@@ -5,14 +5,21 @@ Writes a JSON header line ({"sample_rate": 24000, "timings": true}), then for ea
 big-endian length and 16-bit mono PCM, and a 4-byte length and JSON: the start in seconds of each
 `line.split()` word, or null when the engine gives no usable word timings.
 """
+import ctypes
+import hashlib
 import json
 import os
 import pathlib
 import platform
 import re
+import secrets
+import signal
+import socket
 import struct
 import subprocess
 import sys
+import tempfile
+import time
 
 # Always disable telemetry and keep runtime offline once weights are cached locally.
 os.environ["NEUTTS_TELEMETRY"] = "0"
@@ -186,8 +193,186 @@ def _synthesize_line(tts, line, speaker, lang):
     return audio, _word_starts(line, all_words)
 
 
+def _write_framed(out, tts, lines, speaker, lang):
+    """Write framed 24 kHz PCM + word timings for `lines` to binary stream `out`."""
+    out.write(json.dumps({"sample_rate": int(tts.sample_rate), "timings": True}).encode("ascii") + b"\n")
+    out.flush()
+    for line in lines:
+        samples, starts = _synthesize_line(tts, line, speaker, lang)
+        pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+        words = json.dumps(starts).encode("ascii")
+        out.write(struct.pack(">I", len(pcm)) + pcm)
+        out.write(struct.pack(">I", len(words)) + words)
+        out.flush()
+
+
+def _script_mtime():
+    try:
+        return pathlib.Path(__file__).stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _open_server_socket(model_dir):
+    """Bind a local-only socket: Unix socket on POSIX (short path), loopback TCP on Windows."""
+    if hasattr(socket, "AF_UNIX") and os.name != "nt":
+        tag = hashlib.sha1(str(model_dir).encode("utf-8")).hexdigest()[:12]
+        sock_path = pathlib.Path(tempfile.gettempdir()) / f"av-neutts-{os.getuid()}-{tag}.sock"
+        try:
+            sock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        try:
+            os.chmod(sock_path, 0o600)
+        except OSError:
+            pass
+        srv.listen(8)
+        return srv, "unix", str(sock_path)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    port = srv.getsockname()[1]
+    return srv, "tcp", port
+
+
+def _prefer_performance_cores():
+    """Keep detached NeuTTS helpers on Apple Silicon P-cores instead of E-cores under load."""
+    if platform.system() != "Darwin":
+        return
+    try:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        # QOS_CLASS_USER_INITIATED (0x19): responsive audio without requiring root privileges.
+        lib.pthread_set_qos_class_self_np(ctypes.c_uint(0x19), ctypes.c_int(0))
+    except OSError:
+        pass
+
+
+def _serve(model_dir, info_path, idle_seconds):
+    """Keep NeuTTSMini warm in memory and serve synthesis requests over a local socket."""
+    _prefer_performance_cores()
+    root = pathlib.Path(model_dir).resolve()
+    info_file = pathlib.Path(info_path).resolve()
+    started_mtime = _script_mtime()
+    token = secrets.token_hex(16)
+    stop = [False]
+
+    def _handle_signal(*_):
+        stop[0] = True
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    tts = NeuTTSMini(
+        backbone_repo=str(root),
+        neural_engine=_neural_engine_mode(root),
+        n_threads=_thread_count(),
+    )
+    srv, kind, addr = _open_server_socket(root)
+    srv.settimeout(5.0)
+
+    info = {
+        "pid": os.getpid(),
+        "kind": kind,
+        "addr": addr,
+        "token": token,
+        "model_dir": str(root),
+        "script_mtime": started_mtime,
+        "version": 1,
+    }
+    tmp_info = info_file.with_name(f".{info_file.name}.{os.getpid()}.tmp")
+    info_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_info.write_text(json.dumps(info), encoding="utf-8")
+    try:
+        os.chmod(tmp_info, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp_info, info_file)
+
+    last_active = time.monotonic()
+    try:
+        while not stop[0]:
+            if time.monotonic() - last_active >= idle_seconds:
+                break
+            if started_mtime and _script_mtime() != started_mtime:
+                break
+            if not info_file.is_file():
+                break
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            last_active = time.monotonic()
+            with conn:
+                conn.settimeout(10.0)
+                reader = conn.makefile("rb")
+                writer = conn.makefile("wb")
+                try:
+                    raw = reader.readline(1024 * 1024)
+                    if not raw:
+                        continue
+                    req = json.loads(raw.decode("utf-8"))
+                    if not isinstance(req, dict) or req.get("token") != token:
+                        continue
+                    cmd = req.get("cmd")
+                    if cmd == "shutdown":
+                        writer.write(b'{"ok":true}\n')
+                        writer.flush()
+                        stop[0] = True
+                        break
+                    if cmd == "ping":
+                        writer.write(b'{"ok":true}\n')
+                        writer.flush()
+                        continue
+                    if cmd == "synth":
+                        conn.settimeout(None)
+                        lines = req.get("lines") or []
+                        speaker = str(req.get("speaker") or "amelia")
+                        lang = str(req.get("lang") or "en")
+                        _write_framed(writer, tts, lines, speaker, lang)
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout, OSError, ValueError):
+                    pass
+                finally:
+                    try:
+                        writer.close()
+                    except OSError:
+                        pass
+                    try:
+                        reader.close()
+                    except OSError:
+                        pass
+            last_active = time.monotonic()
+    finally:
+        try:
+            srv.close()
+        except OSError:
+            pass
+        if kind == "unix":
+            try:
+                pathlib.Path(addr).unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            current = json.loads(info_file.read_text(encoding="utf-8"))
+            if current.get("pid") == os.getpid():
+                info_file.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+        tts.close()
+
+
 def main():
+    if len(sys.argv) >= 4 and sys.argv[1] == "--serve":
+        idle = 600.0
+        if len(sys.argv) >= 6 and sys.argv[4] == "--idle":
+            idle = max(10.0, float(sys.argv[5]))
+        _serve(sys.argv[2], sys.argv[3], idle)
+        return
     model_dir, speaker, lang = sys.argv[1:4]
+    _prefer_performance_cores()
     root = pathlib.Path(model_dir).resolve()
     # Keep stdout clean for the binary framed protocol even if neutts logs to stdout.
     out = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
@@ -200,15 +385,7 @@ def main():
     )
     try:
         lines = json.load(sys.stdin)
-        out.write(json.dumps({"sample_rate": int(tts.sample_rate), "timings": True}).encode("ascii") + b"\n")
-        out.flush()
-        for line in lines:
-            samples, starts = _synthesize_line(tts, line, speaker, lang)
-            pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2").tobytes()
-            words = json.dumps(starts).encode("ascii")
-            out.write(struct.pack(">I", len(pcm)) + pcm)
-            out.write(struct.pack(">I", len(words)) + words)
-            out.flush()
+        _write_framed(out, tts, lines, speaker, lang)
     finally:
         tts.close()
         out.close()

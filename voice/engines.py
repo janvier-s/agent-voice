@@ -237,9 +237,7 @@ def _produce(speech, text, voice, rate, clip, ffmpeg, fallback=""):
             cmd = local_voices.ensure_kokoro(voice)
             done = _framed(speech, text, cmd + [str(rate_multiplier(rate))], clip)
         elif voice.startswith("neutts:"):
-            speech.engine = voice
-            cmd = local_voices.ensure_neutts(voice)
-            done = _framed(speech, text, cmd, clip)
+            done = _neutts(speech, text, voice, clip)
         elif voice.startswith("system:"):
             speech.engine = voice
             name = voice[7:]
@@ -539,6 +537,75 @@ def _piper(speech, text, voice, rate, clip):
     return _framed(speech, text, [str(piper_python()), str(script), str(model), f"{length_scale:.4f}"], clip)
 
 
+def _read_framed_stream(speech, stream, clip):
+    """Read framed JSON header + (PCM, word timings) pairs from a binary stream."""
+    header = stream.readline()
+    if not header:
+        raise RuntimeError(f"{speech.engine} did not start")
+    info = json.loads(header)
+    speech.sample_rate = int(info["sample_rate"])
+    while True:
+        head = _read_exact(stream, 4)
+        if not head:
+            break
+        size = struct.unpack(">I", head)[0]
+        pcm = _read_exact(stream, size)
+        if not size or len(pcm) < size:
+            raise RuntimeError(f"{speech.engine} stopped mid-sentence")
+        words = _read_timing(stream, speech, speech.count) if info.get("timings") else None
+        if not clip.live():
+            return False
+        speech.put(pcm, words)
+    return True
+
+
+def _neutts_warm(speech, text, command, clip):
+    """Synthesize via the persistent warm NeuTTS helper socket."""
+    python, script, model_dir, speaker, lang = command
+    speech.lines = sentences(text)
+    speech.expected = len(speech.lines)
+    sock, token = local_voices.connect_neutts_daemon(python, script, model_dir)
+    try:
+        sock.settimeout(None)
+        payload = json.dumps({
+            "token": token,
+            "cmd": "synth",
+            "speaker": speaker,
+            "lang": lang,
+            "lines": speech.lines,
+        }).encode("utf-8") + b"\n"
+        sock.sendall(payload)
+        reader = sock.makefile("rb")
+        try:
+            ok = _read_framed_stream(speech, reader, clip)
+        finally:
+            reader.close()
+        if not ok:
+            return False
+        if speech.count != len(speech.lines):
+            raise RuntimeError(f"{speech.engine} returned incomplete speech")
+        return True
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _neutts(speech, text, voice, clip):
+    speech.engine = voice
+    cmd = local_voices.ensure_neutts(voice)
+    if store.load_state().get("keep_neutts_warm", False):
+        try:
+            return _neutts_warm(speech, text, cmd, clip)
+        except Exception as exc:
+            if speech.count or not clip.live():
+                raise
+            store.log_error("Warm NeuTTS helper failed; falling back to one-shot synthesis", exc)
+            speech.lines = []
+    return _framed(speech, text, cmd, clip)
+
+
 def _framed(speech, text, command, clip):
     speech.lines = sentences(text)
     speech.expected = len(speech.lines)
@@ -552,24 +619,13 @@ def _framed(speech, text, command, clip):
     try:
         proc.stdin.write(json.dumps(speech.lines).encode("ascii"))
         proc.stdin.close()
-        header = proc.stdout.readline()
-        if not header:
+        try:
+            ok = _read_framed_stream(speech, proc.stdout, clip)
+        except RuntimeError:
             proc.wait()
-            raise RuntimeError(f"{speech.engine} did not start")
-        info = json.loads(header)
-        speech.sample_rate = int(info["sample_rate"])
-        while True:
-            head = _read_exact(proc.stdout, 4)
-            if not head:
-                break
-            size = struct.unpack(">I", head)[0]
-            pcm = _read_exact(proc.stdout, size)
-            if not size or len(pcm) < size:
-                raise RuntimeError(f"{speech.engine} stopped mid-sentence")
-            words = _read_timing(proc.stdout, speech, speech.count) if info.get("timings") else None
-            if not clip.live():
-                return False
-            speech.put(pcm, words)
+            raise
+        if not ok:
+            return False
         if proc.wait() != 0 or speech.count != len(speech.lines):
             raise RuntimeError(f"{speech.engine} returned incomplete speech")
         return True

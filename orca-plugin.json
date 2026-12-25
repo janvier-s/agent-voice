@@ -312,6 +312,13 @@
         "default": false
       },
       {
+        "key": "keepNeuttsWarm",
+        "title": "Keep NeuTTS warm",
+        "description": "Keep NeuTTS loaded in memory between replies for faster startup (~220 MB RAM while active; sleeps after 10 minutes idle).",
+        "type": "boolean",
+        "default": false
+      },
+      {
         "key": "voiceDir",
         "title": "Voice scripts folder",
         "description": "Directory holding .voice-state, reply history and the voice scripts (kept up to date by the plugin). Leave empty to use Orca's per-plugin data folder (plugins-data/<plugin>/voice), which survives plugin updates.",

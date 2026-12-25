@@ -36,6 +36,7 @@ export type Config = {
   readTables: boolean
   readTechnicalOutput: boolean
   workspaceVoices: boolean
+  keepNeuttsWarm: boolean
 }
 
 export const DEFAULTS: Config = {
@@ -52,7 +53,8 @@ export const DEFAULTS: Config = {
   readWhenSidebarHidden: false,
   readTables: false,
   readTechnicalOutput: false,
-  workspaceVoices: false
+  workspaceVoices: false,
+  keepNeuttsWarm: false
 }
 
 const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback)
@@ -73,7 +75,8 @@ export function parseSettings(values: Record<string, unknown>, current: Config =
     readWhenSidebarHidden: bool(values.readWhenSidebarHidden, current.readWhenSidebarHidden),
     readTables: bool(values.readTables, current.readTables),
     readTechnicalOutput: bool(values.readTechnicalOutput, current.readTechnicalOutput),
-    workspaceVoices: bool(values.workspaceVoices, current.workspaceVoices)
+    workspaceVoices: bool(values.workspaceVoices, current.workspaceVoices),
+    keepNeuttsWarm: bool(values.keepNeuttsWarm, current.keepNeuttsWarm)
   }
 }
 
@@ -352,7 +355,7 @@ export function typeAhead(labels: readonly string[], query: string, from: number
 
 /** Voice to switch to for a new engine, keeping the language when it can. */
 export function engineSwitch(
-  next: Engine, language: string, extras: readonly Extra[], disabled: readonly string[] = []
+  next: Engine, language: string, extras: readonly Extra[], disabled: readonly string[] = [], gender: GenderFilter = 'all'
 ): { voice: string; language: string | null } | null {
   const pool = next === 'piper' || next === 'edge'
     ? [
@@ -361,14 +364,21 @@ export function engineSwitch(
     ].filter((v) => !disabled.includes(v.id))
     : extras.filter((v) => v.engine === next && !disabled.includes(v.id))
   const matching = pool.filter((v) => v.lang === language)
-  const fallback = next === 'piper' && !disabled.includes(DEFAULT_VOICE) ? DEFAULT_VOICE : pool[0]?.id
-  const voice = matching.find((v) => v.id === DEFAULT_VOICE)?.id ?? matching[0]?.id ?? fallback
+  const gendered = matching.filter((v) => matchesGender(v.id, gender))
+  const preferred = gendered.length ? gendered : matching
+  const fallback = next === 'piper' && !disabled.includes(DEFAULT_VOICE) ? DEFAULT_VOICE
+    : (pool.find((v) => matchesGender(v.id, gender)) ?? pool[0])?.id
+  const voice = preferred.find((v) => v.id === DEFAULT_VOICE)?.id ?? preferred[0]?.id ?? fallback
   return voice ? { voice, language: matching.length ? language : null } : null
 }
 
 /** Voice to switch to for a new language, or null when the current voice is in its list. */
-export function languageSwitch(code: string, config: Config, extras: readonly Extra[], disabled: readonly string[] = []): string | null {
-  const groups = voiceChoices(engineOf(config.voice, extras), code, extras, disabled)
+export function languageSwitch(
+  code: string, config: Config, extras: readonly Extra[], disabled: readonly string[] = [], gender: GenderFilter = 'all'
+): string | null {
+  const engine = engineOf(config.voice, extras)
+  const gendered = voiceChoices(engine, code, extras, disabled, gender)
+  const groups = gendered.length ? gendered : voiceChoices(engine, code, extras, disabled)
   const all = groups.flatMap((g) => g.options)
   if (all.some((v) => v.value === config.voice)) return null
   return all[0]?.value ?? null

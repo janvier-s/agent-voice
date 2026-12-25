@@ -136,6 +136,27 @@ class LocalVoiceTests(unittest.TestCase):
         self.assertEqual(samples.language("neutts:haruka"), "ja")
         self.assertTrue(samples.test_line("neutts:camille").startswith("Ceci est un test"))
 
+    def test_neutts_warm_setting_and_fallback(self):
+        clip = Mock(live=Mock(return_value=True))
+        cmd = ["py", "neutts_synth.py", "/m", "amelia", "en"]
+        with patch.object(local_voices, "ensure_neutts", return_value=cmd), \
+                patch.object(engines, "_neutts_warm", return_value=True) as warm, \
+                patch.object(engines, "_framed", return_value=True) as framed:
+            # Default off: never touches warm daemon.
+            self.assertTrue(engines._neutts(engines.Speech(), "Hello.", "neutts:amelia", clip))
+            warm.assert_not_called()
+            framed.assert_called_once()
+            # Opted in: uses warm daemon.
+            store.update_state({"keep_neutts_warm": True})
+            framed.reset_mock()
+            self.assertTrue(engines._neutts(engines.Speech(), "Hello.", "neutts:amelia", clip))
+            warm.assert_called_once()
+            framed.assert_not_called()
+            # Warm daemon failure before audio falls back cleanly to one-shot _framed.
+            warm.side_effect = RuntimeError("socket closed")
+            self.assertTrue(engines._neutts(engines.Speech(), "Hello.", "neutts:amelia", clip))
+            framed.assert_called_once()
+
     def test_paused_jump_then_relative_seek_and_private_playback(self):
         speech = engines.Speech()
         speech.sample_rate = 24000

@@ -258,6 +258,8 @@ test('switching engine keeps the language when it can, else the default Piper vo
   assert.equal(M.needsPreparing('neutts:amelia'), true)
   assert.equal(M.voiceLibraryGender('neutts:amelia'), 'Female')
   assert.equal(M.voiceLibraryGender('neutts:oscar'), 'Male')
+  assert.equal(M.DEFAULTS.keepNeuttsWarm, false)
+  assert.equal(M.parseSettings({ keepNeuttsWarm: true }).keepNeuttsWarm, true)
 })
 
 test('voice selector filters by gender but keeps the current voice visible', () => {
@@ -547,4 +549,13 @@ test('quiet mode: label, end and menu', () => {
   assert.equal(M.quietLabel(undefined, now), null)
   assert.deepEqual(M.quietOptions(false).map((o) => o.mode), ['30', '60', 'on'])
   assert.equal(M.quietOptions(true)[0].mode, 'off')
+})
+
+test('engine and language switches keep the chosen gender', () => {
+  const female = (id: string | null | undefined) => M.voiceLibraryGender(id!) === 'Female'
+  assert.ok(female(M.engineSwitch('edge', 'en-US', [], [], 'female')?.voice))
+  assert.equal(M.voiceLibraryGender(M.engineSwitch('edge', 'en-US', [], [], 'male')!.voice), 'Male')
+  assert.ok(female(M.languageSwitch('fr-FR', config(), [], [], 'female')))
+  // A gender with no voice there still switches language.
+  assert.equal(M.languageSwitch('fr-FR', config(), [], [], 'unspecified'), M.languageSwitch('fr-FR', config(), []))
 })
