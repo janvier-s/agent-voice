@@ -55,10 +55,10 @@ test('shows a multilingual voice in the list it was picked from', () => {
   assert.equal(voiceOptionLabel(remy, 'fr-FR'), 'Remy • Edge')
 })
 
-test('defaults to local Lessac in English (US), with the ranked list under group headers', () => {
-  assert.equal(DEFAULT_VOICE, 'piper:en_US-hfc_male-medium')
+test('defaults to NeuTTS Mike in English (US), with the ranked list under group headers', () => {
+  assert.equal(DEFAULT_VOICE, 'neutts:mike')
   assert.equal(languageForVoice(DEFAULT_VOICE), 'en-US')
-  assert.equal(defaultVoiceForLanguage('en-US'), DEFAULT_VOICE)
+  assert.equal(defaultVoiceForLanguage('en-US'), 'piper:en_US-hfc_male-medium')
   assert.equal(defaultVoiceForLanguage(MULTILINGUAL), 'en-US-AndrewMultilingualNeural')
   assert.equal(defaultVoiceForLanguage('fr-FR'), 'piper:fr_FR-siwis-medium')
   assert.deepEqual(voiceOptions('en-US').map((o) => o.label), [

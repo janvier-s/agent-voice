@@ -323,7 +323,7 @@ test('starting the plugin installs, downloads and loads nothing until the user c
     await until(() => calls().some((call) => call.startsWith('--sync-workspaces')) && calls().includes('--voices'))
     await sleep(500)
     assert.ok(calls().some((call) => call.startsWith('--sync-workspaces')))
-    assert.equal(main.readVoiceState(dir).voice, 'piper:en_US-hfc_male-medium') // a local voice, not downloaded
+    assert.equal(main.readVoiceState(dir).voice, 'neutts:mike') // a local voice, not downloaded
     assert.deepEqual(setups(), [])
 
     const write = (patch: object) => spawnSync('python3', [join(dir, 'speak_response.py'), '--write-state'], { input: JSON.stringify(patch) })
@@ -353,7 +353,7 @@ test('missing workspace voices download after a settings change, not at startup'
       { id: '1', role: 'assistant', text: 'Done.', cwd: '/w/web' }, { id: '2', role: 'assistant', text: 'Done.', cwd: '/w/api' }
     ]), 'utf8')
     const calls = recordPython(dir)
-    const downloads = () => calls().filter((call) => call.startsWith('--prepare-voice piper:'))
+    const downloads = () => calls().filter((call) => call.startsWith('--prepare-voice '))
     const until = async (check: () => boolean) => { for (let i = 0; i < 100 && !check(); i++) await sleep(50) }
     const host = mockHost({
       settings: { voiceDir: dir },
@@ -1206,9 +1206,9 @@ test('voice library disables voices globally and moves the main voice to an enab
     const disabled = main.DEFAULT_STATE.voice
     const result = await worker.request('voice.setVoiceEnabled', { id: disabled, enabled: false })
     assert.equal(result.ok, true)
-    assert.match(result.message, /is off\. The main voice is now Lessac/)
+    assert.match(result.message, /is off\. The main voice is now Amelia/)
     assert.ok(main.readVoiceState(dir).disabled_voices.includes(disabled))
-    assert.equal(host.data().settings.voice, 'piper:en_US-lessac-medium')
+    assert.equal(host.data().settings.voice, 'neutts:amelia')
     const assignment = await worker.request('voice.setWorkspaceVoice', { path: '/w/example', voice: disabled })
     assert.equal(assignment.ok, false)
     assert.match(assignment.message, /turned off\. Turn it on in Settings > Voice library/)

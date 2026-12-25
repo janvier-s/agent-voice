@@ -425,7 +425,7 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(player, "find_ffplay", return_value="fake-ffplay"), \
                     mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events)), \
                     mock.patch.object(player.engines, "start", fake_engine(Communicate)):
-                store.save_state(dict(store.DEFAULT_STATE))
+                store.save_state(dict(store.DEFAULT_STATE, voice="piper:en_US-hfc_male-medium"))
                 threads = [
                     threading.Thread(target=run, args=(first,), daemon=True),
                     threading.Thread(target=run, args=(second,), daemon=True),
@@ -769,7 +769,7 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(player, "find_ffplay", return_value="fake-ffplay"), \
                     mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events, on_start=lambda _pid: started.set(), finish_event=finish)), \
                     mock.patch.object(player.engines, "start", fake_engine(Communicate)):
-                store.save_state(dict(store.DEFAULT_STATE))
+                store.save_state(dict(store.DEFAULT_STATE, voice="piper:en_US-hfc_male-medium"))
                 thread = threading.Thread(target=run, daemon=True)
                 thread.start()
                 self.assertTrue(started.wait(timeout=2))
@@ -987,7 +987,7 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(player, "_render", side_effect=render), \
                     mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events)), \
                     mock.patch.object(player.engines, "start", fake_engine(Communicate)):
-                store.save_state(dict(store.DEFAULT_STATE, rate="-25%"))
+                store.save_state(dict(store.DEFAULT_STATE, voice="piper:en_US-hfc_male-medium", rate="-25%"))
                 thread = threading.Thread(target=run, daemon=True)
                 thread.start()
                 thread.join(timeout=10)
@@ -1040,7 +1040,7 @@ class SpeakResponseTests(unittest.TestCase):
                     mock.patch.object(player, "find_ffplay", return_value="fake-ffplay"), \
                     mock.patch.object(player.subprocess, "Popen", side_effect=process_factory(events)), \
                     mock.patch.object(player.engines, "start", fake_engine(Communicate)):
-                store.save_state(dict(store.DEFAULT_STATE))
+                store.save_state(dict(store.DEFAULT_STATE, voice="piper:en_US-hfc_male-medium"))
                 thread = threading.Thread(target=run, daemon=True)
                 thread.start()
                 thread.join(timeout=10)
@@ -1063,7 +1063,7 @@ class SpeakResponseTests(unittest.TestCase):
         self.assertEqual(engines.fallback_voice("fr-FR-DeniseNeural"), "piper:fr_FR-siwis-medium")
         self.assertEqual(engines.fallback_voice("en-US-AndrewMultilingualNeural"), "piper:en_US-hfc_male-medium")
         self.assertEqual(engines.fallback_voice("xx-XX-Unknown"), "piper:en_US-hfc_male-medium")
-        self.assertEqual(store.DEFAULT_VOICE, "piper:en_US-hfc_male-medium")
+        self.assertEqual(store.DEFAULT_VOICE, "neutts:mike")
 
     def test_render_without_ffmpeg_plays_the_audio_unchanged(self):
         with tempfile.TemporaryDirectory() as dir, \

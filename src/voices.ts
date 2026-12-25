@@ -12,7 +12,7 @@ export type VoiceInfo = {
 export type VoiceGender = 'Male' | 'Female'
 
 export const PIPER_PREFIX = 'piper:'
-export const DEFAULT_VOICE = 'piper:en_US-hfc_male-medium'
+export const DEFAULT_VOICE = 'neutts:mike'
 
 export function isLocal(voiceId: string): boolean {
   return voiceId.startsWith(PIPER_PREFIX)

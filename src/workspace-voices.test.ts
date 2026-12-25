@@ -7,10 +7,11 @@ const none = () => false
 const gender = (id: string) => VOICES.find((v) => v.id === id)?.gender
 
 test('automatic voices keep the engine and language, and prefer downloaded ones', () => {
-  const have = new Set(['piper:en_US-ryan-high', 'piper:en_US-lessac-medium', 'piper:en_US-amy-medium', DEFAULT_VOICE, 'piper:de_DE-thorsten-high'])
-  assert.deepEqual(autoPool(DEFAULT_VOICE, [], (v) => have.has(v)), ['piper:en_US-lessac-medium', 'piper:en_US-ryan-high', 'piper:en_US-amy-medium'])
+  const main = 'piper:en_US-hfc_male-medium'
+  const have = new Set(['piper:en_US-ryan-high', 'piper:en_US-lessac-medium', 'piper:en_US-amy-medium', main, 'piper:de_DE-thorsten-high'])
+  assert.deepEqual(autoPool(main, [], (v) => have.has(v)), ['piper:en_US-lessac-medium', 'piper:en_US-ryan-high', 'piper:en_US-amy-medium'])
   // One here: only one more is offered, never the whole list.
-  const one = autoPool(DEFAULT_VOICE, [], (v) => v === 'piper:en_US-lessac-medium')!
+  const one = autoPool(main, [], (v) => v === 'piper:en_US-lessac-medium')!
   assert.equal(one.length, 2)
   assert.equal(one[0], 'piper:en_US-lessac-medium')
 })
@@ -52,12 +53,13 @@ test('only workspaces Orca lists are shown, and bad files give none', () => {
 })
 
 test('each row offers automatic, the main voice, favourites and the voices of the engine', () => {
+  const main = 'piper:en_US-hfc_male-medium'
   const rows = workspaceRows([
     { path: '/a', name: 'a', voice: '', auto: true },
     { path: '/b', name: 'b', voice: 'piper:en_US-lessac-medium', auto: true },
     { path: '/c', name: 'c', voice: '', auto: false },
     { path: '/d', name: 'd', voice: 'en-GB-SoniaNeural', auto: false }
-  ], DEFAULT_VOICE, 'en-US', [{ value: 'kokoro:af_heart', label: 'Heart' }, { value: DEFAULT_VOICE, label: 'HFC' }], [])
+  ], main, 'en-US', [{ value: 'kokoro:af_heart', label: 'Heart' }, { value: main, label: 'HFC' }], [])
   assert.deepEqual(rows.map((r) => r.value), ['auto', 'auto', 'main', 'en-GB-SoniaNeural'])
   assert.deepEqual(rows[1].groups[0].options.map((o) => o.label), ['Lessac (auto)', 'Main voice: HFC'])
   assert.deepEqual(rows[1].groups.map((g) => g.label), [null, 'Favourites', 'Male', 'Female'])

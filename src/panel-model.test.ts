@@ -215,7 +215,12 @@ test('relative times read naturally', () => {
 
 test('voice picker marks Edge voices and keeps Edge favourites to the Edge engine', () => {
   const view = { ...M.VIEW_DEFAULTS, favourites: ['en-US-AndrewMultilingualNeural', 'piper:en_US-ryan-high'] }
-  const piper = M.voicePicker(config(), view, [], null)
+  const def = M.voicePicker(config(), view, [], null)
+  assert.equal(def.engine, 'neutts')
+  assert.equal(def.language, 'en-US')
+  assert.deepEqual(def.engines.map((e) => e.value), ['neutts', 'piper', 'edge'])
+  assert.equal(M.displayName('neutts:mike'), 'Mike')
+  const piper = M.voicePicker(config({ voice: 'piper:en_US-hfc_male-medium' }), view, [], null)
   assert.equal(piper.engine, 'piper')
   assert.deepEqual(piper.engines.map((e) => e.value), ['piper', 'edge'])
   assert.deepEqual(piper.quick.map((q) => q.value), ['piper:en_US-ryan-high'])
@@ -230,7 +235,7 @@ test('voice picker marks Edge voices and keeps Edge favourites to the Edge engin
 })
 
 test('voice groups become labelled optgroups without dividers', () => {
-  const groups = M.voicePicker(config(), M.VIEW_DEFAULTS, [], null).voices
+  const groups = M.voicePicker(config({ voice: 'piper:en_US-hfc_male-medium' }), M.VIEW_DEFAULTS, [], null).voices
   assert.ok(groups.length >= 1)
   for (const g of groups) {
     assert.ok(g.options.length > 0)
@@ -239,8 +244,8 @@ test('voice groups become labelled optgroups without dividers', () => {
   }
 })
 
-test('switching engine keeps the language when it can, else the default Piper voice', () => {
-  assert.deepEqual(M.engineSwitch('piper', 'multilingual', []), { voice: M.DEFAULTS.voice, language: null })
+test('switching engine keeps the language when it can, else the default NeuTTS voice', () => {
+  assert.deepEqual(M.engineSwitch('piper', 'multilingual', []), { voice: 'piper:en_US-lessac-medium', language: null })
   const kokoro = [{ id: 'kokoro:af_heart', label: 'Heart', lang: 'en-US', engine: 'kokoro' as const }]
   assert.deepEqual(M.engineSwitch('kokoro', 'en-US', kokoro), { voice: 'kokoro:af_heart', language: 'en-US' })
   const picker = M.voicePicker(config({ voice: 'kokoro:af_heart' }), M.VIEW_DEFAULTS, kokoro, null)
@@ -248,11 +253,13 @@ test('switching engine keeps the language when it can, else the default Piper vo
   assert.deepEqual(picker.voices, [{ label: null, options: [{ value: 'kokoro:af_heart', label: 'Heart' }] }])
   const neutts = [
     { id: 'neutts:amelia', label: 'Amelia', lang: 'en-US', engine: 'neutts' as const },
+    { id: 'neutts:mike', label: 'Mike', lang: 'en-US', engine: 'neutts' as const },
     { id: 'neutts:oscar', label: 'Oscar', lang: 'en-US', engine: 'neutts' as const }
   ]
-  assert.deepEqual(M.engineSwitch('neutts', 'en-US', neutts), { voice: 'neutts:amelia', language: 'en-US' })
+  assert.deepEqual(M.engineSwitch('neutts', 'en-US', neutts), { voice: 'neutts:mike', language: 'en-US' })
+  assert.deepEqual(M.engineSwitch('neutts', 'multilingual', neutts), { voice: 'neutts:mike', language: null })
   const neuttsPicker = M.voicePicker(config({ voice: 'neutts:amelia' }), M.VIEW_DEFAULTS, neutts, null)
-  assert.deepEqual(neuttsPicker.engines.map((e) => e.value), ['piper', 'neutts', 'edge'])
+  assert.deepEqual(neuttsPicker.engines.map((e) => e.value), ['neutts', 'piper', 'edge'])
   assert.equal(M.needsPreparing('neutts:amelia'), true)
   assert.equal(M.voiceLibraryGender('neutts:amelia'), 'Female')
   assert.equal(M.voiceLibraryGender('neutts:oscar'), 'Male')
@@ -264,12 +271,13 @@ test('switching engine keeps the language when it can, else the default Piper vo
 
 test('voice selector filters by gender but keeps the current voice visible', () => {
   const view = { ...M.VIEW_DEFAULTS, voiceGender: 'female' as const }
-  const picker = M.voicePicker(config(), view, [], null)
+  const piper = 'piper:en_US-hfc_male-medium'
+  const picker = M.voicePicker(config({ voice: piper }), view, [], null)
   const options = picker.voices.flatMap((group) => group.options)
   assert.equal(picker.voices[0].label, 'Current voice')
-  assert.ok(options.some((option) => option.value === M.DEFAULTS.voice))
+  assert.ok(options.some((option) => option.value === piper))
   assert.ok(options.some((option) => option.value === 'piper:en_US-lessac-medium'))
-  assert.ok(options.every((option) => option.value === M.DEFAULTS.voice || M.voiceLibraryGender(option.value) === 'Female'))
+  assert.ok(options.every((option) => option.value === piper || M.voiceLibraryGender(option.value) === 'Female'))
 })
 
 test('voice library exposes added Piper voices, filters disabled choices, and keeps language labels', () => {
@@ -279,13 +287,13 @@ test('voice library exposes added Piper voices, filters disabled choices, and ke
   }]
   const disabled = ['piper:en_US-ryan-high']
   const view = { ...M.VIEW_DEFAULTS, favourites: disabled }
-  const picker = M.voicePicker(config(), view, custom, null, disabled)
+  const picker = M.voicePicker(config({ voice: 'piper:en_US-hfc_male-medium' }), view, custom, null, disabled)
   assert.deepEqual(picker.languages.find((language) => language.value === 'ca-ES'), {
     value: 'ca-ES', label: 'Catalan (Spain)', flag: 'es'
   })
   assert.ok(M.voiceChoices('piper', 'ca-ES', custom).some((group) => group.options.some((option) => option.value === custom[0].id)))
   assert.equal(picker.quick.some((option) => option.value === disabled[0]), false)
-  assert.deepEqual(M.engineSwitch('piper', 'en-US', [], [M.DEFAULTS.voice]), {
+  assert.deepEqual(M.engineSwitch('piper', 'en-US', [], ['piper:en_US-hfc_male-medium']), {
     voice: 'piper:en_US-lessac-medium', language: 'en-US'
   })
 })
@@ -309,7 +317,7 @@ test('voice library filters by engine, language, gender and search', () => {
 test('changing language keeps a voice that is in both lists', () => {
   const c = config({ voice: 'en-US-AndrewMultilingualNeural' })
   assert.equal(M.languageSwitch('multilingual', c, []), null)
-  const next = M.languageSwitch('fr-FR', config(), [])
+  const next = M.languageSwitch('fr-FR', config({ voice: 'piper:en_US-hfc_male-medium' }), [])
   assert.ok(next && next.length > 0)
 })
 
@@ -330,7 +338,8 @@ test('setup status names the engine and shows progress', () => {
   assert.deepEqual(M.setupView({ phase: 'installing', voice: 'kokoro:af_heart' }, 'kokoro:af_heart', null), { kind: 'busy', text: 'Installing Kokoro…' })
   assert.deepEqual(M.setupView({ phase: 'installing', voice: 'neutts:amelia' }, 'neutts:amelia', null), { kind: 'busy', text: 'Installing NeuTTS…' })
   assert.deepEqual(M.setupView({ phase: 'downloading', voice: 'neutts:amelia', progress: 0.5 }, 'neutts:amelia', null), { kind: 'progress', text: 'Downloading NeuTTS… 50%', percent: 50 })
-  assert.equal(M.setupView({ phase: 'installing' }, M.DEFAULTS.voice, null)!.text, 'Installing Piper…')
+  assert.equal(M.setupView({ phase: 'installing' }, M.DEFAULTS.voice, null)!.text, 'Installing NeuTTS…')
+  assert.equal(M.setupView({ phase: 'installing' }, 'piper:en_US-ryan-high', null)!.text, 'Installing Piper…')
   const d = M.setupView({ phase: 'downloading', progress: 0.42 }, 'piper:en_US-ryan-high', null)!
   assert.equal(d.kind, 'progress')
   assert.equal(d.percent, 42)
@@ -555,7 +564,8 @@ test('engine and language switches keep the chosen gender', () => {
   const female = (id: string | null | undefined) => M.voiceLibraryGender(id!) === 'Female'
   assert.ok(female(M.engineSwitch('edge', 'en-US', [], [], 'female')?.voice))
   assert.equal(M.voiceLibraryGender(M.engineSwitch('edge', 'en-US', [], [], 'male')!.voice), 'Male')
-  assert.ok(female(M.languageSwitch('fr-FR', config(), [], [], 'female')))
+  const piper = config({ voice: 'piper:en_US-hfc_male-medium' })
+  assert.ok(female(M.languageSwitch('fr-FR', piper, [], [], 'female')))
   // A gender with no voice there still switches language.
-  assert.equal(M.languageSwitch('fr-FR', config(), [], [], 'unspecified'), M.languageSwitch('fr-FR', config(), []))
+  assert.equal(M.languageSwitch('fr-FR', piper, [], [], 'unspecified'), M.languageSwitch('fr-FR', piper, []))
 })

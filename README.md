@@ -7,7 +7,7 @@
 ## Highlights
 
 - **Replies read as they arrive**, one at a time and in full. New ones wait their turn in Up next.
-- **Natural voices that work offline.** Piper and Kokoro run on your own computer, with no account.
+- **Natural voices that work offline.** NeuTTS, Piper and Kokoro run on your own computer, with no account.
 - **Follow along word by word.** Click any sentence to jump there.
 - **Only what is worth hearing.** Links, hashes, tables, command output and diffs are left out or mentioned briefly.
 - **Replay anything** from History: replies, your own prompts, or any text you copy.
@@ -38,7 +38,7 @@ Piper, Kokoro and NeuTTS install themselves the first time you pick one of their
 
 1. Run `orca plugin install janvier-s/agent-voice` and approve it when Orca asks. It runs a local worker, so it needs your approval. A path to a local checkout works too.
 2. [Connect your agents](#connect-your-agents). OpenCode can be enabled in **Settings → General**.
-3. Open **AgentVoice** in the right sidebar and press **Last reply here** to hear the latest reply from the current workspace. The default Piper voice downloads once (about 60 to 120 MB). Automatic replies are read once it is there.
+3. Open **AgentVoice** in the right sidebar and press **Last reply here** to hear the latest reply from the current workspace. The default NeuTTS voice (Mike, US) downloads once. Automatic replies are read once it is there.
 4. Leave **Auto-read** on, at the top right of the panel, to hear new replies as they arrive.
 
 ## Connect your agents
@@ -63,9 +63,9 @@ The voice folder is `<Orca data>/plugins-data/janvier-s.agent-voice/voice`, unle
 
 | Engine | Offline | Voices | Highlighting |
 | --- | --- | --- | --- |
-| **Piper** (default) | Yes, after download | 32 starter voices; browse the official catalog in Settings | Word by word |
+| **NeuTTS** (default) | Yes, after download | 33 voices in 9 languages (English US and UK, French, German, Spanish, Italian, Portuguese, Japanese, Korean, Chinese) | Word by word |
+| **Piper** | Yes, after download | 32 starter voices; browse the official catalog in Settings | Word by word |
 | **Kokoro** | Yes, after download | 49 voices in 8 languages (English US and UK, Chinese, Spanish, French, Hindi, Italian, Portuguese) | Word by word (Chinese: by sentence) |
-| **NeuTTS** | Yes, after download | 33 voices in 9 languages (English US and UK, French, German, Spanish, Italian, Portuguese, Japanese, Korean, Chinese) | Word by word |
 | **System** | Yes | Your computer's own: macOS, Windows or eSpeak on Linux (tested on macOS only) | By sentence |
 | **Microsoft Edge** | No | 63 in 16 languages, 12 of them multilingual | Word by word |
 

@@ -519,6 +519,7 @@ class ActivityFeed {
   private historyStamp = ''
   private historyBusy = false
   extraVoices: NonNullable<Activity['extraVoices']> = []
+  discovering: Promise<void> | null = null
 
   private listener: { dispose(): void } | null = null
   private watcher: FSWatcher | null = null
@@ -530,18 +531,22 @@ class ActivityFeed {
     private readonly dir: () => string
   ) {}
 
-  async discover(): Promise<void> {
+  discover(): Promise<void> {
     const dir = this.dir()
-    try {
-      const result = await runSpeakScript(dir, ['--voices'], { timeoutMs: 20000 })
-      if (dir !== this.dir() || !this.timer) return
-      const voices = JSON.parse(result.stdout)
-      if (Array.isArray(voices)) this.extraVoices = voices
-      voicesByWorkspace?.nudge() // system and Kokoro voices can be given out now
-      await this.tick()
-    } catch (err) {
-      this.orca.log(`Voice discovery failed: ${String(err)}`)
-    }
+    const run = (async () => {
+      try {
+        const result = await runSpeakScript(dir, ['--voices'], { timeoutMs: 20000 })
+        if (dir !== this.dir() || !this.timer) return
+        const voices = JSON.parse(result.stdout)
+        if (Array.isArray(voices)) this.extraVoices = voices
+        voicesByWorkspace?.nudge() // system and Kokoro voices can be given out now
+        await this.tick()
+      } catch (err) {
+        this.orca.log(`Voice discovery failed: ${String(err)}`)
+      }
+    })()
+    this.discovering = run
+    return run
   }
 
   start(): void {
@@ -1171,6 +1176,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return { ok: false, message: 'Could not change that voice. Reopen Settings > Voice library and try again.' }
     }
     const saved = readVoiceState(sync.dir)
+    if (!activity.extraVoices.length && activity.discovering) await activity.discovering
     const extra = activity.extraVoices
     const known = [...new Set([
       ...VOICES.map((voice) => voice.id),

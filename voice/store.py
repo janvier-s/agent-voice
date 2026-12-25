@@ -24,7 +24,7 @@ PAUSE = HERE / ".voice-pause"  # pid of the playback worker that is paused
 MAX_ERROR_LOG_BYTES = 20_000
 MAX_PLAYBACK_LOG_BYTES = 40_000
 MAX_HISTORY_ENTRIES = 60
-DEFAULT_VOICE = "piper:en_US-hfc_male-medium"
+DEFAULT_VOICE = "neutts:mike"
 DEFAULT_RATE = "-5%"
 AUTOMATIC = ("hook", "orca", "opencode")  # sources of replies nobody asked to hear one by one
 

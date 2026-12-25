@@ -188,6 +188,7 @@ export function engineOf(id: string, extras: readonly Extra[] = []): Engine {
 export function voiceName(id: string | undefined, extras: readonly Extra[] = []): string {
   const extra = extras.find((v) => v.id === id)
   if (extra) return extra.label
+  if (id?.startsWith('neutts:')) return id.slice(7).replace(/^./, (c) => c.toUpperCase())
   return VOICES.find((v) => v.id === id)?.label ?? (id ?? '').replace(/^piper:/, '')
 }
 
@@ -230,9 +231,9 @@ export function filterVoiceLibrary(entries: readonly VoiceLibraryEntry[], filter
 }
 
 const ENGINE_LABELS: Record<Engine, string> = {
+  neutts: 'NeuTTS',
   piper: 'Piper',
   kokoro: 'Kokoro',
-  neutts: 'NeuTTS',
   system: 'System voices',
   edge: 'Microsoft Edge (online)'
 }
@@ -276,7 +277,7 @@ export function voicePicker(
   const available = extras.filter((v) => v.engine === engine && !disabled.includes(v.id))
   const language = available.find((v) => v.id === config.voice)?.lang ?? languageForVoice(config.voice, languagePick)
   const codes = engine === 'kokoro' || engine === 'neutts' || engine === 'system'
-    ? [...new Set(available.map((v) => v.lang))]
+    ? [...new Set(available.length ? available.map((v) => v.lang) : [language])]
     : [...new Set([
       ...languagesWithVoices(edge, disabled).map((l) => l.code).filter((code) => !edge || voicesForLanguage(code, true, disabled).some((v) => !isLocal(v.id))),
       ...available.map((v) => v.lang)
@@ -364,7 +365,7 @@ export function engineSwitch(
   const matching = pool.filter((v) => v.lang === language)
   const gendered = matching.filter((v) => matchesGender(v.id, gender))
   const preferred = gendered.length ? gendered : matching
-  const fallback = next === 'piper' && !disabled.includes(DEFAULT_VOICE) ? DEFAULT_VOICE
+  const fallback = next === engineOf(DEFAULT_VOICE) && !disabled.includes(DEFAULT_VOICE) ? DEFAULT_VOICE
     : (pool.find((v) => matchesGender(v.id, gender)) ?? pool[0])?.id
   const voice = preferred.find((v) => v.id === DEFAULT_VOICE)?.id ?? preferred[0]?.id ?? fallback
   return voice ? { voice, language: matching.length ? language : null } : null
