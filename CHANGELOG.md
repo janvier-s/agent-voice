@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.31.3
+
+- Fixed **Open agent** wrongly reporting live managed chat agents as finished when `agents.list` omits them or uses the provider's inner session ID instead of `orcaSessionId`.
+
 ## 1.31.2
 
 - Changed the default engine to **NeuTTS** and the default voice to **Mike** (`neutts:mike`, English US).

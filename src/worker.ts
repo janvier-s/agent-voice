@@ -17,6 +17,7 @@ import {
 import {
   AgentCapture,
   localAgents,
+  matchesOrcaAgent,
   type OrcaAgent,
   type Turn,
   type WorkerRow,
@@ -1067,9 +1068,18 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const supportsWorkspaceAgentStatus = orca.api.major > 1 || (orca.api.major === 1 && orca.api.minor >= 10)
     if (entry.sessionID && supportsWorkspaceAgentStatus && orca.host.has('agents.list')) {
       const { agents } = await orca.host.call('agents.list', { workspaceId: workspace.id })
-      const agent = agents.find((item) => item.sessionId === entry.sessionID)
-      // `done` only means the agent finished its turn, and chat agents have no terminal: it is closed once it leaves the list.
-      if (!agent) return { ok: false, message: 'That agent has finished, so there is nothing to open. Its reply stays in History.' }
+      let found = agents.some((item) => item.sessionId === entry.sessionID)
+      if (!found) {
+        // `agents.list` may omit managed chats or report a provider sessionId instead of `orcaSessionId`.
+        try {
+          const local = await localAgents<{ agents: OrcaAgent[] }>(['agent', 'list'])
+          found = (local.agents ?? []).some((item) => matchesOrcaAgent(item, entry.sessionID!))
+        } catch {
+          // Local CLI unavailable: rely on `agents.list` alone.
+        }
+      }
+      // `done` only means the agent finished its turn, and chat agents have no terminal: it is closed once it leaves both lists.
+      if (!found) return { ok: false, message: 'That agent has finished, so there is nothing to open. Its reply stays in History.' }
     }
     await orca.host.call('workspace.open', { workspaceId: workspace.id })
     return { ok: true, message: `Opened ${workspace.name}.` }

@@ -589,9 +589,19 @@ export type OrcaAgent = {
   state: string
   worktreeId: string
   updatedAt: number
+  paneKey?: string | null
   lastAssistantMessage?: string | null
   /** Chat title; Orca's bots name their suggestion runs "Look around". */
   title?: string
+}
+
+/** True when `agent` from `orca agent list` matches a History entry's sessionID (Orca session ID or paneKey suffix). */
+export function matchesOrcaAgent(agent: Pick<OrcaAgent, 'orcaSessionId' | 'paneKey'>, sessionID: string): boolean {
+  const target = sessionID.trim().replace(/^orca_session_id:/i, '')
+  if (!target) return false
+  if (agent.orcaSessionId === target) return true
+  const pane = agent.paneKey ?? ''
+  return pane === target || pane.endsWith(`:${target}`)
 }
 
 /** Orca's "Look around" runs write suggestions for the person, not replies to read aloud. */

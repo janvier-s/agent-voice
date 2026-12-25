@@ -511,6 +511,38 @@ test('publishes history to the panel whenever the file changes', async () => {
     assert.deepEqual(await worker.request('voice.openEntry', { id: 'r4' }), { ok: true, message: 'Opened Scratch.' })
     assert.deepEqual(await worker.request('voice.openEntry', { id: 'r2' }), { ok: false, message: 'That agent has finished, so there is nothing to open. Its reply stays in History.' })
     assert.equal(host.callsOf('workspace.open').length, 3)
+
+    // A managed chat listed by `orca agent list` (by orcaSessionId or paneKey suffix) still opens even if absent from `agents.list`.
+    assert.equal(main.matchesOrcaAgent({ orcaSessionId: 'ac6b5866-aa74-48b3-a59a-123605c2407f', paneKey: 'structured-agent-session-ac6b5866-aa74-48b3-a59a-123605c2407f:e3d6ea9c-718e-4b8d-aa97-4b5ca9c242f0' }, 'ac6b5866-aa74-48b3-a59a-123605c2407f'), true)
+    assert.equal(main.matchesOrcaAgent({ orcaSessionId: 'ac6b5866-aa74-48b3-a59a-123605c2407f', paneKey: 'structured-agent-session-ac6b5866-aa74-48b3-a59a-123605c2407f:e3d6ea9c-718e-4b8d-aa97-4b5ca9c242f0' }, 'e3d6ea9c-718e-4b8d-aa97-4b5ca9c242f0'), true)
+    assert.equal(main.matchesOrcaAgent({ orcaSessionId: 'ac6b5866-aa74-48b3-a59a-123605c2407f', paneKey: 'structured-agent-session-ac6b5866-aa74-48b3-a59a-123605c2407f:e3d6ea9c-718e-4b8d-aa97-4b5ca9c242f0' }, 'closed-session'), false)
+    const fakeCli = join(dir, process.platform === 'win32' ? 'fake-orca.cmd' : 'fake-orca.sh')
+    const cliPayload = JSON.stringify({
+      ok: true,
+      result: {
+        agents: [{
+          orcaSessionId: 'ac6b5866-aa74-48b3-a59a-123605c2407f',
+          paneKey: 'structured-agent-session-ac6b5866-aa74-48b3-a59a-123605c2407f:e3d6ea9c-718e-4b8d-aa97-4b5ca9c242f0'
+        }]
+      }
+    })
+    writeFileSync(fakeCli, process.platform === 'win32' ? `@echo ${cliPayload}\r\n` : `#!/bin/sh\nprintf '%s\\n' '${cliPayload}'\n`, { mode: 0o755 })
+    const prevCli = process.env.ORCA_CLI_COMMAND
+    process.env.ORCA_CLI_COMMAND = fakeCli
+    try {
+      writeFileSync(main.historyPath(dir), JSON.stringify([
+        reply, closedReply,
+        { ...reply, id: 'r5', sessionID: 'ac6b5866-aa74-48b3-a59a-123605c2407f' },
+        { ...reply, id: 'r6', sessionID: 'e3d6ea9c-718e-4b8d-aa97-4b5ca9c242f0' }
+      ]), 'utf8')
+      assert.deepEqual(await worker.request('voice.openEntry', { id: 'r5' }), { ok: true, message: 'Opened Scratch.' })
+      assert.deepEqual(await worker.request('voice.openEntry', { id: 'r6' }), { ok: true, message: 'Opened Scratch.' })
+      assert.deepEqual(await worker.request('voice.openEntry', { id: 'r2' }), { ok: false, message: 'That agent has finished, so there is nothing to open. Its reply stays in History.' })
+    } finally {
+      if (prevCli === undefined) delete process.env.ORCA_CLI_COMMAND
+      else process.env.ORCA_CLI_COMMAND = prevCli
+    }
+    assert.equal(host.callsOf('workspace.open').length, 5)
     assert.equal((await worker.request('voice.openEntry', { id: 'missing' })).ok, false)
     assert.equal((await worker.request('voice.clearHistory')).ok, true)
     assert.deepEqual(entries(), [])
