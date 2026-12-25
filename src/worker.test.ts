@@ -408,7 +408,7 @@ test('the Python scripts and the worker share the defaults and the NeuTTS voices
   const result = spawnSync('python3', ['-B', '-c', code], { cwd: main.BUNDLED_VOICE_DIR, encoding: 'utf8' })
   const [defaults, voices] = JSON.parse(result.stdout) as [Record<string, unknown>, [string, string, string][]]
   assert.deepEqual(defaults, { ...main.DEFAULT_STATE })
-  assert.equal(voices.length, 22)
+  assert.equal(voices.length, 33)
   for (const [speaker, lang, gender] of voices) {
     assert.equal(voiceLang(`neutts:${speaker}`), lang)
     assert.equal(voiceGender(`neutts:${speaker}`), gender)

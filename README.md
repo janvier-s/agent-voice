@@ -65,7 +65,7 @@ The voice folder is `<Orca data>/plugins-data/janvier-s.agent-voice/voice`, unle
 | --- | --- | --- | --- |
 | **Piper** (default) | Yes, after download | 32 starter voices; browse the official catalog in Settings | Word by word |
 | **Kokoro** | Yes, after download | 49 voices in 8 languages (English US and UK, Chinese, Spanish, French, Hindi, Italian, Portuguese) | Word by word (Chinese: by sentence) |
-| **NeuTTS** | Yes, after download | 22 voices in 9 languages (English, French, German, Spanish, Italian, Portuguese, Japanese, Korean, Chinese) | Word by word |
+| **NeuTTS** | Yes, after download | 33 voices in 9 languages (English US and UK, French, German, Spanish, Italian, Portuguese, Japanese, Korean, Chinese) | Word by word |
 | **System** | Yes | Your computer's own: macOS, Windows or eSpeak on Linux (tested on macOS only) | By sentence |
 | **Microsoft Edge** | No | 63 in 16 languages, 12 of them multilingual | Word by word |
 

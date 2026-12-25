@@ -140,6 +140,10 @@ class SetupTests(NeuttsCase):
         self.files = {name: name.encode() for name in local_voices.NEUTTS_CORE_FILES}
         self.files[local_voices.NEUTTS_JAPANESE_ARCHIVE] = self.archive("japanese/sys.dic")
         self.files[local_voices.NEUTTS_COREML_ARCHIVE] = self.archive("decoder.mlmodelc/model.mil")
+        self.files[local_voices.NEUTTS_EN_VOICES_ARCHIVE] = self.archive_many({
+            "voices/oliver.mtv": b"mtv",
+            "voices/voices.json": json.dumps({"oliver": {"transcript": "Hello.", "language": "en"}}).encode(),
+        })
         digests = {name: hashlib.sha256(data).hexdigest() for name, data in self.files.items()}
         for patcher in (patch.object(local_voices, "neutts_supported", return_value=True),
                         patch.object(local_voices, "neutts_wants_coreml", return_value=False),
@@ -154,11 +158,23 @@ class SetupTests(NeuttsCase):
             zf.writestr(name, "x")
         return data.getvalue()
 
+    @staticmethod
+    def archive_many(entries):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as zf:
+            for name, content in entries.items():
+                zf.writestr(name, content)
+        return data.getvalue()
+
     def serve(self):
-        return serve(lambda url: self.files[url.removeprefix(local_voices.NEUTTS_BASE)])
+        def lookup(url):
+            if url == local_voices.NEUTTS_EN_VOICES_URL:
+                return self.files[local_voices.NEUTTS_EN_VOICES_ARCHIVE]
+            return self.files[url.removeprefix(local_voices.NEUTTS_BASE)]
+        return serve(lookup)
 
     def test_catalogue_and_platform_gate(self):
-        for machine, macos, count in [("arm64", "15.1", 22), ("arm64", "12.7", 0), ("x86_64", "15.1", 0)]:
+        for machine, macos, count in [("arm64", "15.1", 33), ("arm64", "12.7", 0), ("x86_64", "15.1", 0)]:
             patch.stopall()
             with patch.object(local_voices.sys, "platform", "darwin"), \
                     patch.object(local_voices.platform, "machine", return_value=machine), \
@@ -167,6 +183,7 @@ class SetupTests(NeuttsCase):
                 voices = [v for v in local_voices.catalogue() if v["engine"] == "neutts"]
             self.assertEqual(len(voices), count)
         self.assertEqual(samples.language("neutts:camille"), "fr")
+        self.assertEqual(samples.language("neutts:oliver"), "en")
         self.assertTrue(samples.test_line("neutts:camille").startswith("Ceci est un test"))
 
     def test_setup_downloads_only_what_the_voice_needs(self):
@@ -176,10 +193,14 @@ class SetupTests(NeuttsCase):
             self.assertEqual(urlopen.call_count, len(local_voices.NEUTTS_CORE_FILES))
             self.assertTrue(engines.installed("neutts:amelia"))
             self.assertFalse(engines.installed("neutts:haruka"))
+            self.assertFalse(engines.installed("neutts:oliver"))
             local_voices.ensure_neutts("neutts:amelia")
             self.assertEqual(urlopen.call_count, len(local_voices.NEUTTS_CORE_FILES))
             local_voices.ensure_neutts("neutts:haruka")
+            local_voices.ensure_neutts("neutts:oliver")
+            self.assertTrue(engines.installed("neutts:oliver"))
         self.assertEqual((self.model / "japanese" / "sys.dic").read_text(), "x")
+        self.assertTrue((self.model / "voices" / "oliver.mtv").is_file())
         self.assertEqual(list(self.model.parent.glob(".unpack-*")), [])
 
     def test_a_corrupt_file_is_refused(self):

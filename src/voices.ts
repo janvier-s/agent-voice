@@ -175,10 +175,21 @@ const KOKORO_LANGUAGES: Record<string, string> = {
   ff: 'fr-FR', hf: 'hi-IN', hm: 'hi-IN', if: 'it-IT', im: 'it-IT', pf: 'pt-BR', pm: 'pt-BR'
 }
 
-/** Language and gender of each built-in NeuTTS Mini 1 speaker (voice/local_voices.py NEUTTS_VOICES). */
+/** Language and gender of each NeuTTS Mini 1 speaker (voice/local_voices.py NEUTTS_VOICES). */
 const NEUTTS_VOICES_META: Record<string, { lang: string; gender: VoiceGender }> = {
   amelia: { lang: 'en-US', gender: 'Female' },
   oscar: { lang: 'en-US', gender: 'Male' },
+  sylvia: { lang: 'en-US', gender: 'Female' },
+  celine: { lang: 'en-US', gender: 'Female' },
+  maria: { lang: 'en-US', gender: 'Female' },
+  john: { lang: 'en-US', gender: 'Male' },
+  phil: { lang: 'en-US', gender: 'Male' },
+  mike: { lang: 'en-US', gender: 'Male' },
+  cori: { lang: 'en-GB', gender: 'Female' },
+  helen: { lang: 'en-GB', gender: 'Female' },
+  oliver: { lang: 'en-GB', gender: 'Male' },
+  george: { lang: 'en-GB', gender: 'Male' },
+  arthur: { lang: 'en-GB', gender: 'Male' },
   camille: { lang: 'fr-FR', gender: 'Female' },
   chloe: { lang: 'fr-FR', gender: 'Female' },
   louis: { lang: 'fr-FR', gender: 'Male' },

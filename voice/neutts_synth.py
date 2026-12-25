@@ -197,8 +197,32 @@ def _synthesize_line(tts, line, speaker, lang):
     return np.concatenate(parts), _word_starts(line, words)
 
 
-def _write_framed(out, tts, lines, speaker, lang):
+_VOICE_LOCK = threading.Lock()
+
+
+def _ensure_extra_voice(tts, model_dir, speaker):
+    """Register a pre-encoded `.mtv` voice from `<model_dir>/voices/` on first use."""
+    if speaker in getattr(tts, "SPEAKERS", ()) or speaker in getattr(tts, "_added", ()):
+        return
+    voices_dir = pathlib.Path(model_dir) / "voices"
+    mtv = voices_dir / f"{speaker}.mtv"
+    meta_path = voices_dir / "voices.json"
+    if not mtv.is_file() or not meta_path.is_file():
+        return
+    with _VOICE_LOCK:
+        if speaker in getattr(tts, "_added", ()):
+            return
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        info = meta.get(speaker) if isinstance(meta, dict) else None
+        if not isinstance(info, dict) or not info.get("transcript"):
+            return
+        tts.add_voice(speaker, str(mtv), str(info["transcript"]), language=str(info.get("language") or "en"))
+
+
+def _write_framed(out, tts, lines, speaker, lang, model_dir=None):
     """Write framed 24 kHz PCM + word timings for `lines` to binary stream `out`."""
+    if model_dir is not None:
+        _ensure_extra_voice(tts, model_dir, speaker)
     out.write(json.dumps({"sample_rate": int(tts.sample_rate), "timings": True}).encode("ascii") + b"\n")
     out.flush()
     for line in lines:
@@ -266,7 +290,7 @@ def _owns(info_file, token):
         return False
 
 
-def _answer(conn, tts, token):
+def _answer(conn, tts, token, model_dir=None):
     """Serve one connection. Returns False when it asked the helper to stop."""
     conn.settimeout(10.0)
     with conn.makefile("rb") as reader, conn.makefile("wb") as writer:
@@ -279,7 +303,7 @@ def _answer(conn, tts, token):
             return False
         if req.get("cmd") == "synth":
             conn.settimeout(60.0)  # a client that stops reading must not hold the helper forever
-            _write_framed(writer, tts, req["lines"], req["speaker"], req["lang"])
+            _write_framed(writer, tts, req["lines"], req["speaker"], req["lang"], model_dir=model_dir)
     return True
 
 
@@ -306,7 +330,7 @@ def _serve(model_dir, info_path, idle_seconds):
         _prefer_performance_cores()
         try:
             with conn:
-                if not _answer(conn, tts, token):
+                if not _answer(conn, tts, token, model_dir=model_dir):
                     stop.set()
         except Exception:
             pass  # the client left, or the engine refused the text: the client sees the stream end
@@ -348,9 +372,10 @@ def main():
     # Keep stdout clean for the binary framed protocol: neutts prints to stdout.
     out = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-    tts = _load(pathlib.Path(model_dir).resolve(), lang)
+    root = pathlib.Path(model_dir).resolve()
+    tts = _load(root, lang)
     try:
-        _write_framed(out, tts, json.load(sys.stdin), speaker, lang)
+        _write_framed(out, tts, json.load(sys.stdin), speaker, lang, model_dir=root)
     finally:
         tts.close()
         out.close()

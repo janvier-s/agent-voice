@@ -50,10 +50,21 @@ TIMED_MODEL = "kokoro-v1.0.int8.timed.onnx"
 
 # --- NeuTTS Mini 1 -------------------------------------------------------------------------
 
-# Built-in NeuTTS Mini 1 voices: (speaker, label, locale, neutts language, gender).
+# Built-in + extra pre-encoded NeuTTS Mini 1 voices: (speaker, label, locale, neutts language, gender).
 NEUTTS_VOICES = (
     ("amelia", "Amelia", "en-US", "en", "Female"),
     ("oscar", "Oscar", "en-US", "en", "Male"),
+    ("sylvia", "Sylvia", "en-US", "en", "Female"),
+    ("celine", "Celine", "en-US", "en", "Female"),
+    ("maria", "Maria", "en-US", "en", "Female"),
+    ("john", "John", "en-US", "en", "Male"),
+    ("phil", "Phil", "en-US", "en", "Male"),
+    ("mike", "Mike", "en-US", "en", "Male"),
+    ("cori", "Cori", "en-GB", "en", "Female"),
+    ("helen", "Helen", "en-GB", "en", "Female"),
+    ("oliver", "Oliver", "en-GB", "en", "Male"),
+    ("george", "George", "en-GB", "en", "Male"),
+    ("arthur", "Arthur", "en-GB", "en", "Male"),
     ("camille", "Camille", "fr-FR", "fr", "Female"),
     ("chloe", "Chloe", "fr-FR", "fr", "Female"),
     ("louis", "Louis", "fr-FR", "fr", "Male"),
@@ -75,12 +86,18 @@ NEUTTS_VOICES = (
     ("wei", "Wei", "zh-CN", "zh", "Male"),
     ("hao", "Hao", "zh-CN", "zh", "Male"),
 )
+NEUTTS_EXTRA_VOICES = frozenset({
+    "sylvia", "celine", "maria", "john", "phil", "mike",
+    "cori", "helen", "oliver", "george", "arthur",
+})
 NEUTTS_MAP = {speaker: (label, locale, lang, gender) for speaker, label, locale, lang, gender in NEUTTS_VOICES}
 NEUTTS_LANGUAGES = {speaker: locale for speaker, _, locale, _, _ in NEUTTS_VOICES}
 NEUTTS_PACKAGE = "neutts==2.0.1"
 NEUTTS_BASE = "https://github.com/janvier-s/agent-voice-models/releases/download/neutts-mini-1-0d00c58/"
+NEUTTS_EN_VOICES_URL = "https://github.com/janvier-s/agent-voice-models/releases/download/neutts-en-voices-v1/neutts-en-voices.zip"
 NEUTTS_COREML_ARCHIVE = "neutts-coreml.zip"
 NEUTTS_JAPANESE_ARCHIVE = "neutts-japanese.zip"
+NEUTTS_EN_VOICES_ARCHIVE = "neutts-en-voices.zip"
 # SHA-256 of every release asset the plugin downloads. The archives are optional parts.
 NEUTTS_ASSETS = {
     "neutts-backbone-q8_0.gguf": "03385d49ed39ff33cb560cb996b4d687c2bd504d9f9cc4bc1e829ee6deb7c119",
@@ -90,6 +107,7 @@ NEUTTS_ASSETS = {
     "THIRD_PARTY_NOTICES.md": "2de9fcd01bab616fcd49dd545659d0e69a95f0823d5e7b6d6376a074983fc32c",
     NEUTTS_COREML_ARCHIVE: "a987ca8972aa0d39ec27d2ab50a57fe226adfe8877dd0ca32825b4e73066869f",
     NEUTTS_JAPANESE_ARCHIVE: "d71c36405edd5aac6370725ed2155e915961da2a4f508d7b4f96b61bc2c80507",
+    NEUTTS_EN_VOICES_ARCHIVE: "3af4c59a5bae711a6fe75ed8711801cae2aee630c6e83c9bcd25041c40146c06",
 }
 NEUTTS_CORE_FILES = tuple(name for name in NEUTTS_ASSETS if not name.endswith(".zip"))
 
@@ -200,14 +218,21 @@ def _neutts_python():
     return env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
+def _neutts_extra_ready(model, speaker):
+    return (speaker not in NEUTTS_EXTRA_VOICES
+            or ((model / "voices" / f"{speaker}.mtv").is_file() and (model / "voices" / "voices.json").is_file()))
+
+
 def neutts_installed(voice):
     """The runtime and the model files `voice` needs are there (checked when they were downloaded)."""
     root = store.HERE / "neutts"
     model = root / "model"
-    _, _, lang, _ = NEUTTS_MAP[voice[7:]]
+    speaker = voice[7:]
+    _, _, lang, _ = NEUTTS_MAP[speaker]
     return (neutts_supported() and _neutts_python().is_file() and (root / NEUTTS_PACKAGE).is_file()
             and all((model / name).is_file() for name in NEUTTS_CORE_FILES)
-            and (lang != "ja" or (model / "japanese").is_dir()))
+            and (lang != "ja" or (model / "japanese").is_dir())
+            and _neutts_extra_ready(model, speaker))
 
 
 def _safe_extract_zip(archive, target_dir):
@@ -225,9 +250,10 @@ def _install_archive(name, model, on_progress):
     """Download and unpack one archive next to the model, then move its folders into place: an
     interrupted setup never leaves a folder that looks complete."""
     import engines
+    url = NEUTTS_EN_VOICES_URL if name == NEUTTS_EN_VOICES_ARCHIVE else NEUTTS_BASE + name
     with tempfile.TemporaryDirectory(prefix=".unpack-", dir=model.parent) as folder:
         archive = pathlib.Path(folder) / name
-        engines._fetch(NEUTTS_BASE + name, archive, on_progress, lambda part: verified(part, NEUTTS_ASSETS[name]))
+        engines._fetch(url, archive, on_progress, lambda part: verified(part, NEUTTS_ASSETS[name]))
         unpacked = pathlib.Path(folder) / "files"
         unpacked.mkdir()
         _safe_extract_zip(archive, unpacked)
@@ -272,6 +298,8 @@ def ensure_neutts(voice):
             steps = [name for name in NEUTTS_CORE_FILES if not verified(model / name, NEUTTS_ASSETS[name])]
             if lang == "ja" and not (model / "japanese").is_dir():
                 steps.append(NEUTTS_JAPANESE_ARCHIVE)
+            if not _neutts_extra_ready(model, speaker):
+                steps.append(NEUTTS_EN_VOICES_ARCHIVE)
             if neutts_wants_coreml() and not any(model.glob("*.mlmodelc")):
                 steps.append(NEUTTS_COREML_ARCHIVE)
             for index, name in enumerate(steps):

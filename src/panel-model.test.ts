@@ -258,6 +258,8 @@ test('switching engine keeps the language when it can, else the default Piper vo
   assert.equal(M.needsPreparing('neutts:amelia'), true)
   assert.equal(M.voiceLibraryGender('neutts:amelia'), 'Female')
   assert.equal(M.voiceLibraryGender('neutts:oscar'), 'Male')
+  assert.equal(M.voiceLibraryGender('neutts:oliver'), 'Male')
+  assert.equal(M.voiceLibraryGender('neutts:cori'), 'Female')
   assert.equal(M.DEFAULTS.keepNeuttsWarm, false)
   assert.equal(M.parseSettings({ keepNeuttsWarm: true }).keepNeuttsWarm, true)
 })
