@@ -196,14 +196,18 @@ def neutts_supported():
 
 
 def _neutts_wants_coreml():
-    """Apple Neural Engine acceleration requires Apple Silicon on macOS 14+."""
+    """Apple Neural Engine acceleration requires Apple Silicon M2+ (FEAT_I8MM) on macOS 14+."""
     if sys.platform != "darwin" or platform.machine().lower() not in ("arm64", "aarch64"):
         return False
     try:
         major = int((platform.mac_ver()[0] or "0").split(".", 1)[0])
-    except ValueError:
+        if major < 14:
+            return False
+        proc = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.optional.arm.FEAT_I8MM"],
+                              capture_output=True, text=True, timeout=5)
+        return proc.stdout.strip() == "1"
+    except (ValueError, OSError, subprocess.SubprocessError):
         return False
-    return major >= 14
 
 
 def _neutts_model_dir(root):
@@ -285,12 +289,15 @@ def ensure_neutts(voice):
     _, _, lang, _ = NEUTTS_MAP[speaker]
 
     root = store.HERE / "neutts"
-    root.mkdir(exist_ok=True)
     model = _neutts_model_dir(root)
-    model.mkdir(parents=True, exist_ok=True)
     env = root / "venv"
     python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     marker = root / NEUTTS_PACKAGE
+    # Fast path once installed: skip re-hashing ~80 MB of weights on every reply.
+    if python.exists() and neutts_installed(voice):
+        return [str(python), str(pathlib.Path(__file__).with_name("neutts_synth.py")), str(model), speaker, lang]
+    root.mkdir(exist_ok=True)
+    model.mkdir(parents=True, exist_ok=True)
     base = _neutts_base_url()
 
     def progress(phase, **data):

@@ -11,6 +11,7 @@ import pathlib
 import platform
 import re
 import struct
+import subprocess
 import sys
 
 # Always disable telemetry and keep runtime offline once weights are cached locally.
@@ -134,10 +135,30 @@ def _word_starts(line, words):
 
 
 def _neural_engine_mode(model_dir):
-    """Use Apple Neural Engine in the background when Core ML bundles are present on macOS."""
-    if platform.system() == "Darwin" and any(model_dir.glob("*.mlmodelc")):
-        return "background"
-    return "off"
+    """Use Apple Neural Engine in the background on M2+ macOS 14+ when Core ML bundles exist."""
+    if platform.system() != "Darwin" or not any(model_dir.glob("*.mlmodelc")):
+        return "off"
+    try:
+        major = int((platform.mac_ver()[0] or "0").split(".", 1)[0])
+        if major < 14:
+            return "off"
+        proc = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.optional.arm.FEAT_I8MM"],
+                              capture_output=True, text=True, timeout=5)
+        return "background" if proc.stdout.strip() == "1" else "off"
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return "off"
+
+
+def _thread_count():
+    """Optimal CPU thread count for the 37M NeuTTS Mini 1 model.
+
+    Using 4+ threads on small ggml models triggers cross-core barrier stalls (especially when
+    other apps or agents are active); 2 threads hits the latency/throughput sweet spot.
+    """
+    override = os.environ.get("AGENTVOICE_NEUTTS_THREADS", "").strip()
+    if override.isdigit() and int(override) > 0:
+        return int(override)
+    return min(2, max(1, os.cpu_count() or 2))
 
 
 def _synthesize_line(tts, line, speaker, lang):
@@ -175,6 +196,7 @@ def main():
         backbone_repo=str(root),
         language=lang,
         neural_engine=_neural_engine_mode(root),
+        n_threads=_thread_count(),
     )
     try:
         lines = json.load(sys.stdin)
