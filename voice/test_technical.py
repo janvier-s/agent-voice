@@ -230,6 +230,19 @@ class AlwaysTests(unittest.TestCase):
         self.both("- [x] Add the setting\n- [ ] Update the docs", ["Add the setting", "Update the docs"])
         self.both("One.\n\n---\n\nTwo.\n\n***\n\nThree.\n\n===\n<!-- hidden\nnote -->\nFour.", ["One.", "Two.", "Three.", "Four."])
         self.both("Add a switch\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nSigned-off-by: A B <a@b.co>", ["Add a switch"])
+        self.both(
+            '::orca-visual{file="pane-icons-c27a.html" title="Your three icons, with Oleafly\'s"}\n\n'
+            "Oleafly uses its own icon for the PDF pane.",
+            ["Oleafly uses its own icon for the PDF pane."],
+        )
+        self.both(
+            'Here is the chart ::orca-visual{file="chart.html" title="Latency"} and the summary.',
+            ["Here is the chart and the summary."],
+        )
+        self.both(
+            ":::note[Heads up]\nKeep the inner prose.\n:::\nUse std::vector{1, 2} in C++.",
+            ["Keep the inner prose.", "Use std:vector{1, 2} in C++."],
+        )
 
 
 class SettingTests(unittest.TestCase):

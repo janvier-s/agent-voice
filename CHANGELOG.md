@@ -2,6 +2,11 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.31.1
+
+- Filtered Markdown leaf and container directives (such as Orca's `::orca-visual{...}` inline visual tags) out of spoken text.
+- Coordinator replies triggered by a dispatched worker's `worker_done` completion notice now auto-read aloud, while dispatched workers themselves and other agent-to-agent mail stay muted.
+
 ## 1.31.0
 
 - Added 11 curated US and UK English voices to **NeuTTS** (Sylvia, Celine, Maria, John, Phil, Mike for English US; Cori, Helen, Oliver, George, Arthur for English UK — 33 NeuTTS voices total), downloaded on demand from `janvier-s/agent-voice-models@neutts-en-voices-v1` with SHA-256 verification.

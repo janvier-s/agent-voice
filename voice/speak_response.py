@@ -376,7 +376,8 @@ def hook_mode():
             session_id=str(data.get("sessionID") or data.get("session_id") or data.get("conversationId") or ""),
             cwd=str(data.get("cwd") or os.getcwd()),
         )
-        if (len(prose) < 2 or transcripts.is_bot_turn(data) or transcripts.is_bot_message(user_text)
+        if (len(prose) < 2 or transcripts.is_bot_turn(data)
+                or (transcripts.is_bot_message(user_text) and not transcripts.is_worker_done_message(user_text))
                 or transcripts.is_bot_message(reply)):
             return  # nothing left to say, or a message between bots: kept in history, never read
         if not data.get("lastUserInput") and user_text:

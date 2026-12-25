@@ -602,6 +602,11 @@ export function isAgentMail(text: string): boolean {
   return /^──── From:|\[Agent mail\./i.test(text.trim())
 }
 
+/** A dispatched worker's completion notice waking the coordinator to report to the user. */
+export function isWorkerDoneMail(text: string): boolean {
+  return /^(?:────|----) From:[^\n]*\(worker_done\)/i.test(text.trim())
+}
+
 type Conversation = {
   orcaSessionId: string
   state?: string
@@ -639,7 +644,7 @@ export function agentPrompt(entries: Conversation['entries']) {
     const text = entry.text.trim()
     if (!text) continue
     if (isAgentMail(text)) {
-      if (latest) fromAgent = true
+      if (latest && !isWorkerDoneMail(text)) fromAgent = true
       latest = false
       continue
     }

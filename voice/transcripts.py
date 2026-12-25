@@ -198,17 +198,27 @@ def _short_code(match, read_links=False, read_technical=True):
     return code
 
 
+_WORKER_DONE = re.compile(r"^(?:────|----) From:[^\n]*\(worker_done\)", re.IGNORECASE)
+
+
 def is_bot_message(text):
     """Agent mail, as Orca delivers it from one agent to another."""
     text = str(text or "").lstrip()
     return text.startswith(("──── From:", "---- From:")) or "[Agent mail." in text
 
 
+def is_worker_done_message(text):
+    """A dispatched worker's completion notice waking the coordinator to report to the user."""
+    return bool(_WORKER_DONE.match(str(text or "").lstrip()))
+
+
 def is_bot_turn(data):
-    """A turn between bots: flagged by the Orca worker (agent mail, "Look around"), or started by agent mail."""
+    """A turn between bots: flagged by the Orca worker (agent mail, "Look around"), or started by agent mail.
+    A worker_done wakeup prompts the coordinator to report back to the user, so it is read aloud."""
     if data.get("botTurn") is True:
         return True
-    return is_bot_message(data.get("lastUserInput") or data.get("last_user_input") or "")
+    user_in = data.get("lastUserInput") or data.get("last_user_input") or ""
+    return is_bot_message(user_in) and not is_worker_done_message(user_in)
 
 
 # Tables: heard as a short mention by default ("A table with 3 rows."), or row by row as

@@ -679,17 +679,24 @@ test('only new completed local turns are captured, including long chats and rele
 
 test('agent mail and Look around runs are marked as bot turns', async () => {
   const mail = '──── From: ORCA_SESSION_ID:X (orca_session_id:x) (status) ────\nSubject: Done'
+  const workerDone = '──── From: structworker_880558a7-3685-47f4-8d9b-6fb7875f8563 (worker_done) ────\nSubject: Done'
   assert.deepEqual(main.agentPrompt([
     { kind: 'message', role: 'user', text: 'Fix the player' },
     { kind: 'message', role: 'assistant', text: 'Started.' },
     { kind: 'message', role: 'user', text: mail }
   ]), { prompt: 'Fix the player', dispatched: false, task: undefined, fromAgent: true })
+  assert.deepEqual(main.agentPrompt([
+    { kind: 'message', role: 'user', text: 'Fix the player' },
+    { kind: 'message', role: 'assistant', text: 'Started.' },
+    { kind: 'message', role: 'user', text: workerDone }
+  ]), { prompt: 'Fix the player', dispatched: false, task: undefined, fromAgent: false })
   assert.equal(main.agentPrompt([{ kind: 'message', role: 'user', text: mail }])?.fromAgent, true)
   assert.equal(main.agentPrompt([
     { kind: 'message', role: 'user', text: mail },
     { kind: 'message', role: 'user', text: 'Thanks, now ship it' }
   ])?.fromAgent, false)
   assert.equal(main.isMachineText(mail), true)
+  assert.equal(main.isMachineText(workerDone), true)
 
   const captured: main.Turn[] = []
   const deliver = async (_agent: main.OrcaAgent, turn: main.Turn) => { captured.push(turn) }

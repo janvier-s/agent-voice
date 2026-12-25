@@ -97,11 +97,47 @@ class CleanupTests(unittest.TestCase):
 class BotTurnTests(unittest.TestCase):
     def test_bot_messages_and_look_around_are_not_read(self):
         mail = "──── From: ORCA_SESSION_ID:X (orca_session_id:x) (status) ────\nSubject: Add a thing"
+        worker_done = "──── From: structworker_880558a7-3685-47f4-8d9b-6fb7875f8563 (worker_done) ────\nSubject: Done\n[Agent mail.]"
         self.assertTrue(transcripts.is_bot_turn({"lastUserInput": mail}))
         self.assertTrue(transcripts.is_bot_turn({"botTurn": True}))
         self.assertTrue(transcripts.is_bot_message("Done.\n[Agent mail. Status never wakes]"))
+        self.assertFalse(transcripts.is_bot_turn({"lastUserInput": worker_done}))
+        self.assertTrue(transcripts.is_worker_done_message(worker_done))
+        self.assertFalse(transcripts.is_worker_done_message(mail))
         self.assertFalse(transcripts.is_bot_turn({"lastUserInput": "Please fix the player"}))
         self.assertTrue(store.is_machine_text(mail))
+        self.assertTrue(store.is_machine_text(worker_done))
+
+    def test_worker_done_wakeup_reads_coordinator_reply_but_not_dispatched_worker(self):
+        worker_done = "──── From: structworker_880558a7-3685-47f4-8d9b-6fb7875f8563 (worker_done) ────\nSubject: Done"
+        with tempfile.TemporaryDirectory() as dir, \
+                mock.patch.object(store, "HERE", pathlib.Path(dir)), \
+                mock.patch.object(store, "HISTORY", pathlib.Path(dir) / ".voice-history.json"), \
+                mock.patch.object(store, "STATE", pathlib.Path(dir) / ".voice-state"), \
+                mock.patch.object(store, "STATE_LOCK", pathlib.Path(dir) / ".voice-state.lock"), \
+                mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(player, "spawn_worker") as spawn:
+            store.update_state({"focused_workspace_only": False})
+            # Coordinator woken by worker_done reports to the user -> spoken.
+            coord = {
+                "last_assistant_message": "Both commits are done, on this Mac only.",
+                "lastUserInput": worker_done,
+            }
+            with mock.patch.object(sr.sys, "stdin", io.StringIO(json.dumps(coord))):
+                sr.hook_mode()
+            spawn.assert_called_once()
+            # A dispatched worker woken by worker_done is still muted as a background run.
+            spawn.reset_mock()
+            tp = pathlib.Path(dir) / "worker.jsonl"
+            tp.write_text(
+                json.dumps({"type": "user", "message": {"content": "You are a dispatched worker.\nYour task ID is: task_1"}}) + "\n"
+                + json.dumps({"type": "user", "message": {"content": worker_done}}) + "\n",
+                encoding="utf-8",
+            )
+            sub = {"last_assistant_message": "Sub-worker summary done.", "transcript_path": str(tp)}
+            with mock.patch.object(sr.sys, "stdin", io.StringIO(json.dumps(sub))):
+                sr.hook_mode()
+            spawn.assert_not_called()
 
     def test_hook_records_bot_turns_without_speaking(self):
         with tempfile.TemporaryDirectory() as dir, \

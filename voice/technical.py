@@ -79,6 +79,15 @@ def strip_secrets(text):
 # --- Markdown clutter ----------------------------------------------------------------------
 
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_ATTRS = r"\{(?:[^}\"'\n]|\"(?:\\.|[^\"\n])*\"|'(?:\\.|[^'\n])*')*\}"
+_DIRECTIVE_LINE = re.compile(
+    rf"(?m)^[ \t]*(?::{{2,3}}[A-Za-z][\w-]*(?:\[[^\]\n]*\])?(?:{_ATTRS})?|:{{3,}})[ \t]*$"
+)
+_DIRECTIVE_INLINE = re.compile(
+    r"(?<![\w:])::[A-Za-z][\w-]*(?:\[[^\]\n]*\])?"
+    r"\{(?:[^}\"'\n]|\"(?:\\.|[^\"\n])*\"|'(?:\\.|[^'\n])*')*="
+    r"(?:[^}\"'\n]|\"(?:\\.|[^\"\n])*\"|'(?:\\.|[^'\n])*')*\}"
+)
 _TRAILER = re.compile(
     r"(?im)^[\s>*`-]*(?:Co-Authored-By:.*|(?:Signed-off|Reviewed|Acked|Tested|Reported|Suggested)-by:.*@.*"
     r"|Change-Id:\s*I[0-9a-f]{8,}.*|(?:\U0001f916\s*)?Generated with \[?Claude Code\b.*)$"
@@ -94,9 +103,13 @@ def outside_code(text, change):
 
 
 def strip_clutter(text):
-    """Leave out HTML comments, commit trailers and checkbox markers outside code blocks."""
+    """Leave out HTML comments, directives, commit trailers and checkbox markers outside code blocks."""
     def clean(part):
-        return _CHECKBOX.sub(r"\1", _TRAILER.sub("", _COMMENT.sub(" ", part)))
+        part = _COMMENT.sub(" ", part)
+        part = _DIRECTIVE_LINE.sub("", part)
+        part = _DIRECTIVE_INLINE.sub(" ", part)
+        part = _TRAILER.sub("", part)
+        return _CHECKBOX.sub(r"\1", part)
     return outside_code(text, clean)
 
 
