@@ -8,6 +8,9 @@ export type PiperCatalogVoice = {
   modelCardUrl: string
 }
 
+export const PIPER_VOICES_REVISION = '6f75de497640247e030d7607ac2a5fe335b6f8e9'
+export const PIPER_VOICES_INDEX_SHA256 = '6e67342ffef49ae65fcbc450c953e66cebfeb5ec056bca53fac8cb9c89eb908b'
+
 const ID = /^[a-z]{2,3}_[A-Z]{2}-[a-zA-Z0-9_]+-(?:x_low|low|medium|high)$/
 const CODE = /^[a-z]{2,3}_[A-Z]{2}$/
 const QUALITIES = new Set<PiperCatalogVoice['quality']>(['x_low', 'low', 'medium', 'high'])
@@ -22,7 +25,8 @@ export function isPiperCatalogVoice(value: unknown): value is PiperCatalogVoice 
     && typeof voice.quality === 'string' && QUALITIES.has(voice.quality as PiperCatalogVoice['quality'])
     && typeof voice.sizeBytes === 'number' && Number.isSafeInteger(voice.sizeBytes) && voice.sizeBytes > 0
     && typeof voice.modelCardUrl === 'string'
-    && voice.modelCardUrl.startsWith('https://huggingface.co/rhasspy/piper-voices/blob/main/')
+    && (voice.modelCardUrl.startsWith(`https://huggingface.co/rhasspy/piper-voices/blob/${PIPER_VOICES_REVISION}/`)
+      || voice.modelCardUrl.startsWith('https://huggingface.co/rhasspy/piper-voices/blob/main/'))
 }
 
 /** Parse only complete Piper entries whose model, matching config, and model card are present. */
@@ -63,7 +67,7 @@ export function parsePiperCatalog(value: unknown): PiperCatalogVoice[] {
       languageLabel: `${english} (${country})`,
       quality: quality as PiperCatalogVoice['quality'],
       sizeBytes: model.size_bytes,
-      modelCardUrl: `https://huggingface.co/rhasspy/piper-voices/blob/main/${cardPath}`
+      modelCardUrl: `https://huggingface.co/rhasspy/piper-voices/blob/${PIPER_VOICES_REVISION}/${cardPath}`
     })
   }
   return voices.sort((a, b) => a.lang.localeCompare(b.lang) || a.label.localeCompare(b.label))

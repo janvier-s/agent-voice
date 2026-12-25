@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -6,7 +7,13 @@ import { ACTIVITY_KEY, HISTORY_KEY, type Activity, type HistoryEntry, type Quiet
 import { engineOf, isQuiet, quietLabel } from './panel-model'
 import { PIPER_PREFIX, RATES, VOICES, DEFAULT_VOICE, isLocal, voiceLang } from './voices'
 import { autoPool } from './workspace-voices'
-import { parsePiperCatalog, searchPiperCatalog, type PiperCatalogVoice } from './piper-catalog'
+import {
+  PIPER_VOICES_INDEX_SHA256,
+  PIPER_VOICES_REVISION,
+  parsePiperCatalog,
+  searchPiperCatalog,
+  type PiperCatalogVoice
+} from './piper-catalog'
 import {
   AgentCapture,
   localAgents,
@@ -48,7 +55,7 @@ import {
 export * from './state'
 
 const TOGGLE_HOTKEY = process.platform === 'darwin' ? 'Cmd+Alt+V' : 'Ctrl+Alt+V'
-const PIPER_CATALOG_URL = 'https://huggingface.co/rhasspy/piper-voices/raw/main/voices.json'
+const PIPER_CATALOG_URL = `https://huggingface.co/rhasspy/piper-voices/raw/${PIPER_VOICES_REVISION}/voices.json`
 let piperCatalog: Promise<PiperCatalogVoice[]> | null = null
 
 function errorText(error: unknown): string {
@@ -71,6 +78,8 @@ async function officialPiperCatalog(): Promise<PiperCatalogVoice[]> {
       if (!response.ok) throw new Error(`Catalog request returned HTTP ${response.status}`)
       const body = await response.text()
       if (body.length > 25_000_000) throw new Error('Catalog response was unexpectedly large')
+      const digest = createHash('sha256').update(body, 'utf8').digest('hex')
+      if (digest !== PIPER_VOICES_INDEX_SHA256) throw new Error('Catalog checksum mismatch')
       const voices = parsePiperCatalog(JSON.parse(body) as unknown)
       if (!voices.length) throw new Error('The official catalog contained no usable voices')
       return voices
@@ -449,8 +458,8 @@ class StateSync {
     if (previous && sameSynced(previous, next)) return
     this.applied = next
     if (!next.enabled && (previous?.enabled ?? true)) await stopPlayback(this.voiceDir, 'readback turned off').catch(() => false)
-    if ((isLocal(next.voice) || next.voice.startsWith('kokoro:') || next.voice.startsWith('neutts:')) && next.voice !== previous?.voice) {
-      // Install the runtime and download the voice now, so the first read does not wait for it.
+    if (previous !== null && (isLocal(next.voice) || next.voice.startsWith('kokoro:') || next.voice.startsWith('neutts:')) && next.voice !== previous.voice) {
+      // Install the runtime and download the voice when the user picks it, never on activation.
       feed?.pickVoice(next.voice)
       void runSpeakScript(this.voiceDir, ['--prepare'], { timeoutMs: 15 * 60_000 }).catch((err) =>
         this.orca.log(`Voice setup error: ${String(err)}`)
@@ -458,7 +467,7 @@ class StateSync {
     }
     if (previous?.keep_neutts_warm && !next.keep_neutts_warm) {
       void runSpeakScript(this.voiceDir, ['--stop-neutts-daemon']).catch(() => {})
-    } else if (!previous?.keep_neutts_warm && next.keep_neutts_warm && next.voice.startsWith('neutts:')) {
+    } else if (previous !== null && !previous.keep_neutts_warm && next.keep_neutts_warm && next.voice.startsWith('neutts:')) {
       void runSpeakScript(this.voiceDir, ['--warm-neutts'], { timeoutMs: 15 * 60_000 }).catch((err) =>
         this.orca.log(`NeuTTS warm-up error: ${String(err)}`)
       )
@@ -472,6 +481,9 @@ class StateSync {
       } catch (err) {
         this.orca.log(`OpenCode integration sync error: ${String(err)}`)
       }
+    } else if (previous?.opencode_integration) {
+      const removed = removeOpenCodeIntegration(this.voiceDir)
+      if (!removed.ok) this.orca.log(`OpenCode integration removal error: ${removed.message}`)
     }
     // The focused workspace mutes other workspaces, and spares it the spoken workspace intro.
     const focusNeeded = (state: SyncedState | null | undefined) => !!state && (state.focused_workspace_only || state.announce_workspace)

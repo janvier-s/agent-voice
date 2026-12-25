@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { isPiperCatalogVoice, parsePiperCatalog, searchPiperCatalog } from './piper-catalog.ts'
+import { PIPER_VOICES_REVISION, isPiperCatalogVoice, parsePiperCatalog, searchPiperCatalog } from './piper-catalog.ts'
 
 const catalog = {
   'en_US-amy-medium': {
@@ -43,7 +43,7 @@ test('parses complete official Piper entries and excludes unsafe or incomplete p
     languageLabel: 'English (United States)',
     quality: 'medium',
     sizeBytes: 68_000_000,
-    modelCardUrl: 'https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/amy/medium/MODEL_CARD'
+    modelCardUrl: `https://huggingface.co/rhasspy/piper-voices/blob/${PIPER_VOICES_REVISION}/en/en_US/amy/medium/MODEL_CARD`
   })
   assert.ok(isPiperCatalogVoice(voices[0]))
   assert.ok(!isPiperCatalogVoice({ ...voices[0], modelCardUrl: 'https://example.com/model' }))

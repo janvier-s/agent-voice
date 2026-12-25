@@ -30,7 +30,9 @@ import timing
 import workspace_voices
 
 PIPER_PREFIX = "piper:"
-PIPER_VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+PIPER_VOICES_REVISION = "6f75de497640247e030d7607ac2a5fe335b6f8e9"
+PIPER_VOICES_INDEX_SHA256 = "6e67342ffef49ae65fcbc450c953e66cebfeb5ec056bca53fac8cb9c89eb908b"
+PIPER_VOICES_URL = f"https://huggingface.co/rhasspy/piper-voices/resolve/{PIPER_VOICES_REVISION}"
 PIPER_ID = re.compile(r"[a-z]{2,3}_[A-Z]{2}-[A-Za-z0-9_]+-(?:x_low|low|medium|high)\Z")
 IDLE_TIMEOUT = 20  # seconds without anything from Edge before giving up
 EDGE_SAMPLE_RATE = 24_000
@@ -389,8 +391,8 @@ def _find_python():
     return []
 
 
-# The alignment extra adds `onnx`, which lets Piper report where each phoneme is in the audio.
-PIPER_PACKAGE = "piper-tts[alignment]"
+# Pinned versions: alignment extra adds `onnx`, which lets Piper report phoneme timings.
+PIPER_PACKAGES = ("piper-tts[alignment]==1.9.2", "onnx==1.24.0")
 
 
 def _has_alignments():
@@ -413,9 +415,9 @@ def add_alignments_later():
         try:
             uv = _find_uv()
             if uv:
-                _run([uv, "pip", "install", "--python", str(piper_python()), PIPER_PACKAGE], "Adding Piper alignments")
+                _run([uv, "pip", "install", "--python", str(piper_python()), *PIPER_PACKAGES], "Adding Piper alignments")
             else:
-                _run([str(piper_python()), "-m", "pip", "install", "-q", PIPER_PACKAGE], "Adding Piper alignments")
+                _run([str(piper_python()), "-m", "pip", "install", "-q", *PIPER_PACKAGES], "Adding Piper alignments")
             store.log_event("Piper word timing installed (onnx)")
         except Exception as exc:
             store.log_error("Could not add Piper word timing; reading continues without it", exc)
@@ -432,26 +434,62 @@ def _install_runtime():
         uv = _find_uv()
         if uv:
             _run([uv, "venv", "--python", PIPER_PYTHON_VERSIONS[0], str(venv)], "Creating the Piper environment")
-            _run([uv, "pip", "install", "--python", str(piper_python()), PIPER_PACKAGE], "Installing piper-tts")
+            _run([uv, "pip", "install", "--python", str(piper_python()), *PIPER_PACKAGES], "Installing piper-tts")
         else:
             python = _find_python()
             if not python:
                 raise RuntimeError("Piper needs uv or Python 3.10-3.14 to install, and neither was found")
             _run([*python, "-m", "venv", str(venv)], "Creating the Piper environment")
-            _run([str(piper_python()), "-m", "pip", "install", "-q", PIPER_PACKAGE], "Installing piper-tts")
+            _run([str(piper_python()), "-m", "pip", "install", "-q", *PIPER_PACKAGES], "Installing piper-tts")
     except Exception:
         shutil.rmtree(venv, ignore_errors=True)  # retry from scratch next time
         raise
     store.log_event(f"Piper runtime installed in {time.monotonic() - started:.0f}s")
 
 
-def _voice_url(name, suffix):
-    """Hugging Face URL of a Piper voice file, e.g. en/en_US/lessac/medium/en_US-lessac-medium.onnx."""
+def _voice_relpath(name, suffix):
+    """Relative path of a Piper voice file, e.g. en/en_US/lessac/medium/en_US-lessac-medium.onnx."""
     if not PIPER_ID.fullmatch(name):
         raise ValueError(f"{name!r} is not a Piper voice name. Choose a voice from the Piper catalog")
     lang, *speaker, quality = name.split("-")
-    path = "/".join([lang.split("_")[0], lang, "-".join(speaker), quality, name + suffix])
-    return f"{PIPER_VOICES_URL}/{urllib.parse.quote(path)}"
+    return "/".join([lang.split("_")[0], lang, "-".join(speaker), quality, name + suffix])
+
+
+def _voice_url(name, suffix):
+    """Pinned Hugging Face URL of a Piper voice file."""
+    return f"{PIPER_VOICES_URL}/{urllib.parse.quote(_voice_relpath(name, suffix))}"
+
+
+def _file_md5(path):
+    digest = hashlib.md5()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _piper_voices_index():
+    """Cached rhasspy/piper-voices voices.json at PIPER_VOICES_REVISION, verified by SHA-256."""
+    index = piper_dir() / f"voices-{PIPER_VOICES_REVISION[:12]}.json"
+    if not local_voices.verified(index, PIPER_VOICES_INDEX_SHA256):
+        index.parent.mkdir(parents=True, exist_ok=True)
+        _fetch(f"{PIPER_VOICES_URL}/voices.json", index)
+        if not local_voices.verified(index, PIPER_VOICES_INDEX_SHA256):
+            index.unlink(missing_ok=True)
+            raise RuntimeError("Checksum mismatch for Piper voices.json. Check your network and retry")
+    return json.loads(index.read_text(encoding="utf-8"))
+
+
+def _verify_piper_file(path, relpath, entry):
+    files = entry.get("files") if isinstance(entry, dict) else None
+    meta = files.get(relpath) if isinstance(files, dict) else None
+    expected_md5 = meta.get("md5_digest") if isinstance(meta, dict) else None
+    expected_size = meta.get("size_bytes") if isinstance(meta, dict) else None
+    if not expected_md5 or not isinstance(expected_md5, str):
+        raise RuntimeError(f"Piper voice file {relpath} is not listed in the pinned catalog")
+    if (expected_size is not None and path.stat().st_size != expected_size) or _file_md5(path) != expected_md5:
+        path.unlink(missing_ok=True)
+        raise RuntimeError(f"Checksum mismatch for {path.name}. Check your network and retry")
 
 
 def _fetch(url, target, on_progress=None):
@@ -478,13 +516,20 @@ def _download_voice(name):
     started = time.monotonic()
     model = piper_model(name)
     model.parent.mkdir(parents=True, exist_ok=True)
+    index = _piper_voices_index()
+    entry = index.get(name)
+    if not isinstance(entry, dict):
+        raise ValueError(f"{name!r} is not in the pinned Piper voice catalog")
 
     def progress(fraction):
         store.write_status("setup", {"phase": "downloading", "voice": PIPER_PREFIX + name, "progress": round(fraction, 3)})
 
     progress(0.0)
-    _fetch(_voice_url(name, ".onnx.json"), model.with_suffix(".onnx.json"))
+    config_path = model.with_suffix(".onnx.json")
+    _fetch(_voice_url(name, ".onnx.json"), config_path)
+    _verify_piper_file(config_path, _voice_relpath(name, ".onnx.json"), entry)
     _fetch(_voice_url(name, ".onnx"), model, progress)
+    _verify_piper_file(model, _voice_relpath(name, ".onnx"), entry)
     if not _voice_ready(name):
         raise RuntimeError(f"Piper voice {name} did not download; check the name")
     store.log_event(f"Piper voice {name} downloaded in {time.monotonic() - started:.0f}s")

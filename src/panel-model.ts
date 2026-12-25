@@ -46,7 +46,7 @@ export const DEFAULTS: Config = {
   rate: '-5%',
   volume: 100,
   muteBackground: true,
-  opencodeIntegration: true,
+  opencodeIntegration: false,
   focusedWorkspaceOnly: true,
   readLinksAndIds: false,
   announceWorkspace: true,

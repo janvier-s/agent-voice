@@ -6,6 +6,8 @@ Notable changes to AgentVoice. Small fixes are grouped with the release they shi
 
 - Added **NeuTTS** (NeuTTS Mini 1) as a third offline local TTS engine with 22 built-in voices across 9 languages, word-by-word highlighting, Apple Neural Engine acceleration on Apple Silicon M2+, and zero-account first-use setup from `janvier-s/agent-voice-models`.
 - Added opt-in **Keep NeuTTS warm** setting (off by default) to keep NeuTTS loaded between replies for faster startup (~220 MB RAM while active; sleeps automatically after 10 minutes idle).
+- OpenCode integration (`Include OpenCode`) is now opt-in (default off), displays its target path (`~/.config/opencode/plugins/`), and cleanly removes AgentVoice's files when turned off.
+- Local Piper runtime/voice downloads now run only on explicit user voice selection or playback (never on plugin activation), with pinned `piper-tts[alignment]==1.9.2`, `onnx==1.24.0`, pinned `rhasspy/piper-voices` Hugging Face revision, and verified model checksums.
 
 ## 1.29.8
 

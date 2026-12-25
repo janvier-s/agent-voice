@@ -45,7 +45,7 @@ ASSETS = {
 BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
 PACKAGE = "kokoro-onnx==0.6.1"
 # `onnx` adds the duration output that gives word timing (see kokoro_timed.py).
-PACKAGES = (PACKAGE, "onnx")
+PACKAGES = (PACKAGE, "onnx==1.24.0")
 MODEL = "kokoro-v1.0.int8.onnx"
 TIMED_MODEL = "kokoro-v1.0.int8.timed.onnx"
 

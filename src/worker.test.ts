@@ -245,6 +245,38 @@ test('installs and updates the OpenCode plugin without rewriting it when disable
   }
 })
 
+test('OpenCode integration defaults off on activation and removes managed files when toggled off', async () => {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'agent-voice-opencode-optin-'))
+  const previousEnv = process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR
+  const ocConfig = join(dir, 'opencode')
+  const voiceDir = join(dir, 'voice')
+  process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR = ocConfig
+  const host = mockHost({
+    settings: { voiceDir, voice: 'system:Fixture', focusedWorkspaceOnly: false }
+  })
+  const until = async (check: () => boolean) => { for (let i = 0; i < 80 && !check(); i++) await sleep(50) }
+  try {
+    const worker = await mountWorker(main, { host })
+    assert.equal(main.DEFAULT_STATE.opencode_integration, false)
+    assert.equal(existsSync(join(ocConfig, 'plugins', 'agent-voice.js')), false)
+
+    spawnSync('python3', [join(voiceDir, 'speak_response.py'), '--write-state'], { input: JSON.stringify({ opencode_integration: true }) })
+    await until(() => existsSync(join(ocConfig, 'plugins', 'agent-voice.js')))
+    assert.equal(existsSync(join(ocConfig, 'plugins', 'agent-voice.js')), true)
+    assert.equal(existsSync(join(ocConfig, 'plugins', 'agent-voice.config.json')), true)
+
+    spawnSync('python3', [join(voiceDir, 'speak_response.py'), '--write-state'], { input: JSON.stringify({ opencode_integration: false }) })
+    await until(() => !existsSync(join(ocConfig, 'plugins', 'agent-voice.js')))
+    assert.equal(existsSync(join(ocConfig, 'plugins', 'agent-voice.js')), false)
+    assert.equal(existsSync(join(ocConfig, 'plugins', 'agent-voice.config.json')), false)
+    await worker.deactivate()
+  } finally {
+    if (previousEnv === undefined) delete process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR
+    else process.env.AGENT_VOICE_OPENCODE_CONFIG_DIR = previousEnv
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 function stateDir(prefix: string, state?: Record<string, unknown>): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   if (state) writeFileSync(join(dir, '.voice-state'), JSON.stringify(state), 'utf8')

@@ -87,7 +87,7 @@ export const DEFAULT_STATE: VoiceState = {
   rate: '-5%',
   volume: 100,
   mute_background: true,
-  opencode_integration: true,
+  opencode_integration: false,
   focused_workspace_only: true,
   read_links_and_ids: false,
   announce_workspace: true,
@@ -460,7 +460,7 @@ function installedPair(pair: IntegrationFile[]): boolean {
 
 export function syncOpenCodeIntegration(
   voiceDir: string,
-  enabled = true,
+  enabled = false,
   pluginsDir = openCodePluginsDir()
 ): { installed: boolean; enabled: boolean; pluginPath: string; configPath: string } {
   const pluginPath = join(pluginsDir, 'agent-voice.js')

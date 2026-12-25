@@ -157,6 +157,53 @@ class LocalVoiceTests(unittest.TestCase):
             self.assertTrue(engines._neutts(engines.Speech(), "Hello.", "neutts:amelia", clip))
             framed.assert_called_once()
 
+    def test_piper_download_pins_revision_and_verifies_checksums(self):
+        import hashlib
+        import json
+        self.assertIn(engines.PIPER_VOICES_REVISION, engines.PIPER_VOICES_URL)
+        self.assertNotIn("/main", engines.PIPER_VOICES_URL)
+        name = "en_US-hfc_male-medium"
+        cfg_bytes = b'{"sample_rate": 22050}'
+        onnx_bytes = b"good-onnx-bytes"
+        rel_cfg = engines._voice_relpath(name, ".onnx.json")
+        rel_onnx = engines._voice_relpath(name, ".onnx")
+        index_bytes = json.dumps({
+            name: {
+                "files": {
+                    rel_cfg: {"size_bytes": len(cfg_bytes), "md5_digest": hashlib.md5(cfg_bytes).hexdigest()},
+                    rel_onnx: {"size_bytes": len(onnx_bytes), "md5_digest": hashlib.md5(onnx_bytes).hexdigest()},
+                }
+            }
+        }).encode()
+        index_sha = hashlib.sha256(index_bytes).hexdigest()
+
+        def bad_fetch(url, target, on_progress=None):
+            if url.endswith("/voices.json"):
+                target.write_bytes(index_bytes)
+            elif url.endswith(".onnx.json"):
+                target.write_bytes(cfg_bytes)
+            else:
+                target.write_bytes(b"corrupt-onnx-bytes")
+
+        with patch.object(engines, "PIPER_VOICES_INDEX_SHA256", index_sha), \
+                patch.object(engines, "_fetch", side_effect=bad_fetch):
+            with self.assertRaisesRegex(RuntimeError, "Checksum mismatch"):
+                engines._download_voice(name)
+        self.assertFalse(engines.piper_model(name).exists())
+
+        def good_fetch(url, target, on_progress=None):
+            if url.endswith("/voices.json"):
+                target.write_bytes(index_bytes)
+            elif url.endswith(".onnx.json"):
+                target.write_bytes(cfg_bytes)
+            else:
+                target.write_bytes(onnx_bytes)
+
+        with patch.object(engines, "PIPER_VOICES_INDEX_SHA256", index_sha), \
+                patch.object(engines, "_fetch", side_effect=good_fetch):
+            engines._download_voice(name)
+        self.assertTrue(engines._voice_ready(name))
+
     def test_paused_jump_then_relative_seek_and_private_playback(self):
         speech = engines.Speech()
         speech.sample_rate = 24000

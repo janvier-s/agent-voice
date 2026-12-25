@@ -198,9 +198,9 @@
       {
         "key": "opencodeIntegration",
         "title": "Include OpenCode",
-        "description": "Installs a small AgentVoice add-on in OpenCode, which has no reply hook of its own.",
+        "description": "Opt in to install AgentVoice files into OpenCode's global plugins folder (~/.config/opencode/plugins/ or $OPENCODE_CONFIG_DIR/plugins/). Turning this off removes them.",
         "type": "boolean",
-        "default": true
+        "default": false
       },
       {
         "key": "focusedWorkspaceOnly",

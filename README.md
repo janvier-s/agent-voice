@@ -37,13 +37,13 @@ Piper, Kokoro and NeuTTS install themselves the first time you pick one of their
 ## Quick start
 
 1. Run `orca plugin install janvier-s/agent-voice` and approve it when Orca asks. It runs a local worker, so it needs your approval. A path to a local checkout works too.
-2. [Connect your agents](#connect-your-agents). OpenCode needs nothing.
+2. [Connect your agents](#connect-your-agents). OpenCode can be enabled in **Settings → General**.
 3. Open **AgentVoice** in the right sidebar and press **Last reply here** to hear the latest reply from the current workspace. The default Piper voice downloads once (about 60 to 120 MB).
 4. Leave **Auto-read** on, at the top right of the panel, to hear new replies as they arrive.
 
 ## Connect your agents
 
-**OpenCode:** no setup. AgentVoice installs a small add-on in OpenCode's global plugins folder (normally `~/.config/opencode/plugins/`) and keeps it current. Turn off **Include OpenCode** to stop reading its replies.
+**OpenCode:** turn on **Include OpenCode** in **Settings → General**. AgentVoice installs its add-on in OpenCode's global plugins folder (`~/.config/opencode/plugins/` or `$OPENCODE_CONFIG_DIR/plugins/`) and removes those files when you turn the setting off.
 
 **Claude Code, Codex and Antigravity:** point the agent's Stop hook at `speak_response.py` in the voice folder:
 
