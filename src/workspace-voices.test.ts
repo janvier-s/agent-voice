@@ -34,6 +34,12 @@ test('Kokoro and system voices come from the discovered list', () => {
   assert.deepEqual(autoPool('kokoro:af_heart', kokoro, () => true), ['kokoro:am_michael', 'kokoro:af_bella'])
   const system = ['Albert', 'Samantha', 'Zarvox', 'Fiona', 'Reed (English (US))'].map((id) => ({ id: `system:${id}`, label: id, lang: 'en-US', engine: 'system' as const }))
   assert.deepEqual(autoPool('system:Samantha', system, () => true), ['system:Reed (English (US))', 'system:Fiona'])
+  const neutts = [
+    { id: 'neutts:amelia', label: 'Amelia', lang: 'en-US', engine: 'neutts' as const },
+    { id: 'neutts:oscar', label: 'Oscar', lang: 'en-US', engine: 'neutts' as const }
+  ]
+  assert.equal(autoPool('neutts:amelia', [], () => true), null)
+  assert.deepEqual(autoPool('neutts:amelia', neutts, () => true), ['neutts:oscar'])
 })
 
 test('only workspaces Orca lists are shown, and bad files give none', () => {

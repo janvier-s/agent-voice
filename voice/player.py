@@ -1155,7 +1155,7 @@ def _read_when_ready(prose, ffplay, ffmpeg, clip, source, cwd, workspaceId, entr
         started = time.monotonic()
         try:
             speech = engines.start(prose, voice, rate, clip, ffmpeg, **fallback)
-            synth_rate = "+0%" if voice.startswith("system:") else rate
+            synth_rate = "+0%" if voice.startswith(("system:", "neutts:")) else rate
             intro = _intro_audio(said, voice, rate, clip, ffmpeg) if said and (start <= 1 or resumed) else None
             reason = _play(ffplay, ffmpeg, clip, speech, synth_rate, status, start, intro)
         finally:

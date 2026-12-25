@@ -212,7 +212,7 @@ def write_state_mode():
 def _missing_voices():
     """Workspace voices that must be downloaded before they can read."""
     voices = workspace_voices.assigned(store.load_state())
-    return [v for v in voices if v.startswith(("piper:", "kokoro:")) and not engines.available(v)]
+    return [v for v in voices if v.startswith(("piper:", "kokoro:", "neutts:")) and not engines.available(v)]
 
 
 def sync_workspaces_mode():

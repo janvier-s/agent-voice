@@ -246,6 +246,18 @@ test('switching engine keeps the language when it can, else the default Piper vo
   const picker = M.voicePicker(config({ voice: 'kokoro:af_heart' }), M.VIEW_DEFAULTS, kokoro, null)
   assert.deepEqual(picker.engines.map((e) => e.value), ['piper', 'kokoro', 'edge'])
   assert.deepEqual(picker.voices, [{ label: null, options: [{ value: 'kokoro:af_heart', label: 'Heart' }] }])
+  assert.equal(picker.neuttsNotice, false)
+  const neutts = [
+    { id: 'neutts:amelia', label: 'Amelia', lang: 'en-US', engine: 'neutts' as const },
+    { id: 'neutts:oscar', label: 'Oscar', lang: 'en-US', engine: 'neutts' as const }
+  ]
+  assert.deepEqual(M.engineSwitch('neutts', 'en-US', neutts), { voice: 'neutts:amelia', language: 'en-US' })
+  const neuttsPicker = M.voicePicker(config({ voice: 'neutts:amelia' }), M.VIEW_DEFAULTS, neutts, null)
+  assert.deepEqual(neuttsPicker.engines.map((e) => e.value), ['piper', 'neutts', 'edge'])
+  assert.equal(neuttsPicker.neuttsNotice, true)
+  assert.equal(M.needsPreparing('neutts:amelia'), true)
+  assert.equal(M.voiceLibraryGender('neutts:amelia'), 'Female')
+  assert.equal(M.voiceLibraryGender('neutts:oscar'), 'Male')
 })
 
 test('voice selector filters by gender but keeps the current voice visible', () => {
@@ -314,6 +326,8 @@ test('volume icon follows the level', () => {
 
 test('setup status names the engine and shows progress', () => {
   assert.deepEqual(M.setupView({ phase: 'installing', voice: 'kokoro:af_heart' }, 'kokoro:af_heart', null), { kind: 'busy', text: 'Installing Kokoro…' })
+  assert.deepEqual(M.setupView({ phase: 'installing', voice: 'neutts:amelia' }, 'neutts:amelia', null), { kind: 'busy', text: 'Installing NeuTTS…' })
+  assert.deepEqual(M.setupView({ phase: 'downloading', voice: 'neutts:amelia', progress: 0.5 }, 'neutts:amelia', null), { kind: 'progress', text: 'Downloading NeuTTS… 50%', percent: 50 })
   assert.equal(M.setupView({ phase: 'installing' }, M.DEFAULTS.voice, null)!.text, 'Installing Piper…')
   const d = M.setupView({ phase: 'downloading', progress: 0.42 }, 'piper:en_US-ryan-high', null)!
   assert.equal(d.kind, 'progress')

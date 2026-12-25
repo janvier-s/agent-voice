@@ -28,10 +28,11 @@
 - Python 3, plus `ffplay` and `ffmpeg` (FFmpeg) on your `PATH`
 - For Piper: [uv](https://docs.astral.sh/uv/) or Python 3.10 to 3.14
 - For Kokoro: uv or Python 3.12
+- For NeuTTS: uv or Python 3.10+ (Apple Silicon on macOS, or 64-bit Linux/Windows)
 - For Edge voices: the `edge-tts` Python package
 - For OpenCode readback: OpenCode 1.18.29 or later, or OpenCode 2
 
-Piper and Kokoro install themselves the first time you pick one of their voices.
+Piper, Kokoro and NeuTTS install themselves the first time you pick one of their voices.
 
 ## Quick start
 
@@ -64,6 +65,7 @@ The voice folder is `<Orca data>/plugins-data/janvier-s.agent-voice/voice`, unle
 | --- | --- | --- | --- |
 | **Piper** (default) | Yes, after download | 32 starter voices; browse the official catalog in Settings | Word by word |
 | **Kokoro** | Yes, after download | 49 voices in 8 languages (English US and UK, Chinese, Spanish, French, Hindi, Italian, Portuguese) | Word by word (Chinese: by sentence) |
+| **NeuTTS** | Yes, after download | 22 voices in 9 languages (English, French, German, Spanish, Italian, Portuguese, Japanese, Korean, Chinese) | Word by word |
 | **System** | Yes | Your computer's own: macOS, Windows or eSpeak on Linux (tested on macOS only) | By sentence |
 | **Microsoft Edge** | No | 63 in 16 languages, 12 of them multilingual | Word by word |
 

@@ -175,10 +175,37 @@ const KOKORO_LANGUAGES: Record<string, string> = {
   ff: 'fr-FR', hf: 'hi-IN', hm: 'hi-IN', if: 'it-IT', im: 'it-IT', pf: 'pt-BR', pm: 'pt-BR'
 }
 
+/** Language and gender of each built-in NeuTTS Mini 1 speaker (voice/local_voices.py NEUTTS_VOICES). */
+const NEUTTS_VOICES_META: Record<string, { lang: string; gender: VoiceGender }> = {
+  amelia: { lang: 'en-US', gender: 'Female' },
+  oscar: { lang: 'en-US', gender: 'Male' },
+  camille: { lang: 'fr-FR', gender: 'Female' },
+  chloe: { lang: 'fr-FR', gender: 'Female' },
+  louis: { lang: 'fr-FR', gender: 'Male' },
+  lena: { lang: 'de-DE', gender: 'Female' },
+  jonas: { lang: 'de-DE', gender: 'Male' },
+  felix: { lang: 'de-DE', gender: 'Male' },
+  lucia: { lang: 'es-ES', gender: 'Female' },
+  carmen: { lang: 'es-ES', gender: 'Female' },
+  diego: { lang: 'es-ES', gender: 'Male' },
+  giulia: { lang: 'it-IT', gender: 'Female' },
+  marco: { lang: 'it-IT', gender: 'Male' },
+  beatriz: { lang: 'pt-BR', gender: 'Female' },
+  rafael: { lang: 'pt-BR', gender: 'Male' },
+  haruka: { lang: 'ja-JP', gender: 'Female' },
+  kenji: { lang: 'ja-JP', gender: 'Male' },
+  minji: { lang: 'ko-KR', gender: 'Female' },
+  junho: { lang: 'ko-KR', gender: 'Male' },
+  mei: { lang: 'zh-CN', gender: 'Female' },
+  wei: { lang: 'zh-CN', gender: 'Male' },
+  hao: { lang: 'zh-CN', gender: 'Male' }
+}
+
 export function voiceLang(voiceId: string): string {
   const found = VOICES.find((v) => v.id === voiceId)
   if (found) return found.lang
   if (voiceId.startsWith('kokoro:')) return KOKORO_LANGUAGES[voiceId.slice(7, 9)] ?? 'en-US'
+  if (voiceId.startsWith('neutts:')) return NEUTTS_VOICES_META[voiceId.slice(7)]?.lang ?? 'en-US'
   const parts = (isLocal(voiceId) ? voiceId.slice(PIPER_PREFIX.length).replace('_', '-') : voiceId).split('-')
   return parts.length >= 2 ? `${parts[0]}-${parts[1]}` : 'en-US'
 }
@@ -193,6 +220,7 @@ export function voiceGender(voiceId: string): VoiceGender | null {
     const gender = /^kokoro:[a-z]([fm])_/.exec(voiceId)?.[1]
     return gender === 'f' ? 'Female' : gender === 'm' ? 'Male' : null
   }
+  if (voiceId.startsWith('neutts:')) return NEUTTS_VOICES_META[voiceId.slice(7)]?.gender ?? null
   if (voiceId.startsWith(PIPER_PREFIX)) {
     const name = voiceId.slice(PIPER_PREFIX.length)
     if (/(?:^|[_-])female(?:[_-]|$)/i.test(name)) return 'Female'

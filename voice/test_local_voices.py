@@ -53,11 +53,88 @@ class LocalVoiceTests(unittest.TestCase):
 
     def test_local_failures_never_send_to_edge(self):
         with patch.object(local_voices, "system_voices", return_value=[]), patch.object(
-                local_voices, "ensure_kokoro", side_effect=RuntimeError), patch.object(engines, "_edge") as edge:
-            for voice in ["system:Missing", "kokoro:af_heart"]:
+                local_voices, "ensure_kokoro", side_effect=RuntimeError), patch.object(
+                local_voices, "ensure_neutts", side_effect=RuntimeError), patch.object(engines, "_edge") as edge:
+            for voice in ["system:Missing", "kokoro:af_heart", "neutts:amelia"]:
                 engines._produce(engines.Speech(), "secret", voice, "+0%", Mock(), "ffmpeg")
                 self.assertEqual(store.read_status("setup")["phase"], "error")
             edge.assert_not_called()
+
+    def test_neutts_catalogue_and_platform_gate(self):
+        with patch.object(local_voices.sys, "platform", "darwin"), patch.object(
+                local_voices.platform, "machine", return_value="arm64"), patch.object(
+                local_voices, "system_voices", return_value=[]):
+            voices = local_voices.catalogue()
+        neutts = [v for v in voices if v["engine"] == "neutts"]
+        self.assertEqual(len(neutts), 22)
+        self.assertEqual(neutts[0], dict(id="neutts:amelia", label="Amelia", lang="en-US", engine="neutts"))
+        self.assertIn("neutts:haruka", {v["id"] for v in neutts})
+        with patch.object(local_voices.sys, "platform", "darwin"), patch.object(
+                local_voices.platform, "machine", return_value="x86_64"), patch.object(
+                local_voices, "system_voices", return_value=[]):
+            self.assertFalse(local_voices.neutts_supported())
+            self.assertEqual([v for v in local_voices.catalogue() if v["engine"] == "neutts"], [])
+
+    def test_neutts_checksum_mismatch_rejected(self):
+        import hashlib
+        root = store.HERE / "neutts"
+        python = root / ("venv/Scripts/python.exe" if os.name == "nt" else "venv/bin/python")
+        python.parent.mkdir(parents=True)
+        python.touch()
+        (root / local_voices.NEUTTS_PACKAGE).touch()
+        good_sum = hashlib.sha256(b"expected").hexdigest()
+        sha_text = f"{good_sum}  neutts-backbone-q8_0.gguf\n".encode()
+
+        def fake_fetch(url, target, progress=None):
+            if target.name == "SHA256SUMS":
+                target.write_bytes(sha_text)
+            else:
+                target.write_bytes(b"corrupt")
+
+        with patch.object(local_voices, "neutts_supported", return_value=True), patch.object(
+                local_voices, "_neutts_wants_coreml", return_value=False), patch.object(
+                engines, "_fetch", side_effect=fake_fetch):
+            with self.assertRaisesRegex(RuntimeError, "Checksum"):
+                local_voices.ensure_neutts("neutts:amelia")
+        self.assertEqual(store.read_status("setup")["phase"], "error")
+        self.assertFalse((root / "model" / "neutts-backbone-q8_0.gguf").exists())
+
+    def test_neutts_synth_helpers_split_and_align(self):
+        import importlib
+        import sys
+        import types
+        # Test _split_long and _word_starts without requiring the neutts wheel in the host Python.
+        fake_np = types.SimpleNamespace()
+        fake_neutts = types.SimpleNamespace(NeuTTSMini=object)
+        with patch.dict(sys.modules, {"numpy": fake_np, "neutts": fake_neutts}):
+            mod = importlib.import_module("neutts_synth")
+            importlib.reload(mod)
+        long_text = ", ".join(["This is a fairly long clause with several words"] * 8) + "."
+        pieces = mod._split_long(long_text, "en")
+        self.assertGreater(len(pieces), 1)
+        self.assertTrue(all(len(p) <= mod.MAX_CHARS for p in pieces))
+        word = lambda text, start: types.SimpleNamespace(text=text, start=start, end=start + 0.2)
+        starts = mod._word_starts("All 42 tests pass.", [
+            word("All", 0.0), word("forty", 0.2), word("two", 0.4), word("tests", 0.6), word("pass", 0.9)
+        ])
+        self.assertEqual(starts, [0.0, 0.2, 0.6, 0.9])
+        # Acronyms split into letters ("Neu", "T", "T", "S") stay on the acronym and don't skip ahead.
+        fr_starts = mod._word_starts("NeuTTS fonctionne localement sans compte.", [
+            word("Neu", 0.0), word("T", 0.2), word("T", 0.32), word("S", 0.58),
+            word("fonctionne", 0.78), word("localement", 1.24), word("sans", 1.74), word("compte.", 2.1),
+        ])
+        self.assertEqual(fr_starts, [0.0, 0.78, 1.24, 1.74, 2.1])
+        # Non-Latin pinyin/kana falls back cleanly to proportional spread with exact word count.
+        cjk_starts = mod._word_starts("你好 世界", [word("ni3", 0.0), word("hao3", 0.2), word("shi4", 0.5), word("jie4", 0.7)])
+        self.assertEqual(len(cjk_starts), 2)
+        self.assertEqual(cjk_starts[0], 0.0)
+        self.assertGreater(cjk_starts[1], 0.0)
+
+    def test_neutts_samples_language(self):
+        import samples
+        self.assertEqual(samples.language("neutts:camille"), "fr")
+        self.assertEqual(samples.language("neutts:haruka"), "ja")
+        self.assertTrue(samples.test_line("neutts:camille").startswith("Ceci est un test"))
 
     def test_paused_jump_then_relative_seek_and_private_playback(self):
         speech = engines.Speech()

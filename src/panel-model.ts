@@ -168,7 +168,7 @@ export function parseHistory(value: unknown): HistoryEntry[] {
 // ---------- voices ----------
 
 export type Extra = NonNullable<Activity['extraVoices']>[number]
-export type Engine = 'piper' | 'kokoro' | 'system' | 'edge'
+export type Engine = 'piper' | 'kokoro' | 'neutts' | 'system' | 'edge'
 export type Option = { value: string; label: string; disabled?: boolean }
 /** A select's contents: plain options, or labelled groups of them. */
 export type OptionGroup = { label: string | null; options: Option[] }
@@ -177,6 +177,7 @@ export function engineOf(id: string, extras: readonly Extra[] = []): Engine {
   const extra = extras.find((v) => v.id === id)
   if (extra) return extra.engine
   if (id.startsWith('kokoro:')) return 'kokoro'
+  if (id.startsWith('neutts:')) return 'neutts'
   if (id.startsWith('system:')) return 'system'
   return isLocal(id) ? 'piper' : 'edge'
 }
@@ -228,6 +229,7 @@ export function filterVoiceLibrary(entries: readonly VoiceLibraryEntry[], filter
 const ENGINE_LABELS: Record<Engine, string> = {
   piper: 'Piper',
   kokoro: 'Kokoro',
+  neutts: 'NeuTTS',
   system: 'System voices',
   edge: 'Microsoft Edge (online)'
 }
@@ -245,6 +247,7 @@ export type VoicePicker = {
   /** Favourites that can be picked from here (Edge ones only while Edge is the engine). */
   quick: Option[]
   edgeNotice: boolean
+  neuttsNotice: boolean
 }
 
 /** Splits `voiceOptions` dividers into groups, so a select can show them as optgroups. */
@@ -270,7 +273,7 @@ export function voicePicker(
     .map((e) => ({ value: e, label: ENGINE_LABELS[e] }))
   const available = extras.filter((v) => v.engine === engine && !disabled.includes(v.id))
   const language = available.find((v) => v.id === config.voice)?.lang ?? languageForVoice(config.voice, languagePick)
-  const codes = engine === 'kokoro' || engine === 'system'
+  const codes = engine === 'kokoro' || engine === 'neutts' || engine === 'system'
     ? [...new Set(available.map((v) => v.lang))]
     : [...new Set([
       ...languagesWithVoices(edge, disabled).map((l) => l.code).filter((code) => !edge || voicesForLanguage(code, true, disabled).some((v) => !isLocal(v.id))),
@@ -297,7 +300,8 @@ export function voicePicker(
     voices,
     favourite: view.favourites.includes(config.voice),
     quick,
-    edgeNotice: edge && view.edgeNoticeClosedFor !== config.voice
+    edgeNotice: edge && view.edgeNoticeClosedFor !== config.voice,
+    neuttsNotice: engine === 'neutts'
   }
 }
 
@@ -309,7 +313,7 @@ function matchesGender(id: string, filter: GenderFilter): boolean {
 export function voiceChoices(
   engine: Engine, language: string, extras: readonly Extra[], disabled: readonly string[] = [], gender: GenderFilter = 'all'
 ): OptionGroup[] {
-  if (engine === 'kokoro' || engine === 'system') {
+  if (engine === 'kokoro' || engine === 'neutts' || engine === 'system') {
     const options = extras.filter((v) => v.engine === engine && v.lang === language && !disabled.includes(v.id) && matchesGender(v.id, gender))
       .map((v) => ({ value: v.id, label: v.label }))
     return options.length ? [{ label: null, options }] : []
@@ -372,7 +376,7 @@ export function languageSwitch(code: string, config: Config, extras: readonly Ex
 
 /** Local voices are installed on first use; they show a setup status right away. */
 export function needsPreparing(voice: string): boolean {
-  return isLocal(voice) || voice.startsWith('kokoro:')
+  return isLocal(voice) || voice.startsWith('kokoro:') || voice.startsWith('neutts:')
 }
 
 // ---------- speed and volume ----------
@@ -708,9 +712,11 @@ export function previewText(text: string, max = 180): string {
 export type SetupView = { kind: 'busy' | 'progress' | 'error'; text: string; percent?: number } | null
 
 export function setupView(setup: SetupStatus, voice: string, preparing: string | null, extras: readonly Extra[] = []): SetupView {
-  const kokoro = (setup.voice ?? voice).startsWith('kokoro:')
-  const name = kokoro ? 'Kokoro' : voiceName(setup.voice ?? voice, extras)
-  if (setup.phase === 'installing') return { kind: 'busy', text: kokoro ? 'Installing Kokoro…' : 'Installing Piper…' }
+  const target = setup.voice ?? voice
+  const kokoro = target.startsWith('kokoro:')
+  const neutts = target.startsWith('neutts:')
+  const name = kokoro ? 'Kokoro' : neutts ? 'NeuTTS' : voiceName(target, extras)
+  if (setup.phase === 'installing') return { kind: 'busy', text: kokoro ? 'Installing Kokoro…' : neutts ? 'Installing NeuTTS…' : 'Installing Piper…' }
   if (setup.phase === 'downloading') {
     const percent = Math.round((setup.progress ?? 0) * 100)
     return { kind: 'progress', text: `Downloading ${name}… ${percent}%`, percent }

@@ -194,6 +194,8 @@ def available(voice):
         return False
     if voice.startswith("kokoro:"):
         return voice[7:] in local_voices.VOICES and local_voices.kokoro_installed()
+    if voice.startswith("neutts:"):
+        return voice[7:] in local_voices.NEUTTS_MAP and local_voices.neutts_installed(voice)
     if voice.startswith("system:"):
         try:
             return voice[7:] in {key for key, _, _ in local_voices.system_voices()}
@@ -208,6 +210,8 @@ def prepare(voice):
     """Install the runtime of a local voice and download it, if missing. Progress shows as setup."""
     if voice.startswith("kokoro:"):
         local_voices.ensure_kokoro(voice)
+    elif voice.startswith("neutts:"):
+        local_voices.ensure_neutts(voice)
     elif is_piper(voice):
         ensure_piper(voice[len(PIPER_PREFIX):])
 
@@ -232,6 +236,10 @@ def _produce(speech, text, voice, rate, clip, ffmpeg, fallback=""):
             speech.engine = voice
             cmd = local_voices.ensure_kokoro(voice)
             done = _framed(speech, text, cmd + [str(rate_multiplier(rate))], clip)
+        elif voice.startswith("neutts:"):
+            speech.engine = voice
+            cmd = local_voices.ensure_neutts(voice)
+            done = _framed(speech, text, cmd, clip)
         elif voice.startswith("system:"):
             speech.engine = voice
             name = voice[7:]
@@ -272,11 +280,11 @@ def _produce(speech, text, voice, rate, clip, ffmpeg, fallback=""):
         if fallback and not speech.count and clip.live() and not is_disabled(fallback):
             store.log_error(f"{voice} failed; reading with the main voice {fallback} instead", exc)
             speech.lines = []
-            # The player changes the speed of a system voice itself, so do not apply it twice.
-            _produce(speech, text, fallback, "+0%" if voice.startswith("system:") else rate, clip, ffmpeg)
+            # The player changes the speed of system and NeuTTS voices itself, so do not apply it twice.
+            _produce(speech, text, fallback, "+0%" if voice.startswith(("system:", "neutts:")) else rate, clip, ffmpeg)
             return
         if clip.current():
-            if voice.startswith(("kokoro:", "system:")):
+            if voice.startswith(("kokoro:", "neutts:", "system:")):
                 prior = store.read_status("setup")
                 if prior.get("phase") != "error" or prior.get("voice") != voice:
                     store.write_status("setup", {"phase": "error", "voice": voice,

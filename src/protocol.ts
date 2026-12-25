@@ -110,7 +110,7 @@ export type ExtraVoice = {
   id: string
   label: string
   lang: string
-  engine: 'kokoro' | 'system' | 'piper'
+  engine: 'kokoro' | 'neutts' | 'system' | 'piper'
   languageLabel?: string
   quality?: string
   sizeBytes?: number

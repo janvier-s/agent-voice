@@ -36,7 +36,7 @@ export function autoPool(
   main: string, extras: readonly Extra[], ready: (voice: string) => boolean, disabled: readonly string[] = []
 ): string[] | null {
   const engine = engineOf(main, extras)
-  const listed = engine === 'kokoro' || engine === 'system'
+  const listed = engine === 'kokoro' || engine === 'neutts' || engine === 'system'
   const own = extras.filter((v) => v.engine === engine)
   if (listed && !own.length) return null
   const lang = own.find((v) => v.id === main)?.lang ?? voiceLang(main)

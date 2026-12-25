@@ -86,6 +86,7 @@ async function officialPiperCatalog(): Promise<PiperCatalogVoice[]> {
 export function voiceDisplayName(voice: string): string {
   if (voice.startsWith('system:')) return voice.slice(7)
   if (voice.startsWith('kokoro:')) return voice.slice(10).replace(/^./, c => c.toUpperCase())
+  if (voice.startsWith('neutts:')) return voice.slice(7).replace(/^./, c => c.toUpperCase())
   const known = VOICES.find((v) => v.id === voice)
   if (known) return known.label
   if (isLocal(voice)) return voice.slice(PIPER_PREFIX.length).split('-')[1] ?? voice // piper:<lang>-<speaker>-<quality>
@@ -447,7 +448,7 @@ class StateSync {
     if (previous && sameSynced(previous, next)) return
     this.applied = next
     if (!next.enabled && (previous?.enabled ?? true)) await stopPlayback(this.voiceDir, 'readback turned off').catch(() => false)
-    if ((isLocal(next.voice) || next.voice.startsWith('kokoro:')) && next.voice !== previous?.voice) {
+    if ((isLocal(next.voice) || next.voice.startsWith('kokoro:') || next.voice.startsWith('neutts:')) && next.voice !== previous?.voice) {
       // Install the runtime and download the voice now, so the first read does not wait for it.
       feed?.pickVoice(next.voice)
       void runSpeakScript(this.voiceDir, ['--prepare'], { timeoutMs: 15 * 60_000 }).catch((err) =>

@@ -212,7 +212,7 @@
       {
         "key": "voice",
         "title": "Voice",
-        "description": "Choose Piper, Kokoro, system voices or online Microsoft Edge in the AgentVoice panel.",
+        "description": "Choose Piper, Kokoro, NeuTTS, system voices or online Microsoft Edge in the AgentVoice panel.",
         "type": "string",
         "default": "piper:en_US-hfc_male-medium"
       },

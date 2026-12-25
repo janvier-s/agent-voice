@@ -106,10 +106,13 @@ TEST_LINES = {
 
 
 def language(voice_id):
-    """Two-letter language of Piper, Edge, Kokoro or discovered system voice IDs."""
+    """Two-letter language of Piper, Edge, Kokoro, NeuTTS or discovered system voice IDs."""
     voice = str(voice_id or "")
     if voice.startswith("kokoro:"):
         locale = local_voices.KOKORO_LANGUAGES.get(voice[7:9], "en-US")
+        return locale.split("-", 1)[0].lower()
+    if voice.startswith("neutts:"):
+        locale = local_voices.NEUTTS_LANGUAGES.get(voice[7:], "en-US")
         return locale.split("-", 1)[0].lower()
     if voice.startswith("system:"):
         name = voice[7:]
