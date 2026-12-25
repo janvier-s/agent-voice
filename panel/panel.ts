@@ -322,7 +322,6 @@ type Picker = {
   favourites: HTMLElement
   setup: HTMLElement
   notice: HTMLElement | null
-  neuttsNotice: HTMLElement | null
 }
 
 function selectField(id: string, label: string): { field: HTMLElement; select: HTMLSelectElement; wrap: HTMLElement } {
@@ -348,16 +347,13 @@ function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Pi
   const favourites = el('div', { class: 'favourites', role: 'group', 'aria-label': 'Favourite voices' })
   const setup = el('div')
   let notice: HTMLElement | null = null
-  let neuttsNotice: HTMLElement | null = null
   root.replaceChildren(engine.field, language.field, gender.field, voice.field, favourites, setup)
   if (withNotice) {
     const close = el('button', { class: 'icon-btn small', type: 'button', 'aria-label': 'Hide this notice', title: 'Hide this notice' }, iconSpan('x'))
     close.addEventListener('click', () => updateView({ edgeNoticeClosedFor: config.voice }))
     notice = el('div', { class: 'notice', role: 'note' },
       el('p', { text: "Edge sends text to Microsoft's free online service. Playback may lag or cut out. Piper runs locally." }), close)
-    neuttsNotice = el('div', { class: 'notice', role: 'note', hidden: '' },
-      el('p', { text: 'NeuTTS Mini 1 runs locally under the NeuTTS Open License 1.1 (free for personal, research, and under-$1M commercial use).' }))
-    root.append(notice, neuttsNotice)
+    root.append(notice)
   }
 
   engine.select.addEventListener('change', () => {
@@ -380,7 +376,7 @@ function buildPicker(root: HTMLElement, prefix: string, withNotice: boolean): Pi
     const saved = view.favourites.includes(config.voice)
     updateView({ favourites: saved ? view.favourites.filter((v) => v !== config.voice) : [...view.favourites, config.voice] })
   })
-  return { root, engine: engine.select, language, gender: gender.select, voice: voice.select, test, star, favourites, setup, notice, neuttsNotice }
+  return { root, engine: engine.select, language, gender: gender.select, voice: voice.select, test, star, favourites, setup, notice }
 }
 
 function renderPicker(p: Picker, slot: string): void {
@@ -412,7 +408,6 @@ function renderPicker(p: Picker, slot: string): void {
   const setup = currentSetup()
   once(`${slot}:setup`, setup, () => p.setup.replaceChildren(...[setupNode(setup)].filter((n): n is HTMLElement => !!n)))
   if (p.notice) p.notice.hidden = !picker.edgeNotice
-  if (p.neuttsNotice) p.neuttsNotice.hidden = !picker.neuttsNotice
 }
 
 // ---------- pages ----------

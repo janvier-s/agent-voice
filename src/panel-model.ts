@@ -250,7 +250,6 @@ export type VoicePicker = {
   /** Favourites that can be picked from here (Edge ones only while Edge is the engine). */
   quick: Option[]
   edgeNotice: boolean
-  neuttsNotice: boolean
 }
 
 /** Splits `voiceOptions` dividers into groups, so a select can show them as optgroups. */
@@ -303,8 +302,7 @@ export function voicePicker(
     voices,
     favourite: view.favourites.includes(config.voice),
     quick,
-    edgeNotice: edge && view.edgeNoticeClosedFor !== config.voice,
-    neuttsNotice: engine === 'neutts'
+    edgeNotice: edge && view.edgeNoticeClosedFor !== config.voice
   }
 }
 

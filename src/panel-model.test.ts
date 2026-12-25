@@ -246,7 +246,6 @@ test('switching engine keeps the language when it can, else the default Piper vo
   const picker = M.voicePicker(config({ voice: 'kokoro:af_heart' }), M.VIEW_DEFAULTS, kokoro, null)
   assert.deepEqual(picker.engines.map((e) => e.value), ['piper', 'kokoro', 'edge'])
   assert.deepEqual(picker.voices, [{ label: null, options: [{ value: 'kokoro:af_heart', label: 'Heart' }] }])
-  assert.equal(picker.neuttsNotice, false)
   const neutts = [
     { id: 'neutts:amelia', label: 'Amelia', lang: 'en-US', engine: 'neutts' as const },
     { id: 'neutts:oscar', label: 'Oscar', lang: 'en-US', engine: 'neutts' as const }
@@ -254,7 +253,6 @@ test('switching engine keeps the language when it can, else the default Piper vo
   assert.deepEqual(M.engineSwitch('neutts', 'en-US', neutts), { voice: 'neutts:amelia', language: 'en-US' })
   const neuttsPicker = M.voicePicker(config({ voice: 'neutts:amelia' }), M.VIEW_DEFAULTS, neutts, null)
   assert.deepEqual(neuttsPicker.engines.map((e) => e.value), ['piper', 'neutts', 'edge'])
-  assert.equal(neuttsPicker.neuttsNotice, true)
   assert.equal(M.needsPreparing('neutts:amelia'), true)
   assert.equal(M.voiceLibraryGender('neutts:amelia'), 'Female')
   assert.equal(M.voiceLibraryGender('neutts:oscar'), 'Male')
