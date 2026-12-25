@@ -2,6 +2,10 @@
 
 Notable changes to AgentVoice. Small fixes are grouped with the release they shipped in.
 
+## 1.30.0
+
+- Added **NeuTTS** (NeuTTS Mini 1) as a third offline local TTS engine with 22 built-in voices across 9 languages, word-by-word highlighting, Apple Neural Engine acceleration on Apple Silicon, and zero-account first-use setup from `janvier-s/agent-voice-models`.
+
 ## 1.29.8
 
 - Open agent works for any agent still listed in Orca, including chat agents (no terminal) and ones that finished their turn; it is refused only once the agent is closed.
