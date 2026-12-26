@@ -17,7 +17,7 @@ Notable changes to AgentVoice. Small fixes are grouped with the release they shi
 
 ## 1.31.0
 
-- Added 11 curated US and UK English voices to **NeuTTS** (Sylvia, Celine, Maria, John, Phil, Mike for English US; Cori, Helen, Oliver, George, Arthur for English UK — 33 NeuTTS voices total), downloaded on demand from `janvier-s/agent-voice-models@neutts-en-voices-v1` with SHA-256 verification.
+- Added 11 curated US and UK English voices to **NeuTTS** (Sylvia, Celine, Maria, John, Phil, Mike for English US; Cori, Helen, Oliver, George, Arthur for English UK; 33 NeuTTS voices total), downloaded on demand from `janvier-s/agent-voice-models@neutts-en-voices-v1` with SHA-256 verification.
 - Removed the NeuTTS license notice banner from the voice picker.
 
 ## 1.30.0
